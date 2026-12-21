@@ -156,13 +156,12 @@ by `to_node` — O(n_edges) prep, O(depth) per member.
 ## CLI surface
 
 ```
-fqdup derep ... --cluster-format clusters.fqcl
-fqdup derep_pairs ... --cluster-format clusters.fqcl
-fqdup view clusters.fqcl                   # cluster summary table
-fqdup view clusters.fqcl --cluster 42      # ASCII tree of one cluster
-fqdup view clusters.fqcl --dump-members    # TSV: cluster_id, member_id
-fqdup view clusters.fqcl --member-of in.fq # TSV: read_name, cluster_id
-fqdup view clusters.fqcl --json            # structured JSON (schema fqdup.view.v1)
+fqdup derep -i sorted.fq.gz -o dedup.fq.gz --extend --cluster-format clusters.fqcl
+fqdup view -i clusters.fqcl                   # cluster summary table
+fqdup view -i clusters.fqcl --cluster 42      # ASCII tree of one cluster
+fqdup view -i clusters.fqcl --dump-members    # TSV: cluster_id, member_id
+fqdup view -i clusters.fqcl --member-of in.fq # TSV: read_name, cluster_id
+fqdup view -i clusters.fqcl --json            # structured JSON (schema fqdup.view.v1)
 ```
 
 ## Versioning

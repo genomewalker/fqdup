@@ -268,6 +268,9 @@ static DamageProfile estimate_damage_impl(
     profile.mask_threshold = mask_threshold;
     profile.bg_5_tc        = deam_profile.fit_baseline_5prime;
     profile.bg_3_channel   = deam_profile.fit_baseline_3prime;
+    // Carry the same CpG context estimates as libtaph's library profile.
+    profile.d_cpg_5prime = deam_profile.dmax_ct5_cpg_like;
+    profile.d_noncpg_5prime = deam_profile.dmax_ct5_noncpg_like;
     profile.mixture_d_damaged = deam_profile.mixture_d_damaged;
     profile.mixture_pi_damaged = deam_profile.mixture_pi_damaged;
     profile.mixture_d_population_highgc = deam_profile.mixture_d_population_highgc;

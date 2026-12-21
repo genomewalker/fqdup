@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Smoke test for fqdup sort, derep_pairs, and derep
+# Smoke test for fqdup sort, extension grouping, and derep
 set -euo pipefail
 
 FQDUP=${1:-fqdup}
@@ -63,17 +63,12 @@ if [[ "$first" != "@read_001" ]]; then
     exit 1
 fi
 
-# ---- fqdup derep_pairs ----
-"$FQDUP" derep_pairs \
-    -n non.sorted.fq -e ext.sorted.fq \
-    -o-non out.non.fq -o-ext out.ext.fq
+# ---- group on extensions, emit the longest original ----
+"$FQDUP" derep -i non.sorted.fq --extended ext.sorted.fq -o out.non.fq \
+    --min-length 1 --no-error-correct -c counts.tsv.gz
 
 if [[ ! -s out.non.fq ]]; then
     echo "FAIL: out.non.fq missing or empty"
-    exit 1
-fi
-if [[ ! -s out.ext.fq ]]; then
-    echo "FAIL: out.ext.fq missing or empty"
     exit 1
 fi
 
@@ -96,20 +91,12 @@ if [[ "$n_pairs" -ne 3 ]]; then
     exit 1
 fi
 
-# Verify ext output is in sync: same count, read_001 ext seq is AAAAAA
-n_ext=$(grep -c '^@' out.ext.fq || true)
-if [[ "$n_ext" -ne 3 ]]; then
-    echo "FAIL: expected 3 unique reads in out.ext.fq, got $n_ext"
-    exit 1
-fi
-ext_seq=$(awk '/^@read_001/{getline; print; exit}' out.ext.fq)
-if [[ "$ext_seq" != "AAAAAA" ]]; then
-    echo "FAIL: ext mate for read_001 should be AAAAAA, got '$ext_seq'"
-    exit 1
-fi
+# The matched extensions now supply counts internally. Only originals are output.
+gzip -dc counts.tsv.gz | awk 'NR > 1 {n++; sum += $3; if ($3 == 2) twice++}
+    END {exit !(n == 3 && sum == 4 && twice == 1)}'
 
 # ---- fqdup derep (single-file) ----
-# Run on the derep_pairs non-extended output — all 3 sequences are distinct,
+# Run on the extension grouping non-extended output — all 3 sequences are distinct,
 # so all 3 should pass through unchanged.
 "$FQDUP" derep --min-length 1 -i out.non.fq -o non.final.fq
 
@@ -160,10 +147,8 @@ AAAAAA
 IIIIII
 EOF
 
-if "$FQDUP" derep_pairs \
-        -n non.sorted.fq -e short_non.fq \
-        -o-non /dev/null -o-ext /dev/null 2>/dev/null; then
-    echo "FAIL: derep_pairs should reject unequal-length input files"
+if "$FQDUP" derep -i non.sorted.fq -e short_non.fq -o /dev/null 2>/dev/null; then
+    echo "FAIL: extension grouping should reject unequal-length input files"
     exit 1
 fi
 
@@ -180,10 +165,8 @@ TTTTTTTT
 IIIIIIII
 EOF
 
-if "$FQDUP" derep_pairs \
-        -n short_non.fq -e ext_wrong_ids.fq \
-        -o-non /dev/null -o-ext /dev/null 2>/dev/null; then
-    echo "FAIL: derep_pairs should reject mismatched read IDs"
+if "$FQDUP" derep -i short_non.fq -e ext_wrong_ids.fq -o /dev/null 2>/dev/null; then
+    echo "FAIL: extension grouping should reject mismatched read IDs"
     exit 1
 fi
 

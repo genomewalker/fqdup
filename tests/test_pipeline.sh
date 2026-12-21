@@ -1,38 +1,38 @@
 #!/usr/bin/env bash
-# test_pipeline.sh — End-to-end pipeline tests: sort → derep_pairs → derep
+# test_pipeline.sh — End-to-end pipeline tests: sort → extension grouping → derep
 #
 # Extension model: make_ext_tadpole()
 #   Reads ≥ 62bp (2×k, k=31): extension derived from interior k-mers (positions
 #   31..L-31).  Terminal damage does NOT affect the interior → all reads from
 #   the same molecule (even with different terminal damage) get the same extension
-#   fingerprint → derep_pairs collapses them correctly.
+#   fingerprint → extension grouping collapses them correctly.
 #   Interior PCR errors create different interior k-mers → different extension →
-#   reads with interior errors pass through derep_pairs as residuals.
+#   reads with interior errors pass through extension grouping as residuals.
 #
 #   Reads < 62bp: too short for reliable Tadpole extension → returned unchanged
 #   (ext_seq == non_seq).  Damaged duplicates of short reads are NOT collapsed
-#   at derep_pairs → residual for derep --collapse-damage.
+#   at extension grouping → residual for derep --damage collapse.
 #
 # Tests:
 #   P1. Basic pipeline correctness (no damage, no errors, 75bp fixed)
 #       3000 molecules × 5x, Tadpole ext: same interior → same ext → collapse
-#       Assert: unique ≈ N_mol after derep_pairs; derep adds < 1% further
+#       Assert: unique ≈ N_mol after extension grouping; derep adds < 1% further
 #
 #   P2. PCR error residual path (interior errors defeat Tadpole ext, then derep recovers)
 #       2000 molecules × 5x, 75bp, pcr-rate=0.003
-#       Interior PCR errors → different ext → inflate derep_pairs output
+#       Interior PCR errors → different ext → inflate extension grouping output
 #       Many inflated reps have same non-ext seq → derep exact-match collapses them
-#       Assert: after derep_pairs unique > N_mol; after derep unique closer to N_mol
+#       Assert: after extension grouping unique > N_mol; after derep unique closer to N_mol
 #
-#   P3. Long reads with damage — derep_pairs handles it (damage ≠ problem for ≥62bp)
+#   P3. Long reads with damage — extension grouping handles it (damage ≠ problem for ≥62bp)
 #       2000 molecules × 5x, 75bp, dmax5=0.25 dmax3=0.20, no PCR errors
 #       Terminal damage outside interior k-mers → same ext despite damage → collapses
-#       Assert: unique ≈ N_mol after derep_pairs
+#       Assert: unique ≈ N_mol after extension grouping
 #
 #   P4. Short read difficulty — damage IS a problem for reads < 62bp
 #       2000 molecules × 5x, variable length (mean=50, sd=15 → many < 62bp)
-#       Short reads: no ext → damaged dups not collapsed at derep_pairs → residual
-#       Assert: derep --collapse-damage gives meaningfully lower unique than --no-damage
+#       Short reads: no ext → damaged dups not collapsed at extension grouping → residual
+#       Assert: derep --damage collapse gives meaningfully lower unique than --no-damage
 #
 #   P5. PCR library (variable length, damage + PCR errors, realistic aDNA)
 #       500 molecules × 10x, variable length (mean=65, sd=15), dmax5=0.25, pcr-rate=0.003
@@ -40,7 +40,7 @@
 #
 #   P6. Capture library (30x, high damage, variable length)
 #       300 molecules × 30x, variable length, dmax5=0.30 dmax3=0.25
-#       Assert: overall dedup ≥ 90%; derep further reduces from derep_pairs
+#       Assert: overall dedup ≥ 90%; derep further reduces from extension grouping
 #
 #   P7. Shotgun library (1.2x, variable length)
 #       5000 molecules, 6000 reads, variable length (mean=65, sd=15)
@@ -49,7 +49,7 @@
 #   P8. PCR error correction standalone (derep --error-correct on raw reads)
 #       EC in derep operates on raw (undeduped) input where clean copies form
 #       high-count clusters and PCR-error singletons sit 1 base away.
-#       300 molecules × 30x, 40bp (all short → no Tadpole ext, derep_pairs is no-op)
+#       300 molecules × 30x, 40bp (all short → no Tadpole ext, extension grouping is no-op)
 #       Assert: EC with ratio=25 absorbs PCR-error singletons; no-EC inflated
 #
 #   P9. False positive protection (interior SNP, derep standalone)
@@ -76,7 +76,7 @@ fi
 TMPDIR=$(mktemp -d)
 trap 'rm -rf "$TMPDIR"' EXIT
 
-echo "=== fqdup full pipeline tests (extend → derep_pairs → derep) ==="
+echo "=== fqdup full pipeline tests (extend → extension grouping → derep) ==="
 echo "    Tadpole: $TADPOLE"
 
 # ---------------------------------------------------------------------------
@@ -97,7 +97,7 @@ run_tadpole() {
 #
 # 75bp fixed-length reads. Interior = positions 31..44 (13bp).
 # All reads from same molecule share same interior → same ext fingerprint.
-# derep_pairs collapses all 5x copies to 1 representative.
+# extension grouping collapses all 5x copies to 1 representative.
 # derep sees clean singletons → < 1% further reduction.
 # ---------------------------------------------------------------------------
 echo ""
@@ -118,16 +118,14 @@ run_tadpole "$TMPDIR/p1_non.fq" "$TMPDIR/p1_ext.fq" $EXT_BP
 "$FQDUP" sort -i "$TMPDIR/p1_ext.fq" -o "$TMPDIR/p1_ext.sorted.fq" \
     --max-memory 512M -t "$TMPDIR" -p 4 2>/dev/null
 
-"$FQDUP" derep_pairs \
-    -n "$TMPDIR/p1_non.sorted.fq" -e "$TMPDIR/p1_ext.sorted.fq" \
-    -o-non "$TMPDIR/p1_dp_non.fq" -o-ext "$TMPDIR/p1_dp_ext.fq" 2>/dev/null
 
-"$FQDUP" derep --min-length 1 -i "$TMPDIR/p1_dp_non.fq" -o "$TMPDIR/p1_final.fq" \
-    --no-error-correct 2>/dev/null
+"$FQDUP" derep --min-length 1 -i "$TMPDIR/p1_non.sorted.fq" --extended "$TMPDIR/p1_ext.sorted.fq" -o "$TMPDIR/p1_final.fq" \
+    --no-error-correct 2>"$TMPDIR/p1_groups.log"
 
-AFTER_DP=$(grep -c '^@' "$TMPDIR/p1_dp_non.fq" || true)
+AFTER_DP=$(sed -nE 's/.*Extension groups: ([0-9]+) from.*/\1/p' "$TMPDIR/p1_groups.log")
+test -n "$AFTER_DP"
 AFTER_DEREP=$(grep -c '^@' "$TMPDIR/p1_final.fq" || true)
-echo "  After derep_pairs: $AFTER_DP  |  After derep: $AFTER_DEREP  |  True: $N_MOL"
+echo "  After extension grouping: $AFTER_DP  |  After derep: $AFTER_DEREP  |  True: $N_MOL"
 
 python3 - <<EOF
 import sys
@@ -136,12 +134,12 @@ after_dp, after_derep = $AFTER_DP, $AFTER_DEREP
 
 lo_dp, hi_dp = int(n_mol * 0.95), int(n_mol * 1.05)
 if not (lo_dp <= after_dp <= hi_dp):
-    print(f"  FAIL: derep_pairs gave {after_dp} unique (expect {lo_dp}–{hi_dp})")
+    print(f"  FAIL: extension grouping gave {after_dp} unique (expect {lo_dp}–{hi_dp})")
     sys.exit(1)
-print(f"  PASS: derep_pairs  {after_dp} ∈ [{lo_dp}, {hi_dp}]")
+print(f"  PASS: extension grouping  {after_dp} ∈ [{lo_dp}, {hi_dp}]")
 
 if after_derep > after_dp:
-    print(f"  FAIL: derep gave MORE reads than derep_pairs ({after_derep} > {after_dp})")
+    print(f"  FAIL: derep gave MORE reads than extension grouping ({after_derep} > {after_dp})")
     sys.exit(1)
 pct_residual = (after_dp - after_derep) / after_dp * 100
 if pct_residual > 1.0:
@@ -156,25 +154,25 @@ echo "  PASS: Test P1"
 # Test P2: PCR error residual path
 #
 # 75bp reads, pcr-rate=0.003.  Interior PCR errors (anywhere in seq) create a
-# different interior k-mer → different Tadpole ext → pass derep_pairs as a
+# different interior k-mer → different Tadpole ext → pass extension grouping as a
 # separate representative.  That representative has the SAME non-extended
 # sequence as its parent molecule's clean representative (differing by 1 base).
 # derep collapses same-non-ext duplicates (exact match) and reduces the count.
 #
 # Note: derep EC (Hamming-1 absorption) requires the parent cluster to have
-# count > max_count in derep's own pass.  After derep_pairs, every representative
+# count > max_count in derep's own pass.  After extension grouping, every representative
 # arrives at derep as a singleton (count=1), so EC cannot fire.  The reduction
 # at derep is from exact-match clustering of reads that happen to share the same
 # non-ext sequence despite different ext fingerprints.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Test P2: PCR error residual path (interior errors inflate derep_pairs, derep recovers) ---"
+echo "--- Test P2: PCR error residual path (interior errors inflate extension grouping, derep recovers) ---"
 N_MOL=2000
 N_READS=10000   # 5x coverage
 
 echo "  $N_MOL molecules × 5x coverage, 75bp, pcr-rate=0.003, no damage"
-echo "  Interior PCR errors (pos 31..43) → different interior k-mer → different ext → inflate derep_pairs"
-echo "  Terminal PCR errors (pos 0..30, 44..74) → same interior → same ext → collapsed at derep_pairs"
+echo "  Interior PCR errors (pos 31..43) → different interior k-mer → different ext → inflate extension grouping"
+echo "  Terminal PCR errors (pos 0..30, 44..74) → same interior → same ext → collapsed at extension grouping"
 
 "$GEN" --n-unique $N_MOL --n-reads $N_READS --read-len 75 \
     --no-damage --pcr-rate 0.003 --seed 55 > "$TMPDIR/p2_non.fq"
@@ -186,52 +184,50 @@ run_tadpole "$TMPDIR/p2_non.fq" "$TMPDIR/p2_ext.fq" 15
 "$FQDUP" sort -i "$TMPDIR/p2_ext.fq" -o "$TMPDIR/p2_ext.sorted.fq" \
     --max-memory 512M -t "$TMPDIR" -p 4 2>/dev/null
 
-"$FQDUP" derep_pairs \
-    -n "$TMPDIR/p2_non.sorted.fq" -e "$TMPDIR/p2_ext.sorted.fq" \
-    -o-non "$TMPDIR/p2_dp_non.fq" -o-ext "$TMPDIR/p2_dp_ext.fq" 2>/dev/null
 
-"$FQDUP" derep --min-length 1 -i "$TMPDIR/p2_dp_non.fq" -o "$TMPDIR/p2_final.fq" \
-    --no-error-correct 2>/dev/null
+"$FQDUP" derep --min-length 1 -i "$TMPDIR/p2_non.sorted.fq" --extended "$TMPDIR/p2_ext.sorted.fq" -o "$TMPDIR/p2_final.fq" \
+    --no-error-correct 2>"$TMPDIR/p2_groups.log"
 
-AFTER_DP=$(grep -c '^@' "$TMPDIR/p2_dp_non.fq" || true)
+AFTER_DP=$(sed -nE 's/.*Extension groups: ([0-9]+) from.*/\1/p' "$TMPDIR/p2_groups.log")
+test -n "$AFTER_DP"
 AFTER_DEREP=$(grep -c '^@' "$TMPDIR/p2_final.fq" || true)
-echo "  After derep_pairs: $AFTER_DP  |  After derep: $AFTER_DEREP  |  True: $N_MOL"
+echo "  After extension grouping: $AFTER_DP  |  After derep: $AFTER_DEREP  |  True: $N_MOL"
 
 python3 - <<EOF
 import sys
 n_mol = $N_MOL
 after_dp, after_derep = $AFTER_DP, $AFTER_DEREP
 
-# Interior PCR errors create different interior k-mers → different ext → inflate derep_pairs
+# Interior PCR errors create different interior k-mers → different ext → inflate extension grouping
 min_inflated = int(n_mol * 1.05)
 if after_dp <= min_inflated:
-    print(f"  FAIL: derep_pairs not inflated by PCR errors ({after_dp} ≤ {min_inflated})")
+    print(f"  FAIL: extension grouping not inflated by PCR errors ({after_dp} ≤ {min_inflated})")
     sys.exit(1)
 inflation_dp = (after_dp - n_mol) / n_mol * 100
-print(f"  PASS: derep_pairs inflated to {after_dp} unique (+{inflation_dp:.1f}% from interior PCR errors)")
+print(f"  PASS: extension grouping inflated to {after_dp} unique (+{inflation_dp:.1f}% from interior PCR errors)")
 
 # Interior PCR errors also change the non-ext sequence → derep exact-match cannot collapse them.
-# EC cannot fire either (after derep_pairs every rep is a singleton, count=1).
+# EC cannot fire either (after extension grouping every rep is a singleton, count=1).
 # Correct behaviour: derep is stable — no further reduction and no false inflation.
-# (The PCR inflation in derep_pairs output is an inherent pipeline limitation;
-#  see P8 for the EC solution: run derep on raw reads before derep_pairs.)
+# (The PCR inflation in extension grouping output is an inherent pipeline limitation;
+#  see P8 for the EC solution: run derep on raw reads before extension grouping.)
 if after_derep > after_dp:
-    print(f"  FAIL: derep gave MORE reads than derep_pairs ({after_derep} > {after_dp})")
+    print(f"  FAIL: derep gave MORE reads than extension grouping ({after_derep} > {after_dp})")
     sys.exit(1)
 residual_pct = (after_dp - after_derep) / after_dp * 100
-print(f"  PASS: derep stable — {residual_pct:.1f}% change from derep_pairs (inflation persists, no false merges)")
+print(f"  PASS: derep stable — {residual_pct:.1f}% change from extension grouping (inflation persists, no false merges)")
 print(f"  NOTE: PCR error residuals cannot be recovered here; see P8 for EC on raw reads")
 EOF
 
 echo "  PASS: Test P2"
 
 # ---------------------------------------------------------------------------
-# Test P3: Long reads with damage — derep_pairs handles it correctly
+# Test P3: Long reads with damage — extension grouping handles it correctly
 #
 # 75bp reads (interior = positions 31..44).  Terminal damage affects only
 # positions 0..14 (5') and 60..74 (3'), outside the interior region.
 # All reads from same molecule share same interior k-mer → same Tadpole ext
-# despite different terminal damage → derep_pairs collapses correctly.
+# despite different terminal damage → extension grouping collapses correctly.
 # This demonstrates that Tadpole fingerprinting solves the damage problem for
 # long reads at the primary dedup step.
 # ---------------------------------------------------------------------------
@@ -262,12 +258,11 @@ echo "  fqdup extend masks damaged terminal k-mers → same ext despite damage �
 "$FQDUP" sort -i "$TMPDIR/p3_ext.fq" -o "$TMPDIR/p3_ext.sorted.fq" \
     --max-memory 512M -t "$TMPDIR" -p 4 2>/dev/null
 
-"$FQDUP" derep_pairs \
-    -n "$TMPDIR/p3_non.sorted.fq" -e "$TMPDIR/p3_ext.sorted.fq" \
-    -o-non "$TMPDIR/p3_dp_non.fq" -o-ext "$TMPDIR/p3_dp_ext.fq" 2>/dev/null
+"$FQDUP" derep -i "$TMPDIR/p3_non.sorted.fq" --extended "$TMPDIR/p3_ext.sorted.fq" --min-length 1 --no-error-correct -o "$TMPDIR/p3_final.fq" 2>"$TMPDIR/p3_groups.log"
 
-AFTER_DP=$(grep -c '^@' "$TMPDIR/p3_dp_non.fq" || true)
-echo "  After derep_pairs: $AFTER_DP  |  True: $N_MOL"
+AFTER_DP=$(sed -nE 's/.*Extension groups: ([0-9]+) from.*/\1/p' "$TMPDIR/p3_groups.log")
+test -n "$AFTER_DP"
+echo "  After extension grouping: $AFTER_DP  |  True: $N_MOL"
 
 python3 - <<EOF
 import sys
@@ -275,14 +270,14 @@ n_mol = $N_MOL
 after_dp = $AFTER_DP
 
 # fqdup extend excludes damaged terminal k-mers from the graph → same extension
-# fingerprint for all reads from the same molecule → derep_pairs collapses correctly.
+# fingerprint for all reads from the same molecule → extension grouping collapses correctly.
 lo_dp, hi_dp = int(n_mol * 0.90), int(n_mol * 1.10)
 if not (lo_dp <= after_dp <= hi_dp):
-    print(f"  FAIL: derep_pairs gave {after_dp} unique (expect {lo_dp}–{hi_dp})")
+    print(f"  FAIL: extension grouping gave {after_dp} unique (expect {lo_dp}–{hi_dp})")
     print(f"        fqdup extend may not be masking damaged terminal k-mers correctly")
     sys.exit(1)
 pct_from_true = abs(after_dp - n_mol) / n_mol * 100
-print(f"  PASS: derep_pairs {after_dp} ∈ [{lo_dp}, {hi_dp}] (+{pct_from_true:.1f}% from n_mol)")
+print(f"  PASS: extension grouping {after_dp} ∈ [{lo_dp}, {hi_dp}] (+{pct_from_true:.1f}% from n_mol)")
 print(f"  PASS: fqdup extend correctly isolates damage from dedup fingerprint")
 EOF
 
@@ -293,8 +288,8 @@ echo "  PASS: Test P3"
 #
 # Variable length (mean=50bp, sd=15) → substantial fraction < 62bp.
 # Short reads get no Tadpole extension → ext_seq == non_seq.
-# Damaged duplicates of short reads appear distinct to derep_pairs → residual.
-# derep --collapse-damage collapses them; --no-damage leaves them inflated.
+# Damaged duplicates of short reads appear distinct to extension grouping → residual.
+# derep --damage collapse collapses them; --no-damage leaves them inflated.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- Test P4: Short read difficulty — damage IS a problem for reads < 62bp ---"
@@ -303,8 +298,8 @@ N_READS=10000   # 5x coverage
 DMAX5=0.25; DMAX3=0.20; LAMBDA=0.35
 
 echo "  $N_MOL molecules × 5x coverage, variable length (mean=50bp, sd=15), dmax5=$DMAX5 dmax3=$DMAX3"
-echo "  Many reads < 62bp → no ext → damaged dups not collapsed at derep_pairs"
-echo "  derep --collapse-damage handles short-read residuals"
+echo "  Many reads < 62bp → no ext → damaged dups not collapsed at extension grouping"
+echo "  derep --damage collapse handles short-read residuals"
 
 "$GEN" --n-unique $N_MOL --n-reads $N_READS --read-len 50 --len-sd 15 \
     --min-len 30 --max-len 150 \
@@ -318,24 +313,22 @@ run_tadpole "$TMPDIR/p4_non.fq" "$TMPDIR/p4_ext.fq" 15
 "$FQDUP" sort -i "$TMPDIR/p4_ext.fq" -o "$TMPDIR/p4_ext.sorted.fq" \
     --max-memory 512M -t "$TMPDIR" -p 4 2>/dev/null
 
-"$FQDUP" derep_pairs \
-    -n "$TMPDIR/p4_non.sorted.fq" -e "$TMPDIR/p4_ext.sorted.fq" \
-    -o-non "$TMPDIR/p4_dp_non.fq" -o-ext "$TMPDIR/p4_dp_ext.fq" 2>/dev/null
 
 # Control: no damage masking
-"$FQDUP" derep --min-length 1 -i "$TMPDIR/p4_dp_non.fq" -o "$TMPDIR/p4_nodmg.fq" \
-    --no-error-correct 2>/dev/null
+"$FQDUP" derep --min-length 1 -i "$TMPDIR/p4_non.sorted.fq" --extended "$TMPDIR/p4_ext.sorted.fq" -o "$TMPDIR/p4_nodmg.fq" \
+    --no-error-correct 2>"$TMPDIR/p4_groups.log"
 
 # Treatment: damage-aware masking
-"$FQDUP" derep --min-length 1 -i "$TMPDIR/p4_dp_non.fq" -o "$TMPDIR/p4_dmg.fq" \
-    --collapse-damage --no-error-correct 2>"$TMPDIR/p4_dmg.log"
+"$FQDUP" derep --min-length 1 -i "$TMPDIR/p4_non.sorted.fq" --extended "$TMPDIR/p4_ext.sorted.fq" -o "$TMPDIR/p4_dmg.fq" \
+    --damage collapse --no-error-correct 2>"$TMPDIR/p4_dmg.log"
 
-AFTER_DP=$(grep -c '^@' "$TMPDIR/p4_dp_non.fq" || true)
+AFTER_DP=$(sed -nE 's/.*Extension groups: ([0-9]+) from.*/\1/p' "$TMPDIR/p4_groups.log")
+test -n "$AFTER_DP"
 AFTER_NODMG=$(grep -c '^@' "$TMPDIR/p4_nodmg.fq" || true)
 AFTER_DMG=$(grep -c '^@' "$TMPDIR/p4_dmg.fq" || true)
-echo "  After derep_pairs: $AFTER_DP"
+echo "  After extension grouping: $AFTER_DP"
 echo "  After derep no-damage: $AFTER_NODMG"
-echo "  After derep --collapse-damage: $AFTER_DMG  |  True: $N_MOL"
+echo "  After derep --damage collapse: $AFTER_DMG  |  True: $N_MOL"
 grep -E "d_max=|Masked positions:" "$TMPDIR/p4_dmg.log" 2>/dev/null | head -3 | sed 's/^/  /' || true
 
 python3 - <<EOF
@@ -344,7 +337,7 @@ n_mol = $N_MOL
 after_dp, no_dmg, dmg = $AFTER_DP, $AFTER_NODMG, $AFTER_DMG
 
 if dmg >= no_dmg:
-    print(f"  FAIL: --collapse-damage gave no improvement ({dmg} >= {no_dmg})")
+    print(f"  FAIL: --damage collapse gave no improvement ({dmg} >= {no_dmg})")
     sys.exit(1)
 improvement = no_dmg - dmg
 pct = improvement / no_dmg * 100
@@ -369,8 +362,8 @@ echo "  PASS: Test P4"
 # Test P5: PCR library (variable length, damage + PCR errors, realistic aDNA)
 #
 # 500 molecules × 10x, variable length (mean=65bp, sd=15), dmax5=0.25, pcr-rate=0.003
-# Interior PCR errors → different ext → pass derep_pairs → derep collapses exact-match
-# Short damaged reads → no ext → residual → derep --collapse-damage
+# Interior PCR errors → different ext → pass extension grouping → derep collapses exact-match
+# Short damaged reads → no ext → residual → derep --damage collapse
 # Assert: full treatment (damage-auto) beats baseline (no masking)
 # ---------------------------------------------------------------------------
 echo ""
@@ -395,22 +388,20 @@ run_tadpole "$TMPDIR/p5_non.fq" "$TMPDIR/p5_ext.fq" 15
 "$FQDUP" sort -i "$TMPDIR/p5_ext.fq" -o "$TMPDIR/p5_ext.sorted.fq" \
     --max-memory 512M -t "$TMPDIR" -p 4 2>/dev/null
 
-"$FQDUP" derep_pairs \
-    -n "$TMPDIR/p5_non.sorted.fq" -e "$TMPDIR/p5_ext.sorted.fq" \
-    -o-non "$TMPDIR/p5_dp_non.fq" -o-ext "$TMPDIR/p5_dp_ext.fq" 2>/dev/null
 
 # Baseline: no damage masking
-"$FQDUP" derep --min-length 1 -i "$TMPDIR/p5_dp_non.fq" -o "$TMPDIR/p5_base.fq" \
-    --no-error-correct 2>/dev/null
+"$FQDUP" derep --min-length 1 -i "$TMPDIR/p5_non.sorted.fq" --extended "$TMPDIR/p5_ext.sorted.fq" -o "$TMPDIR/p5_base.fq" \
+    --no-error-correct 2>"$TMPDIR/p5_groups.log"
 
 # Treatment: damage masking
-"$FQDUP" derep --min-length 1 -i "$TMPDIR/p5_dp_non.fq" -o "$TMPDIR/p5_dmg.fq" \
-    --collapse-damage --no-error-correct 2>/dev/null
+"$FQDUP" derep --min-length 1 -i "$TMPDIR/p5_non.sorted.fq" --extended "$TMPDIR/p5_ext.sorted.fq" -o "$TMPDIR/p5_dmg.fq" \
+    --damage collapse --no-error-correct 2>"$TMPDIR/p5_groups.log"
 
-AFTER_DP=$(grep -c '^@' "$TMPDIR/p5_dp_non.fq" || true)
+AFTER_DP=$(sed -nE 's/.*Extension groups: ([0-9]+) from.*/\1/p' "$TMPDIR/p5_groups.log")
+test -n "$AFTER_DP"
 AFTER_BASE=$(grep -c '^@' "$TMPDIR/p5_base.fq" || true)
 AFTER_DMG=$(grep -c '^@' "$TMPDIR/p5_dmg.fq" || true)
-echo "  After derep_pairs:              $AFTER_DP"
+echo "  After extension grouping:              $AFTER_DP"
 echo "  After derep (baseline):         $AFTER_BASE"
 echo "  After derep (damage-auto):      $AFTER_DMG  |  True: $N_MOL"
 
@@ -421,10 +412,10 @@ n_reads = $N_READS
 after_dp, base, dmg = $AFTER_DP, $AFTER_BASE, $AFTER_DMG
 
 if after_dp >= n_reads:
-    print(f"  FAIL: derep_pairs did not reduce count at all ({after_dp} = n_reads)")
+    print(f"  FAIL: extension grouping did not reduce count at all ({after_dp} = n_reads)")
     sys.exit(1)
 dp_dedup = (n_reads - after_dp) / n_reads * 100
-print(f"  INFO: derep_pairs dedup rate {dp_dedup:.1f}%")
+print(f"  INFO: extension grouping dedup rate {dp_dedup:.1f}%")
 
 if dmg >= base:
     print(f"  FAIL: damage-auto ({dmg}) not better than baseline ({base})")
@@ -447,7 +438,7 @@ echo "  PASS: Test P5"
 #
 # 300 molecules × 30x, variable length (mean=65bp, sd=15), dmax5=0.30, dmax3=0.25.
 # At 30x the pipeline must efficiently collapse duplicates (≥90% overall dedup).
-# derep --collapse-damage must further reduce from derep_pairs alone.
+# derep --damage collapse must further reduce from extension grouping alone.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- Test P6: Capture library (30x, high damage, variable length) ---"
@@ -470,16 +461,14 @@ run_tadpole "$TMPDIR/p6_non.fq" "$TMPDIR/p6_ext.fq" 15
 "$FQDUP" sort -i "$TMPDIR/p6_ext.fq" -o "$TMPDIR/p6_ext.sorted.fq" \
     --max-memory 512M -t "$TMPDIR" -p 4 2>/dev/null
 
-"$FQDUP" derep_pairs \
-    -n "$TMPDIR/p6_non.sorted.fq" -e "$TMPDIR/p6_ext.sorted.fq" \
-    -o-non "$TMPDIR/p6_dp_non.fq" -o-ext "$TMPDIR/p6_dp_ext.fq" 2>/dev/null
 
-"$FQDUP" derep --min-length 1 -i "$TMPDIR/p6_dp_non.fq" -o "$TMPDIR/p6_final.fq" \
-    --collapse-damage --no-error-correct 2>/dev/null
+"$FQDUP" derep --min-length 1 -i "$TMPDIR/p6_non.sorted.fq" --extended "$TMPDIR/p6_ext.sorted.fq" -o "$TMPDIR/p6_final.fq" \
+    --damage collapse --no-error-correct 2>"$TMPDIR/p6_groups.log"
 
-AFTER_DP=$(grep -c '^@' "$TMPDIR/p6_dp_non.fq" || true)
+AFTER_DP=$(sed -nE 's/.*Extension groups: ([0-9]+) from.*/\1/p' "$TMPDIR/p6_groups.log")
+test -n "$AFTER_DP"
 AFTER_FINAL=$(grep -c '^@' "$TMPDIR/p6_final.fq" || true)
-echo "  After derep_pairs: $AFTER_DP  |  After derep: $AFTER_FINAL  |  True: $N_MOL"
+echo "  After extension grouping: $AFTER_DP  |  After derep: $AFTER_FINAL  |  True: $N_MOL"
 
 python3 - <<EOF
 import sys
@@ -489,7 +478,7 @@ after_dp, final = $AFTER_DP, $AFTER_FINAL
 
 dedup_rate = (n_reads - final) / n_reads * 100
 dp_rate    = (n_reads - after_dp) / n_reads * 100
-print(f"  INFO: derep_pairs dedup {dp_rate:.1f}%  overall dedup {dedup_rate:.1f}%")
+print(f"  INFO: extension grouping dedup {dp_rate:.1f}%  overall dedup {dedup_rate:.1f}%")
 print(f"  INFO: final unique {final} vs true {n_mol}")
 
 if dedup_rate < 90.0:
@@ -498,10 +487,10 @@ if dedup_rate < 90.0:
 print(f"  PASS: overall pipeline dedup rate {dedup_rate:.1f}% ≥ 90%")
 
 if final >= after_dp:
-    print(f"  FAIL: derep (damage-auto) did not reduce from derep_pairs ({final} >= {after_dp})")
+    print(f"  FAIL: derep (damage-auto) did not reduce from extension grouping ({final} >= {after_dp})")
     sys.exit(1)
 step2_reduction = (after_dp - final) / after_dp * 100
-print(f"  PASS: derep --collapse-damage removed {step2_reduction:.1f}% of derep_pairs residuals")
+print(f"  PASS: derep --damage collapse removed {step2_reduction:.1f}% of extension grouping residuals")
 EOF
 
 echo "  PASS: Test P6"
@@ -532,16 +521,14 @@ run_tadpole "$TMPDIR/p7_non.fq" "$TMPDIR/p7_ext.fq" 15
 "$FQDUP" sort -i "$TMPDIR/p7_ext.fq" -o "$TMPDIR/p7_ext.sorted.fq" \
     --max-memory 512M -t "$TMPDIR" -p 4 2>/dev/null
 
-"$FQDUP" derep_pairs \
-    -n "$TMPDIR/p7_non.sorted.fq" -e "$TMPDIR/p7_ext.sorted.fq" \
-    -o-non "$TMPDIR/p7_dp_non.fq" -o-ext "$TMPDIR/p7_dp_ext.fq" 2>/dev/null
 
-"$FQDUP" derep --min-length 1 -i "$TMPDIR/p7_dp_non.fq" -o "$TMPDIR/p7_final.fq" \
-    --no-error-correct 2>/dev/null
+"$FQDUP" derep --min-length 1 -i "$TMPDIR/p7_non.sorted.fq" --extended "$TMPDIR/p7_ext.sorted.fq" -o "$TMPDIR/p7_final.fq" \
+    --no-error-correct 2>"$TMPDIR/p7_groups.log"
 
-AFTER_DP=$(grep -c '^@' "$TMPDIR/p7_dp_non.fq" || true)
+AFTER_DP=$(sed -nE 's/.*Extension groups: ([0-9]+) from.*/\1/p' "$TMPDIR/p7_groups.log")
+test -n "$AFTER_DP"
 AFTER_FINAL=$(grep -c '^@' "$TMPDIR/p7_final.fq" || true)
-echo "  After derep_pairs: $AFTER_DP  |  After derep: $AFTER_FINAL  |  n_reads: $N_READS"
+echo "  After extension grouping: $AFTER_DP  |  After derep: $AFTER_FINAL  |  n_reads: $N_READS"
 
 python3 - <<EOF
 import sys, math
@@ -578,11 +565,11 @@ echo "  PASS: Test P7"
 #
 # EC in derep requires the full multi-copy input (before any dedup step) so that
 # clean copies of a molecule form a high-count cluster and PCR-error singletons
-# (1 base different) can be absorbed.  After derep_pairs, every representative
+# (1 base different) can be absorbed.  After extension grouping, every representative
 # arrives at derep as a singleton (count=1) and EC cannot fire.
 #
 # This test uses short reads (40bp, all < 62bp → Tadpole cannot extend) piped
-# directly through derep_pairs (which is a no-op since ext==non for short reads)
+# directly through extension grouping (which is a no-op since ext==non for short reads)
 # and then derep, verifying that the EC step in derep properly absorbs
 # PCR-error singletons when the raw reads are fed directly.
 #
@@ -663,11 +650,11 @@ echo "  PASS: Test P8"
 # Test P9: False positive protection (SNP at interior position, derep standalone)
 #
 # Two molecules differ at position 37 of a 75bp read (interior for Tadpole ext:
-# 31 < 37 < 44).  Different interior → different Tadpole ext → derep_pairs
-# naturally separates them.  After derep_pairs they arrive at derep as singletons.
+# 31 < 37 < 44).  Different interior → different Tadpole ext → extension grouping
+# naturally separates them.  After extension grouping they arrive at derep as singletons.
 #
 # To test EC false-positive protection meaningfully, we run derep directly on
-# raw reads (bypassing derep_pairs), where each molecule has 200 copies forming
+# raw reads (bypassing extension grouping), where each molecule has 200 copies forming
 # a high-count cluster.
 #
 # P9a: mol_A (200×) + mol_B (200×, 1 interior SNP at pos 37)
@@ -783,7 +770,7 @@ echo "  PASS: Test P9"
 # emerge at different lengths (one copy trimmed aggressively, another lightly).
 # Without extension these look like distinct sequences → inflate unique count.
 # With Tadpole extension, the interior k-mers reconstruct a shared fingerprint
-# regardless of how far 3' trimming went → derep_pairs collapses them.
+# regardless of how far 3' trimming went → extension grouping collapses them.
 #
 # Modelled by --trim-sd: each read independently has [0, TRIM_SD] bases
 # removed from 3' end after damage application (simulating per-read QC trim).
@@ -802,7 +789,7 @@ DMAX5=0.25; DMAX3=0.20; LAMBDA=0.35
 echo "  $N_MOL molecules × 10x, 75bp, dmax5=$DMAX5, trim_sd=$TRIM_SD"
 echo "  Same molecule → reads of varying length (60–75bp after 3' QC trim)"
 echo "  Without ext: different-length copies are distinct → inflate unique"
-echo "  With Tadpole ext: interior k-mers shared → derep_pairs collapses"
+echo "  With Tadpole ext: interior k-mers shared → extension grouping collapses"
 
 "$GEN" --n-unique $N_MOL --n-reads $N_READS --read-len 75 \
     --dmax5 $DMAX5 --dmax3 $DMAX3 --lambda5 $LAMBDA --lambda3 $LAMBDA \
@@ -818,21 +805,19 @@ run_tadpole "$TMPDIR/p10_non.fq" "$TMPDIR/p10_ext.fq" 25
 
 # Without extension: derep alone on variable-length copies (expect inflation)
 "$FQDUP" derep --min-length 1 -i "$TMPDIR/p10_non.sorted.fq" -o "$TMPDIR/p10_noext.fq" \
-    --collapse-damage --no-error-correct 2>/dev/null
+    --damage collapse --no-error-correct 2>/dev/null
 
-# With extension: derep_pairs fingerprint → derep residuals
-"$FQDUP" derep_pairs \
-    -n "$TMPDIR/p10_non.sorted.fq" -e "$TMPDIR/p10_ext.sorted.fq" \
-    -o-non "$TMPDIR/p10_dp_non.fq" -o-ext "$TMPDIR/p10_dp_ext.fq" 2>/dev/null
+# With extension: extension grouping fingerprint → derep residuals
 
-"$FQDUP" derep --min-length 1 -i "$TMPDIR/p10_dp_non.fq" -o "$TMPDIR/p10_final.fq" \
-    --collapse-damage --no-error-correct 2>/dev/null
+"$FQDUP" derep --min-length 1 -i "$TMPDIR/p10_non.sorted.fq" --extended "$TMPDIR/p10_ext.sorted.fq" -o "$TMPDIR/p10_final.fq" \
+    --damage collapse --no-error-correct 2>"$TMPDIR/p10_groups.log"
 
 NOEXT=$(grep -c '^@' "$TMPDIR/p10_noext.fq" || true)
-AFTER_DP=$(grep -c '^@' "$TMPDIR/p10_dp_non.fq" || true)
+AFTER_DP=$(sed -nE 's/.*Extension groups: ([0-9]+) from.*/\1/p' "$TMPDIR/p10_groups.log")
+test -n "$AFTER_DP"
 AFTER_EXT=$(grep -c '^@' "$TMPDIR/p10_final.fq" || true)
 echo "  Without extension (derep only):  $NOEXT unique"
-echo "  With extension (derep_pairs+derep): $AFTER_EXT unique  |  True: $N_MOL"
+echo "  With extension (extension grouping+derep): $AFTER_EXT unique  |  True: $N_MOL"
 
 python3 - <<EOF
 import sys

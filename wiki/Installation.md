@@ -2,11 +2,28 @@
 
 ## Requirements
 
-### Required
+### Balanced Ends package
+
+The default merger requires Linux x86-64, AVX2, POPCNT, the glibc loader,
+Bash, Perl, awk and GNU core utilities. If you received a built package,
+keep the whole `bin/` directory together. The versioned helper directory
+must sit beside `fqdup`. The main executable needs its linked libraries.
+From the unpacked package directory, verify the installation with
+
+```bash
+bin/fqdup merge --check
+bin/fqdup merge --version
+```
+
+The [merge guide](Merge.md) describes `balanced-ends 13a0b3cd9bd70204`. The CLI locates the merger
+relative to `/proc/self/exe`. Keep `fqdup-balanced-13a0b3cd9bd70204/`
+beside the executable when copying an installation.
+
+### Required for a source build
 
 | Dependency | Version | Purpose |
 |-----------|---------|---------|
-| CMake | 3.10+ | Build system |
+| CMake | 3.15+ | Build and installation commands below |
 | C++ compiler | GCC 7+ or Clang 5+ | C++17 |
 | zlib | any | gzip I/O |
 | xxHash | any | XXH3_64 hashing |
@@ -18,10 +35,7 @@ sudo apt-get install cmake g++ zlib1g-dev libxxhash-dev
 # RHEL / Rocky Linux / CentOS
 sudo yum install cmake gcc-c++ zlib-devel xxhash-devel
 
-# macOS (Homebrew)
-brew install cmake xxhash
-
-# conda (any platform)
+# conda on Linux
 conda install -c conda-forge cmake cxx-compiler zlib xxhash
 ```
 
@@ -46,20 +60,31 @@ conda install -c conda-forge jemalloc
 
 ## Build from source
 
+The default CMake build compiles the CLI and packages the prebuilt
+Linux x86-64 merger from `vendor/fqdup-balanced-named.tar.gz`. CMake
+checks its SHA-256 before extraction. It does not rebuild the helper
+binaries from `src/balanced/`.
+
+Use a clean libtaph checkout at the commit in `LIBTAPH_PIN`. From the
+fqdup repository root, replace the example path and run
+
 ```bash
-git clone https://github.com/genomewalker/fqdup.git
-cd fqdup
-mkdir build && cd build
-cmake ..
-make -j$(nproc)
+cmake -S . -B build -DFETCHCONTENT_SOURCE_DIR_LIBTAPH=/path/to/libtaph
+cmake --build build --target fqdup -j 4
+cmake --install build --component fqdup --prefix "$HOME/.local"
+"$HOME/.local/bin/fqdup" merge --check
 ```
 
-The binary is `build/fqdup`. Copy it wherever convenient or add `build/` to PATH.
+To fetch the pinned libtaph revision, replace the local libtaph option
+with `-DFQDUP_ALLOW_REMOTE_LIBTAPH=ON`. If the archive is stored elsewhere,
+add `-DFQDUP_BALANCED_ARCHIVE=/absolute/path/to/fqdup-balanced-named.tar.gz`.
+The compatibility build (`-DFQDUP_BALANCED_ENDS=OFF`) selects the older
+merger. Its options and outputs differ from this guide.
 
 ### Check what was detected
 
 ```bash
-cmake .. 2>&1 | grep -E "htslib|jemalloc|xxhash|rapidgzip"
+cmake -S . -B build 2>&1 | grep -E "htslib|jemalloc|xxhash|rapidgzip"
 # Found xxhash: include=/usr/include lib=/usr/lib/libxxhash.so
 # Found htslib: /usr/lib/libhts.so (bgzf multi-threaded output enabled)
 # jemalloc not found - using system allocator
@@ -70,11 +95,11 @@ cmake .. 2>&1 | grep -E "htslib|jemalloc|xxhash|rapidgzip"
 ## Verify
 
 ```bash
-bash tests/smoke.sh build/fqdup
+bash tests/smoke.sh "$PWD/build/fqdup"
 # → OK: fqdup smoke test passed
 ```
 
-The smoke test exercises `sort`, `derep_pairs`, and `derep` on a synthetic
+The smoke test exercises `sort`, extension grouping, and `derep` on a synthetic
 paired dataset and checks sorting order, deduplication, and representative
 selection.
 
@@ -89,7 +114,7 @@ selection.
 conda install xxhash
 
 # or point CMake to a manual install
-cmake .. -DCMAKE_PREFIX_PATH=/path/to/xxhash
+cmake -S . -B build -DCMAKE_PREFIX_PATH=/path/to/xxhash
 ```
 
 ### htslib not found (optional)
@@ -100,7 +125,7 @@ htslib is optional, `fqdup` falls back to single-threaded zlib output without it
 conda install -c bioconda htslib
 
 # if htslib is in a non-standard path
-cmake .. -DCMAKE_PREFIX_PATH=$CONDA_PREFIX
+cmake -S . -B build -DCMAKE_PREFIX_PATH="$CONDA_PREFIX"
 ```
 
 ### CMake version too old

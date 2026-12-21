@@ -3,9 +3,9 @@
 std::uint64_t edit_address(std::size_t pair,unsigned mate,std::size_t position)const{
     if(mate>1)throw std::out_of_range("compact mate");
     if(pair>=size())throw std::out_of_range("compact pair");
-    const auto row=2*physical(pair)+mate,start=starts_.at(row);
-    if(position>=starts_.at(row+1)-start)throw std::out_of_range("compact edit");
-    return start+position;
+    const auto row=2*physical(pair)+mate;const auto address=rows_.range(row);
+    if(position>=address.length)throw std::out_of_range("compact edit");
+    return address.start+position;
 }
 void apply_absolute_edits(std::vector<QualityBlocks::Edit> qualities,std::vector<QualityBlocks::Edit> bases,WorkerPool* pool=nullptr,int workers=1){
     for(const auto& edit:bases){if(edit.position>=symbols())throw std::out_of_range("compact base edit");set_base(edit.position,char(edit.value));}

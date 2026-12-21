@@ -1,6 +1,7 @@
 # fqdup
 
-FASTQ deduplication for ancient DNA libraries.
+Merge, profile and deduplicate ancient DNA reads. Start with [[Merge]]
+for paired FASTQ or [[Usage]] for previously merged reads.
 
 ---
 
@@ -67,53 +68,44 @@ alone is sufficient.
 
 ## Pipeline overview
 
-The upstream steps that produce fqdup's inputs are:
+Start with [paired reads](Merge.md) or an existing file of merged
+fragments. For paired input, check [how fqdup decides whether to join
+a pair](Merge-algorithm.md) and [how the methods compare](Merge-benchmarks.md).
+Keep unmerged reads for analyses that include longer molecules.
 
-1. **fastp merge** (or **`fqdup merge`**, the native alternative), collapse overlapping R1+R2 into a single sequence representing the full ancient DNA molecule
-2. **`fqdup extend`**, extend each merged read outward from both ends using the built-in de Bruijn graph assembler, recovering sequence that may be present in other reads in the library
+Pick one of three modes for a library sorted by read ID.
 
-This produces two files for the same set of molecules:
-- **merged** (`-n`): the original fastp-merged read, actual ancient DNA sequence
-- **extended** (`-e`): the same read after `fqdup extend` assembly, longer, assembly-assisted fingerprint
-
-fqdup then runs in three steps:
-
-```
-fqdup extend      fqdup sort        fqdup derep_pairs          fqdup derep
-──────────────    ──────────────    ────────────────────────   ─────────────────────
-Extend merged  →  Sort merged   →   One representative      →  Damage-aware hashing
-reads via         and extended      pair per cluster           + PCR error correction
-de Bruijn         reads             (uses extended as           on merged reps
-graph                               fingerprint; keeps          (biological dedup)
-                                    merged as output)
+```bash
+fqdup derep -i sorted.fq.gz -o plain.fq.gz
+fqdup derep -i sorted.fq.gz -o auto.fq.gz --extend
+fqdup derep -i sorted.fq.gz -o supplied.fq.gz --extended extended.sorted.fq.gz
 ```
 
-`derep_pairs` deduplicates using the `fqdup extend`-assembled sequence as the
-cluster fingerprint, it is longer and more unique than the merged read alone,
-reducing false collisions between reads from different molecules. The
-representative kept is the pair with the longest merged read (most original
-ancient DNA sequence).
+Plain mode works directly on the original reads. The other modes first group
+reads by extended sequence, choosing the longest original per group and the
+first occurrence on ties. The final pass works on those originals and carries
+their group counts into PCR correction. The output contains no extension bases.
+The selected representative for each group is subject to the final length filters.
 
-`derep` then handles the biological layer on the merged output: damage masking
-collapses reads that differ only due to deamination; Phase 3 absorbs low-count
-clusters that differ from a high-count cluster by a single non-damage substitution.
-
-Any residual duplicates `derep` sees are merged reads that were identical but whose
-extensions diverged slightly, `derep_pairs` kept both; `derep` collapses
-them on the original merged sequence.
-
----
-
+Use `--extend` to build extensions with the built-in graph. Use `-e` or
+`--extended FILE` for precomputed extensions in exactly the same order as
+the originals. Matching read IDs are required. R2 is not an extension file.
+Use regular files and keep them unchanged for the duration of the run.
+Extension modes use a private temporary directory under `TMPDIR` or the
+system temporary directory. Allow space for the original representatives and,
+in automatic mode, the uncompressed extensions. Only plain mode accepts
+`--prior-fqcl`.
 ## Wiki pages
 
 **Core pipeline**
 
 | Page | Contents |
 |------|----------|
-| [[Merge]] | fqdup merge: overlap-merge R1/R2 into full-length aDNA molecules, auto-detected library type/adapters/UDG |
+| [[Merge]] | Merge overlapping mates, trim surviving reads and audit per-pair decisions |
+| [Merge algorithm](Merge-algorithm.md) | Overlap likelihood, consensus and quality trimming |
+| [Merge benchmarks](Merge-benchmarks.md) | 21 profiles from 11 programs, plus speed and memory on real libraries |
 | [[Extend]] | fqdup extend: de Bruijn graph extension algorithm, CLI, benchmarks |
 | [[Sort]] | fqdup sort: external merge sort by read ID |
-| [[Derep-Pairs]] | fqdup derep_pairs: structural dedup on merged+extended read pairs |
 | [[Derep]] | fqdup derep: damage-aware hashing and PCR error correction |
 
 **Utilities**
@@ -138,7 +130,7 @@ them on the original merged sequence.
 |------|----------|
 | [[Installation]] | Build from source, dependencies |
 | [[Usage]] | Tutorials and options for all subcommands |
-| [[Algorithm]] | Internal mechanics of sort, derep_pairs, and derep |
+| [[Algorithm]] | Sorting, extension grouping and deduplication |
 | [[Damage-Aware-Deduplication]] | The deamination model, empirical masking, and symmetry |
 | [[PCR-Error-Correction]] | Phase 3: 4-way pigeonhole H≤2 Hamming search |
 | [[cluster-format]] | .fqcl binary format: cluster genealogy, edges, reconstruction |
@@ -151,28 +143,14 @@ them on the original merged sequence.
 ### Full ancient DNA pipeline
 
 ```bash
-# Extend merged reads using the built-in de Bruijn graph assembler
-fqdup extend -i merged.fq.gz -o extended.fq.gz
-
-# Sort merged and extended reads
-fqdup sort -i merged.fq.gz   -o merged.sorted.fq.gz   --max-memory 64G --fast
-fqdup sort -i extended.fq.gz -o extended.sorted.fq.gz --max-memory 64G --fast
-
-# Structural dedup: one representative pair per cluster (extended = fingerprint)
-fqdup derep_pairs \
-  -n merged.sorted.fq.gz \
-  -e extended.sorted.fq.gz \
-  -o-non merged.deduped.fq.gz \
-  -o-ext  extended.deduped.fq.gz
-
-# Biological dedup: PCR error correction (on by default)
-# Add --collapse-damage only if NOT running DART/mapDamage on this output
-fqdup derep \
-  -i merged.deduped.fq.gz \
-  -o merged.final.fq.gz \
-  --min-length 30
+fqdup merge -1 library_R1.fastq.gz -2 library_R2.fastq.gz -o new_library
+fqdup sort -i new_library/merged.fq -o sorted.fq.gz --max-memory 8G
+fqdup derep -i sorted.fq.gz -o dedup.fq.gz --extend
 ```
 
+Omit `--extend` for direct deduplication. To reuse extensions, replace it with
+`--extended extended.sorted.fq.gz`. The two files must describe the same reads
+in the same order. Supply merged originals and their extensions, never R1 and R2.
 ### Standard (no ancient DNA)
 
 ```bash

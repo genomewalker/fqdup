@@ -5,7 +5,7 @@
 # Covers:
 #   B1. sort: plain vs .gz output is sequence-identical after re-sorting
 #   B2. derep: plain input vs gzip input → same unique sequences and counts
-#   B3. derep_pairs: plain vs gzip inputs → same unique sequences
+#   B3. derep with extensions: plain vs gzip inputs → same unique sequences
 #   B4. damage: plain vs gzip input → same d_max estimates (within tolerance)
 set -euo pipefail
 
@@ -59,9 +59,9 @@ echo "  PASS: plain and .gz sorted outputs are sequence-identical"
 echo ""
 echo "--- B2: derep plain vs gzip input → same unique sequences ---"
 "$FQDUP" derep --min-length 1 -i "$TMPDIR/sorted.fq" -o "$TMPDIR/b2_plain.fq" \
-    --collapse-damage --no-error-correct 2>/dev/null
+    --damage collapse --no-error-correct 2>/dev/null
 "$FQDUP" derep --min-length 1 -i "$TMPDIR/sorted.fq.gz" -o "$TMPDIR/b2_gz.fq" \
-    --collapse-damage --no-error-correct 2>/dev/null
+    --damage collapse --no-error-correct 2>/dev/null
 
 awk 'NR%4==2' "$TMPDIR/b2_plain.fq" | sort > "$TMPDIR/b2_plain_seqs.txt"
 awk 'NR%4==2' "$TMPDIR/b2_gz.fq"    | sort > "$TMPDIR/b2_gz_seqs.txt"
@@ -74,27 +74,23 @@ U=$(grep -c '^@' "$TMPDIR/b2_plain.fq")
 echo "  PASS: derep plain and gzip inputs agree ($U unique reads)"
 
 # ---------------------------------------------------------------------------
-# B3: derep_pairs plain vs gzip inputs → same unique set
+# B3: derep with extensions plain vs gzip inputs → same unique set
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- B3: derep_pairs plain vs gzip inputs → same unique sequences ---"
-"$FQDUP" derep_pairs \
-    -n "$TMPDIR/sorted.fq" -e "$TMPDIR/sorted_ext.fq" \
-    -o-non "$TMPDIR/b3_plain_non.fq" -o-ext "$TMPDIR/b3_plain_ext.fq" \
+echo "--- B3: derep with extensions plain vs gzip inputs → same unique sequences ---"
+"$FQDUP" derep -i "$TMPDIR/sorted.fq" --extended "$TMPDIR/sorted_ext.fq" -o "$TMPDIR/b3_plain_non.fq" \
     2>/dev/null
-"$FQDUP" derep_pairs \
-    -n "$TMPDIR/sorted.fq.gz" -e "$TMPDIR/sorted_ext.fq.gz" \
-    -o-non "$TMPDIR/b3_gz_non.fq" -o-ext "$TMPDIR/b3_gz_ext.fq" \
+"$FQDUP" derep -i "$TMPDIR/sorted.fq.gz" --extended "$TMPDIR/sorted_ext.fq.gz" -o "$TMPDIR/b3_gz_non.fq" \
     2>/dev/null
 
 awk 'NR%4==2' "$TMPDIR/b3_plain_non.fq" | sort > "$TMPDIR/b3_plain_seqs.txt"
 awk 'NR%4==2' "$TMPDIR/b3_gz_non.fq"    | sort > "$TMPDIR/b3_gz_seqs.txt"
 if ! diff -q "$TMPDIR/b3_plain_seqs.txt" "$TMPDIR/b3_gz_seqs.txt" > /dev/null; then
-    echo "  FAIL: derep_pairs plain vs gzip inputs produced different unique sets"
+    echo "  FAIL: derep with extensions plain vs gzip inputs produced different unique sets"
     exit 1
 fi
 U=$(grep -c '^@' "$TMPDIR/b3_plain_non.fq")
-echo "  PASS: derep_pairs plain and gzip inputs agree ($U unique reads)"
+echo "  PASS: derep with extensions plain and gzip inputs agree ($U unique reads)"
 
 # ---------------------------------------------------------------------------
 # B4: damage plain vs gzip input → same d_max (within 1% tolerance)

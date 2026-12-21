@@ -15,14 +15,28 @@ sources of false unique clusters specific to ancient DNA:
   cluster by a single interior substitution. Phase 3 absorbs these as PCR
   artefacts. See [[PCR-Error-Correction]].
 
-`fqdup derep` can be run directly on sorted merged reads or after
-`fqdup derep_pairs` in the full paired pipeline. When following `derep_pairs`,
-it handles residual duplicates: reads whose extended fingerprints diverged
-slightly (keeping them through `derep_pairs`) but whose original merged
-sequences are identical.
+Pick one of three modes for a library sorted by read ID.
 
----
+```bash
+fqdup derep -i sorted.fq.gz -o plain.fq.gz
+fqdup derep -i sorted.fq.gz -o auto.fq.gz --extend
+fqdup derep -i sorted.fq.gz -o supplied.fq.gz --extended extended.sorted.fq.gz
+```
 
+Plain mode works directly on the original reads. The other modes first group
+reads by extended sequence, choosing the longest original per group and the
+first occurrence on ties. The final pass works on those originals and carries
+their group counts into PCR correction. The output contains no extension bases.
+The selected representative for each group is subject to the final length filters.
+
+Use `--extend` to build extensions with the built-in graph. Use `-e` or
+`--extended FILE` for precomputed extensions in exactly the same order as
+the originals. Matching read IDs are required. R2 is not an extension file.
+Use regular files and keep them unchanged for the duration of the run.
+Extension modes use a private temporary directory under `TMPDIR` or the
+system temporary directory. Allow space for the original representatives and,
+in automatic mode, the uncompressed extensions. Only plain mode accepts
+`--prior-fqcl`.
 ## Algorithm
 
 `fqdup derep` runs in up to four stages:
@@ -69,15 +83,15 @@ fqdup derep -i INPUT -o OUTPUT [options]
 Required:
   -i FILE              Sorted input FASTQ (.gz or plain)
   -o FILE              Output FASTQ
-  --min-length N       Drop reads shorter than N bp at ingestion (REQUIRED, N >= 1)
 
 Optional:
+  --extend             Build extensions for grouping
+  -e, --extended FILE  Use extensions in the same read order
+  --min-length N       Drop reads shorter than N bases (default 16, 0 disables)
   --max-length N       Drop reads longer than N bp at ingestion (0 = off; must be >= --min-length)
   -c FILE              Cluster statistics (gzipped TSV)
   --cluster-format FILE   Write .fqcl genealogy (requires error correction). See [[cluster-format]]
-  --prior-fqcl FILE       Load cluster counts from a derep_pairs --cluster-format
-                          output; seeds Phase 3 count weights for correct
-                          PCR-error scoring
+  --prior-fqcl FILE       Load existing counts for plain mode only
   --no-revcomp         Disable reverse-complement collapsing (default: enabled)
 ```
 
@@ -86,7 +100,6 @@ Optional:
 | Flag | Description | Default |
 |------|-------------|---------|
 | `--damage MODE` | `off` \| `report` \| `collapse` | `report` |
-| `--collapse-damage` | Deprecated alias for `--damage collapse` | - |
 | `--damage-dmax FLOAT[,FLOAT]` | Manual d_max override, skips the fit for masking (`"5',3'"` or one value for both) | - |
 | `--damage-dmax5 FLOAT` | d_max for 5' end | - |
 | `--damage-dmax3 FLOAT` | d_max for 3' end | - |
@@ -99,7 +112,6 @@ Optional:
 | `--damage-clip-pass off\|report\|refit` | Adapter-clip QC handling | report |
 | `--damage-scan N` | Reads sampled for QC/adapter scan (0 = all) | 1000000 |
 | `--damage-deam-sample N` | Reads sampled for the deamination fit (0 = all) | 5000000 |
-| `--no-damage-qc` | Deprecated alias for `--damage off` | - |
 
 `--damage off` skips Pass 0 entirely. `report` (default) runs the fit and QC
 for header/logging purposes only. `collapse` additionally uses the fitted
@@ -241,6 +253,6 @@ On sample `a88af16f35`, 5.58 M reads in, 91 bp mean length,
 
 Across 31 ancient DNA libraries (2.97 B reads total) run in the full paired
 pipeline, `fqdup derep` absorbed a further 8.6% of reads beyond what
-`fqdup derep_pairs` kept.
+extension grouping kept.
 
 See [[Performance]] for full benchmarks and memory usage.

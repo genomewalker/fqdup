@@ -5,7 +5,7 @@
 `fqdup extend` is the built-in de Bruijn graph read extender that replaces the
 external Tadpole (BBTools) step in the fqdup pipeline. It takes fastp-merged
 reads and extends each read outward from both ends, producing a longer
-assembly-assisted fingerprint for the `derep_pairs` deduplication step.
+assembly-assisted fingerprint for the extension grouping deduplication step.
 
 ### Why extension helps
 

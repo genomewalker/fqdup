@@ -1,3 +1,4 @@
+#include "../cli_help.hpp"
 #include <time.h>
 #include "buffered_plain_input.hpp"
 #include "pipeline.hpp"
@@ -48,9 +49,26 @@ double number(const std::string& text){std::size_t n;const double x=std::stod(te
 int merge_r8qkeep_main(int argc,char** argv){
     for(int i=1;i<argc;++i)if(std::string(argv[i])=="--legacy-merge"){std::vector<char*> args;for(int j=0;j<argc;++j)if(j!=i)args.push_back(argv[j]);return merge_main(args.size(),args.data());}
     try{std::vector<std::string> r1,r2;std::string outdir;std::vector<std::string> cuts{"0.316"};int threads=1;bool debug=false,multiple=false,timings=false,shadow=false,counts=true,no_family=false,allow_sub_floor=false,calibration=false;NativeSettings settings;OutcomesMode outcomes_mode=OutcomesMode::full;
-        for(int i=1;i<argc;++i){const std::string a=argv[i];const auto value=[&](){if(i+1>=argc)throw std::runtime_error("missing value: "+a);return std::string(argv[++i]);};
-            if(a=="--help"||a=="-h"){std::cout<<"Usage: fqdup merge -1 R1.fq[,LANE...] -2 R2.fq[,LANE...] -o NEW_OUTPUT_DIR [--cutoff 0.316|auto] [--allow-sub-floor] [-p THREADS] [--debug-stages] [--calibration] [--repair-shadow] [--prior-fit counts|full]\nAuto: epsilon and terminal target ship unset; --cutoff auto errors with epsilon not declared. Dev/pilot constrain only epsilon >= 6.34e-3; they cannot choose it. Above the floor the merged channel has no epsilon role. Adapter residual must not exceed its 0.316 level.\nCutoff: raised to the per-library certified grid floor; repair/rescue boundary is at least 0.05. --allow-sub-floor restores requested cutoffs and the parent 0.05 boundary.\nPrior fit: counts (default); full (exact reference mode).\nFamily: --no-family skips PCR-duplicate family correction and lowers accuracy on duplicated libraries.\nOutcomes: --outcomes full|summary|none (default full). Summary writes outcomes.summary.tsv with header outcome\tcount, rows merged, unmerged, orphan_r1, orphan_r2, dropped, total; none writes no outcomes file.\nOutputs: merged.fq r1.fq r2.fq orphan.fq outcomes.jsonl\nNative options: --adapter1 --adapter2 --library-type --min-length --min-overlap --max-mm-rate\nThe r8qkeep recipe enables short-tail/gapped clipping and disables poly-G/internal-panel filtering.\nUse --legacy-merge for the previous repository merge command and its options.\n";return 0;}
-            if(a=="-1"){auto p=paths(value());r1.insert(r1.end(),p.begin(),p.end());}else if(a=="-2"){auto p=paths(value());r2.insert(r2.end(),p.begin(),p.end());}else if(a=="-o")outdir=value();
+        if (argc == 1) { fqdup::command_help(std::cerr, "merge"); return 1; }
+        for (int i = 1; i < argc; ++i) {
+            const std::string a = argv[i];
+            const auto value = [&]() {
+                if (i+1 >= argc || !argv[i+1][0] || (argv[i+1][0] == '-' && argv[i+1][1]))
+                    throw std::runtime_error("missing value for " + a);
+                return std::string(argv[++i]);
+            };
+            if (a == "--help" || a == "-h" || a == "--help-advanced") {
+                fqdup::command_help(std::cout, "merge", a == "--help-advanced");
+                return 0;
+            }
+            if (a == "-1" || a == "--read1" || a == "-2" || a == "--read2") {
+                auto& mates = (a == "-1" || a == "--read1") ? r1 : r2;
+                const auto files = paths(value());
+                mates.insert(mates.end(), files.begin(), files.end());
+            } else if (a == "-o" || a == "--output" || a == "--output-dir") {
+                if (!outdir.empty()) throw std::runtime_error("output specified twice");
+                outdir = value();
+            }
             else if(a=="--cutoff"){cuts=paths(value());multiple=cuts.size()>1;}
             else if(a=="--cutoffs"){std::ifstream list(value());if(!list)throw std::runtime_error("cannot read cutoffs file");cuts.clear();std::string text;while(list>>text)cuts.push_back(text);if(list.bad())throw std::runtime_error("cutoffs read failure");multiple=true;}
             else if(a=="--prior-fit"){const auto mode=value();if(mode!="full"&&mode!="counts")throw std::runtime_error("prior-fit must be full or counts");counts=mode=="counts";}
@@ -60,9 +78,13 @@ int merge_r8qkeep_main(int argc,char** argv){
             else if(a=="--no-family")no_family=true;
             else if(a=="--repair-shadow")shadow=true;
             else if(a=="--timings")timings=true;
-            else if(a=="-p"||a=="--threads")threads=std::stoi(value());else if(a=="--adapter1")settings.adapter1=value();else if(a=="--adapter2")settings.adapter2=value();else if(a=="--library-type")settings.library_type=value();else if(a=="--min-length")settings.min_length=std::stoi(value());else if(a=="--min-overlap")settings.min_overlap=std::stoi(value());else if(a=="--max-mm-rate")settings.max_mismatch_rate=number(value());else if(a=="--debug-stages")debug=true;else if(a=="--no-poly-g"||a=="--no-internal-panel"||a=="--experimental-short-tail"||a=="--experimental-gapped-clipping"){}else throw std::runtime_error("unsupported r8qkeep option: "+a+"; use --legacy-merge for the previous command");
+            else if(a=="-p"||a=="--threads")threads=std::stoi(value());else if(a=="--adapter1")settings.adapter1=value();else if(a=="--adapter2")settings.adapter2=value();else if(a=="--library-type")settings.library_type=value();else if(a=="--min-length")settings.min_length=std::stoi(value());else if(a=="--min-overlap")settings.min_overlap=std::stoi(value());else if(a=="--max-mm-rate")settings.max_mismatch_rate=number(value());else if(a=="--debug-stages")debug=true;else if(a=="--no-poly-g"||a=="--no-internal-panel"||a=="--experimental-short-tail"||a=="--experimental-gapped-clipping"){}else throw std::runtime_error("unexpected argument '" + a + "'. Use -1 R1 -2 R2 -o DIR. See fqdup merge --help");
         }
-        if(r1.empty()||r2.empty()||r1.size()!=r2.size()||outdir.empty()||cuts.empty()||threads<1||settings.min_length<1||settings.min_overlap<1||settings.max_mismatch_rate<0||settings.max_mismatch_rate>1||(settings.library_type!="ds"&&settings.library_type!="ss"))throw std::runtime_error("invalid merge arguments");
+        if (r1.empty() || r2.empty() || outdir.empty())
+            throw std::runtime_error("specify -1 R1 -2 R2 -o DIR");
+        if (r1.size() != r2.size())
+            throw std::runtime_error("supply the same number of files for -1 and -2");
+        if(cuts.empty()||threads<1||settings.min_length<1||settings.min_overlap<1||settings.max_mismatch_rate<0||settings.max_mismatch_rate>1||(settings.library_type!="ds"&&settings.library_type!="ss"))throw std::runtime_error("invalid merge arguments");
         const bool automatic=cuts.size()==1&&cuts.front()=="auto";
         if(automatic){if(!automatic_epsilon)throw std::runtime_error("epsilon not declared");if(allow_sub_floor)throw std::runtime_error("auto cannot allow sub-floor");cuts=cutoff_grid_labels();multiple=true;calibration=true;}
         for(const auto& text:cuts){const double cut=number(text);if(cut<0||cut>1||text.find_first_of("/\\")!=std::string::npos)throw std::runtime_error("invalid cutoff");}

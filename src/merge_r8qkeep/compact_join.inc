@@ -2,10 +2,10 @@
 // checkpoint boundaries; their encoded arenas can be joined without reads.
 void append_store(const CompactPairStore& part){
     if(part.empty())return;
-    if(!order_.empty()||!part.order_.empty()||(starts_.size()-1)%header_interval)throw std::logic_error("compact join boundary");
+    if(!order_.empty()||!part.order_.empty()||rows_.size()%header_interval)throw std::logic_error("compact join boundary");
     if(size()+part.size()>std::numeric_limits<std::uint32_t>::max())throw std::length_error("compact pair count");
     common_id(part.id_common_);
-    const auto start=starts_.back(),count=part.symbols();
+    const auto start=rows_.symbols(),count=part.symbols();
     add_alphabet(std::string_view(reinterpret_cast<const char*>(part.alphabet_.data()),part.alphabet_size_));
     const auto append_bits=[](std::vector<std::uint8_t>& dst,std::uint64_t at,const std::vector<std::uint8_t>& src,std::uint64_t bits){
         if(!bits)return;
@@ -21,11 +21,8 @@ void append_store(const CompactPairStore& part){
     };
     append_bits(bases_,start*2,part.bases_,count*2);
     qualities_.join(part.qualities_);
-    const auto header_start=headers_.size();
-    headers_.insert(headers_.end(),part.headers_.begin(),part.headers_.end());
-    for(auto offset:part.checkpoints_)checkpoints_.push_back(header_start+offset);
-    for(std::size_t i=1;i<part.starts_.size();++i)starts_.push_back(start+part.starts_[i]);
+    headers_.append_stream(part.headers_);
+    rows_.join(part.rows_);
     for(auto pos:part.exception_positions_)exception_positions_.push_back(start+pos);
     exception_values_.insert(exception_values_.end(),part.exception_values_.begin(),part.exception_values_.end());
-    previous_header_=part.previous_header_;
 }

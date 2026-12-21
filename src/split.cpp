@@ -1,11 +1,16 @@
 // fqdup split — classify reads as damaged/undamaged without deduplication.
 // Runs damage profile estimation (Pass 0), builds the LLR split model,
 // then streams the input once routing each read to --out-damaged or --out-undamaged.
+#include "fqdup/profile_cli.hpp"
+#include "simple_split.hpp"
+#include <unordered_map>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
+#include <iomanip>
+#include <sstream>
 #include <iostream>
 #include <algorithm>
 #include <limits>
@@ -20,38 +25,16 @@
 #include "fqdup/logger.hpp"
 #include "fqdup/version.hpp"
 
-static void usage(const char* prog) {
-    std::cerr <<
-        "Usage: fqdup split -i INPUT [options]\n"
-        "\nClassify reads as damaged or undamaged without deduplication.\n"
-        "Estimates damage profile, builds per-read LLR split model, streams\n"
-        "input once routing each read to --out-damaged / --out-undamaged.\n"
-        "\nRequired:\n"
-        "  -i FILE              Input FASTQ (raw or .gz); does NOT need to be sorted\n"
-        "\nOutputs (at least one required):\n"
-        "  --out-damaged  FILE  Write damaged reads here\n"
-        "  --out-undamaged FILE Write undamaged reads here\n"
-        "\nOptions:\n"
-        "  --library-type STR   ds, ss, or auto (default; inferred from profile)\n"
-        "  --split-model STR    auto (default), bulk, or empirical\n"
-        "                         auto: empirical when d_max5>0.01, else bulk\n"
-        "                         bulk: exponential model from Pass 0 estimate\n"
-        "                         empirical: always run length-stratified LSD scan\n"
-        "  --split-threshold F  LLR threshold for damaged call (default: 0.0)\n"
-        "  --min-length N       Drop reads shorter than N bp before classify (default: 16; 0 = off)\n"
-        "  --max-length N       Drop reads longer than N bp before classify (default: off)\n"
-        "  --damage-deam-sample N  Max reads for Pass 0 damage scan (default: 5000000)\n"
-        "  --model-bin FILE     Reuse full split model from `fqdup profile --model-bin-out`\n"
-        "                         (zero estimation: no Pass-0, no LSD scan). Digest-validated.\n"
-        "  --damage-json FILE   Reuse scalar model from `fqdup profile --damage-json-out`\n"
-        "                         (one LSD pass to build bins). Digest-validated.\n"
-        "  --allow-model-mismatch  Permit a model whose input digest differs (off by default)\n"
-        "  -p N                 Threads (default: all available, capped at 16 for I/O)\n"
-        "  -h, --help           Show this help\n";
+#include "cli_help.hpp"
+#include "ss_witness.inc"
+
+static void usage(const char*) {
+    std::cerr << "See 'fqdup split --help' or 'fqdup split --help-advanced'.\n";
 }
 
-int split_main(int argc, char** argv) {
-    std::string in_path, out_damaged_path, out_undamaged_path;
+int split_with_preview(int argc, char** argv, fqdup::SplitPreview* preview) try {
+    std::string in_path, out_damaged_path, out_undamaged_path, unresolved_path;
+    bool legacy_abstain = false;
     std::string model_bin_path, damage_json_path;
     bool allow_model_mismatch = false;
     float split_threshold = 0.0f;
@@ -68,14 +51,16 @@ int split_main(int argc, char** argv) {
         if ((a == "-i" || a == "--input") && i+1 < argc)       { in_path = argv[++i]; }
         else if (a == "--out-damaged"  && i+1 < argc)           { out_damaged_path = argv[++i]; }
         else if (a == "--out-undamaged" && i+1 < argc)          { out_undamaged_path = argv[++i]; }
-        else if (a == "--split-threshold" && i+1 < argc)        { split_threshold = std::stof(argv[++i]); }
-        else if (a == "--min-length" && i+1 < argc)             { min_length = std::stoi(argv[++i]); }
-        else if (a == "--max-length" && i+1 < argc)             { max_length = std::stoi(argv[++i]); }
-        else if (a == "--damage-deam-sample" && i+1 < argc)     { damage_deam_max_reads = std::stoll(argv[++i]); }
+        else if (a == "--out-unresolved" && i+1 < argc) { unresolved_path = argv[++i]; }
+        else if (a == "--unresolved-as-undamaged") { legacy_abstain = true; }
+        else if (a == "--split-threshold" && i+1 < argc)        { split_threshold = profile_cli::number(argv[++i]); }
+        else if (a == "--min-length" && i+1 < argc)             { min_length = profile_cli::integer(argv[++i]); }
+        else if (a == "--max-length" && i+1 < argc)             { max_length = profile_cli::integer(argv[++i]); }
+        else if (a == "--damage-deam-sample" && i+1 < argc)     { damage_deam_max_reads = profile_cli::integer(argv[++i], 0, INT64_MAX); }
         else if (a == "--model-bin" && i+1 < argc)              { model_bin_path = argv[++i]; }
         else if (a == "--damage-json" && i+1 < argc)            { damage_json_path = argv[++i]; }
         else if (a == "--allow-model-mismatch")                 { allow_model_mismatch = true; }
-        else if ((a == "-p" || a == "--threads" || a == "-t") && i+1 < argc) { threads = static_cast<unsigned>(std::stoi(argv[++i])); }  // -t: back-compat alias for -p
+        else if ((a == "-p" || a == "--threads" || a == "-t") && i+1 < argc) { threads = profile_cli::integer(argv[++i], 1, 1024); }  // -t: back-compat alias for -p
         else if (a == "--library-type" && i+1 < argc) {
             std::string m = argv[++i];
             if      (m == "ds")   forced_library_type = taph::SampleDamageProfile::LibraryType::DOUBLE_STRANDED;
@@ -90,7 +75,7 @@ int split_main(int argc, char** argv) {
             else if (m == "empirical") split_model_mode = SplitModelMode::Empirical;
             else { std::cerr << "Error: unknown --split-model '" << m << "'\n"; return 1; }
         }
-        else if (a == "-h" || a == "--help") { usage(argv[0]); return 0; }
+        else if (a == "-h" || a == "--help") { fqdup::command_help(std::cout, "split"); return 0; }
         else { std::cerr << "Error: unknown option '" << a << "'\n"; usage(argv[0]); return 1; }
     }
 
@@ -99,7 +84,7 @@ int split_main(int argc, char** argv) {
         usage(argv[0]);
         return 1;
     }
-    if (out_damaged_path.empty() && out_undamaged_path.empty()) {
+    if (!preview && out_damaged_path.empty() && out_undamaged_path.empty()) {
         std::cerr << "Error: at least one of --out-damaged / --out-undamaged required\n";
         usage(argv[0]);
         return 1;
@@ -113,6 +98,18 @@ int split_main(int argc, char** argv) {
         return 1;
     }
 
+    const char* score_path = preview ? nullptr : std::getenv("FQDUP_SPLIT_SCORES");
+    profile_cli::check_paths({in_path, model_bin_path, damage_json_path},
+        {out_damaged_path, out_undamaged_path, unresolved_path, score_path ? score_path : ""});
+    if (legacy_abstain && (!unresolved_path.empty() || out_undamaged_path.empty()))
+        throw std::invalid_argument("--unresolved-as-undamaged requires only the undamaged fallback");
+    if (!model_bin_path.empty() && !damage_json_path.empty())
+        throw std::invalid_argument("Choose one model input");
+    if (!std::filesystem::is_regular_file(in_path))
+        throw std::invalid_argument("split requires a replayable FASTQ file");
+    if (!preview)
+        std::cerr << "fqdup split: named outputs use the legacy classifier. "
+                     "Use -o DIR to match the profile preview.\n";
     init_logger("");
     log_info("=== fqdup split: damage-score classification (no deduplication) ===");
     log_info("fqdup version: " FQDUP_VERSION);
@@ -130,7 +127,7 @@ int split_main(int argc, char** argv) {
 
         // Digest guard: a reused model must come from the same read-set as the input.
         auto guard_digest = [&](const std::string& model_digest, const char* flag) -> bool {
-            if (model_digest.empty() || allow_model_mismatch) return true;
+            if (allow_model_mismatch) return true;
             const std::string in_digest = fqdup_model_io::compute_input_digest(in_path);
             if (in_digest == model_digest) return true;
             std::cerr << "Error: " << flag << " was built on a different read-set (model digest "
@@ -144,18 +141,19 @@ int split_main(int argc, char** argv) {
             // --- Tier 0: reuse the FULL split model (zero estimation) ---
             int64_t model_n = -1; std::string model_digest;
             if (!fqdup_model_io::read_split_model_bin(model_bin_path, split_model, model_n, model_digest)) {
-                std::cerr << "Error: bad/incompatible --model-bin " << model_bin_path << "\n";
+                std::cerr << "Error: bad/incompatible --model-bin (regenerate with fqdup profile v3 format): " << model_bin_path << "\n";
                 return 1;
             }
             if (!guard_digest(model_digest, "--model-bin")) return 1;
             profile = split_model.fallback;
             have_full_model = true;
-            char b[176]; std::snprintf(b, sizeof(b),
-                "Reusing full split model from %s (%zu bins, pi=%.3f pi_state=%d) "
-                "— no Pass-0, no LSD scan.",
-                model_bin_path.c_str(), split_model.bins.size(),
-                profile.pi_point, (int)profile.pi_state);
-            log_info(std::string(b));
+            std::ostringstream reuse;
+            reuse << "Reusing full split model from " << model_bin_path
+                  << " (" << split_model.bins.size() << " bins, pi=" << std::fixed
+                  << std::setprecision(3) << profile.pi_point
+                  << " pi_state=" << static_cast<int>(profile.pi_state)
+                  << ") — no Pass-0, no LSD scan.";
+            log_info(reuse.str());
         } else if (!damage_json_path.empty()) {
             // --- Tier 1: scalar model from JSON; one LSD pass builds the bins ---
             int64_t model_n = -1; std::string model_digest;
@@ -165,7 +163,7 @@ int split_main(int argc, char** argv) {
             }
             if (!guard_digest(model_digest, "--damage-json")) return 1;
             log_info("Loaded scalar damage model from " + damage_json_path +
-                     " (skips Pass-0; building bins via one LSD pass).");
+                     " (skips Pass-0).");
         } else {
             // --- Tier 2: self-estimate (Pass-0 + adaptive escalation) ---
             DamageEstimateOptions opts;
@@ -204,15 +202,11 @@ int split_main(int argc, char** argv) {
             prebuilt_hist = std::move(est.lsd_hist);
         }
 
-        // --- Tier 1 & 2: build the empirical per-length-bin scorer from one LSD pass ---
+        // score() uses the fitted classifier. Only an explicit empirical
+        // request needs the legacy per-bin diagnostics.
         if (!have_full_model) {
-            log_info("Split model: " +
-                std::string(profile.d_max_5prime > 0.01 ? "empirical candidate" : "bulk exponential"));
             LengthStratifiedDamageProfile lsd_data;
-            const bool run_empirical =
-                split_model_mode != SplitModelMode::Bulk &&
-                (split_model_mode == SplitModelMode::Empirical ||
-                 std::max(profile.d_max_5prime, profile.d_max_3prime) > 0.01);
+            const bool run_empirical = split_model_mode == SplitModelMode::Empirical;
             if (run_empirical) {
                 auto t1 = std::chrono::steady_clock::now();
                 const std::vector<uint64_t>* hist_ptr =
@@ -223,7 +217,7 @@ int split_main(int argc, char** argv) {
                 log_info("Phase timer: length-stratified LLR model = " +
                     std::string(b) + " (" + std::to_string(lsd_data.bins.size()) + " bins)");
             } else {
-                log_info("Split model: bulk exponential (--split-model bulk or no damage detected)");
+                log_info("Split model: fitted classifier (no bin scan)");
             }
             split_model = DamageSplitModel::build(lsd_data, profile);
         }
@@ -233,7 +227,11 @@ int split_main(int argc, char** argv) {
         // low-pi libraries aren't flooded with reads that barely cross llr=0. The pi here is the gated
         // estimate (recovery-aware for diluted samples, ss-correct), NOT the old d_max/d_anc proxy.
         // State gates behaviour: ABSTAIN/BELOW_FLOOR (blanks, no identifiable damaged stratum) ⇒ no
-        // damaged output — route every read to undamaged rather than manufacture a stratum from noise.
+        // damaged calls. Require an explicit destination for unresolved reads.
+        if ((!model_bin_path.empty() || !damage_json_path.empty()) &&
+            forced_library_type != taph::SampleDamageProfile::LibraryType::UNKNOWN &&
+            profile.ss_mode != (forced_library_type == taph::SampleDamageProfile::LibraryType::SINGLE_STRANDED))
+            throw std::invalid_argument("Requested library type conflicts with saved model");
         taph::DamageEstimate pi_est;
         pi_est.point = profile.pi_point;
         pi_est.lo    = profile.pi_lo;
@@ -241,98 +239,125 @@ int split_main(int argc, char** argv) {
         pi_est.state = profile.pi_state;
         const taph::SplitPolicy pol = taph::split_policy(pi_est);
 
-        // Split strategy is AUTO-SELECTED by the estimator's own regime (pi_state):
-        //   DETECTED      -> posterior-threshold: cut = base - log(pi/(1-pi)). Reads are individually
-        //                    confident, so the realized damaged fraction tracks pi naturally.
-        //   LOW_ABUNDANCE -> yield-locked: the recovery regime where pi is small and the per-read signal
-        //                    is weak, so a posterior cut mathematically collapses to ~0 (no read clears
-        //                    the high prior-driven threshold). Instead pick the cut at the pi-quantile of
-        //                    the LLR distribution -> route the top pi*N best-ranked reads as the damaged
-        //                    enrichment set. Costs one extra histogram pass over the input.
-        //   ABSTAIN/BELOW_FLOOR -> no identifiable stratum: route everything undamaged.
-        float effective_threshold = split_threshold;
+        const taph::LsdScoreTable table(make_lsd_classify_params(profile));
+        const bool ranked = pol.splittable && pol.state == taph::DamageConfidence::LOW_ABUNDANCE;
+        const bool unresolved = !pol.splittable && !legacy_abstain;
+        float effective_threshold = std::numeric_limits<float>::infinity();
+        uint64_t ties_left = 0;
         if (!pol.splittable) {
-            effective_threshold = std::numeric_limits<float>::infinity();
-            log_info("Damage pi not identifiable (no damaged stratum): routing all reads to undamaged.");
-        } else if (pol.state == taph::DamageConfidence::LOW_ABUNDANCE) {
-            // Yield-locked: histogram pass to find the LLR cut whose upper tail mass ≈ pi.
-            constexpr int    NB = 20001;
-            constexpr double LO = -100.0, HI = 100.0;
-            std::vector<uint64_t> hist(NB, 0);
+            if (!preview && unresolved && unresolved_path.empty())
+                throw std::runtime_error("Unresolved damage fraction. Supply --out-unresolved FILE "
+                                         "or explicitly opt into --unresolved-as-undamaged.");
+            log_info(unresolved ? "UNRESOLVED: writing eligible reads to unresolved output."
+                                : "UNRESOLVED: using explicit undamaged fallback.");
+        } else if (ranked) {
+            // Terminal symbols bound the number of distinct scores. Retain
+            // exact float keys and break cutoff ties stably in input order.
+            if (split_threshold != 0)
+                throw std::invalid_argument("--split-threshold conflicts with low-abundance rank selection");
+            std::unordered_map<float, uint64_t> counts;
             uint64_t n_scan = 0;
-            { auto hr = make_fastq_reader(in_path); FastqRecord hrec;
-              while (hr->read(hrec)) {
-                  const int hl = (int)hrec.seq.size();
-                  if (hl < min_length || (max_length > 0 && hl > max_length)) continue;
-                  float s = split_model.score(hrec.seq);
-                  int bi = static_cast<int>((s - LO) / (HI - LO) * (NB - 1));
-                  bi = std::clamp(bi, 0, NB - 1);
-                  ++hist[bi]; ++n_scan;
-              } }
-            const uint64_t target = static_cast<uint64_t>(pol.pi * static_cast<double>(n_scan));
-            uint64_t cum = 0; int tb = NB - 1;
-            for (; tb > 0; --tb) { cum += hist[tb]; if (cum >= target) break; }
-            effective_threshold = static_cast<float>(LO + (HI - LO) * tb / (NB - 1));
-            char b[176];
-            std::snprintf(b, sizeof(b),
-                "%.4f  (yield-locked: top pi=%.4f [%.4f,%.4f] of %llu reads ~= %llu damaged)",
-                effective_threshold, pol.pi, pol.pi_lo, pol.pi_hi,
-                (unsigned long long)n_scan, (unsigned long long)target);
-            log_info("LOW_ABUNDANCE auto-detected -> yield-locked split threshold: " + std::string(b));
-            log_info("NOTE: split is pi-calibrated ENRICHMENT, not a pure partition "
-                     "(reference-free per-read separation is weak; measure it per-run "
-                     "with FQDUP_SPLIT_SCORES).");
+            auto hr = make_fastq_reader(in_path);
+            FastqRecord row;
+            while (hr->read(row)) {
+                const int len = static_cast<int>(row.seq.size());
+                if (len < min_length || (max_length && len > max_length)) continue;
+                ++counts[static_cast<float>(table.score(row.seq))];
+                ++n_scan;
+            }
+            const auto target = static_cast<uint64_t>(pol.pi * n_scan);
+            std::vector<std::pair<float, uint64_t>> ordered(counts.begin(), counts.end());
+            std::sort(ordered.rbegin(), ordered.rend());
+            ties_left = target;
+            for (const auto& bin : ordered) {
+                if (!ties_left) break;
+                effective_threshold = bin.first;
+                if (ties_left <= bin.second) break;
+                ties_left -= bin.second;
+            }
+            log_info("LOW_ABUNDANCE: selecting " + std::to_string(target) +
+                     " reads by score, cutoff ties in input order.");
         } else {
             effective_threshold = static_cast<float>(split_threshold - pol.log_prior_odds);
             char b[160];
             std::snprintf(b, sizeof(b),
                 "%.4f  (pi=%.4f [%.4f,%.4f]  log_prior_odds=%.4f)",
                 effective_threshold, pol.pi, pol.pi_lo, pol.pi_hi, pol.log_prior_odds);
-            log_info("DETECTED -> posterior-threshold split: " + std::string(b));
+            log_info("Identified fraction -> posterior-threshold split: " + std::string(b));
             log_info("NOTE: split is pi-calibrated ENRICHMENT, not a pure partition "
                      "(reference-free per-read separation is weak; measure it per-run "
                      "with FQDUP_SPLIT_SCORES).");
         }
 
+        SSWitness ss;
+        taph::ends::Fingerprint replay;
+        const bool fallback = preview && unresolved && !preview->ss_blocked &&
+            forced_library_type==taph::SampleDamageProfile::LibraryType::SINGLE_STRANDED;
+        if(fallback)ss.fit(in_path);
         // --- Streaming classification pass ---
+        profile_cli::PendingOutput damaged(out_damaged_path), undamaged(out_undamaged_path),
+                                   unknown(unresolved_path), scores(score_path ? score_path : "");
         unsigned writer_threads = std::min(threads, 16u);
         auto is_gz = [](const std::string& p) {
             return output_wants_gzip(p);
         };
 
-        std::unique_ptr<FastqWriter> writer_dam, writer_und;
+        std::unique_ptr<FastqWriter> writer_dam, writer_und, writer_unknown;
+        std::unique_ptr<std::ofstream> score_dump;
+        if (score_path) {
+            score_dump = std::make_unique<std::ofstream>();
+            score_dump->exceptions(std::ios::failbit | std::ios::badbit);
+            score_dump->open(scores.path());
+        }
+        if (!unresolved_path.empty())
+            writer_unknown = std::make_unique<FastqWriter>(
+                unknown.path(), is_gz(unresolved_path), static_cast<int>(writer_threads), 1u << 20);
         if (!out_damaged_path.empty())
             writer_dam = std::make_unique<FastqWriter>(
-                out_damaged_path, is_gz(out_damaged_path), static_cast<int>(writer_threads));
+                damaged.path(), is_gz(out_damaged_path), static_cast<int>(writer_threads), 1u << 20);
         if (!out_undamaged_path.empty())
             writer_und = std::make_unique<FastqWriter>(
-                out_undamaged_path, is_gz(out_undamaged_path), static_cast<int>(writer_threads));
+                undamaged.path(), is_gz(out_undamaged_path), static_cast<int>(writer_threads), 1u << 20);
 
         auto t2 = std::chrono::steady_clock::now();
         auto reader = make_fastq_reader(in_path);
         FastqRecord rec;
         uint64_t n_total = 0, n_damaged = 0, n_undamaged = 0;
 
-        // Validation hook (env-gated, zero-cost when unset): dump per-read
-        // header<TAB>split_model_llr<TAB>shared_lsd_llr so a synthetic run
-        // (truth in header) yields a real per-read ROC/AUC for BOTH scorers.
-        std::unique_ptr<std::ofstream> score_dump;
-        LsdClassifyParams dump_params;
-        if (const char* sp = std::getenv("FQDUP_SPLIT_SCORES")) {
-            score_dump = std::make_unique<std::ofstream>(sp);
-            dump_params = make_lsd_classify_params(profile);
-        }
-
+        // Optional audit stream compares the lookup table and scalar implementation.
+        const auto dump_params = make_lsd_classify_params(profile);
+        uint64_t n_unknown = 0;
         uint64_t n_len_filtered = 0;
         while (reader->read(rec)) {
+            profile_cli::check_record(rec);
             ++n_total;
+            if(fallback)replay.add(rec.seq,rec.qual);
             const int rl = (int)rec.seq.size();
-            if (rl < min_length || (max_length > 0 && rl > max_length)) { ++n_len_filtered; continue; }
-            float llr = split_model.score(rec.seq);
+            if (rl < min_length || (max_length > 0 && rl > max_length)) {
+                if (preview) {
+                    ++n_unknown;
+                    if (writer_unknown) writer_unknown->write(rec);
+                } else ++n_len_filtered;
+                continue;
+            }
+            const float llr = (pol.splittable || score_dump)
+                ? static_cast<float>(table.score(rec.seq)) : 0.0f;
             if (score_dump)
                 (*score_dump) << rec.header << '\t' << llr << '\t'
                               << taph::lsd_llr_score(rec.seq, dump_params) << '\n';
-            if (llr >= effective_threshold) {
+            if (unresolved) {
+                if(fallback && ss.select(rec)){
+                    ++n_damaged;
+                    if(writer_dam)writer_dam->write(rec);
+                    continue;
+                }
+                ++n_unknown;
+                if (writer_unknown) writer_unknown->write(rec);
+                continue;
+            }
+            const bool at_cut = llr == effective_threshold;
+            if (llr > effective_threshold || (at_cut && (!ranked || ties_left))) {
+                if (ranked && at_cut) --ties_left;
                 ++n_damaged;
                 if (writer_dam) writer_dam->write(rec);
             } else {
@@ -341,6 +366,25 @@ int split_main(int argc, char** argv) {
             }
         }
 
+        if(fallback)ss.check(replay);
+        if (score_dump) score_dump->close();
+        if (writer_unknown) writer_unknown->close();
+        if (writer_dam) writer_dam->close();
+        if (writer_und) writer_und->close();
+        if (ties_left) throw std::runtime_error("Input changed during rank selection");
+        scores.publish();
+        damaged.publish();
+        undamaged.publish();
+        unknown.publish();
+        if (preview) {
+            const bool blocked=preview->ss_blocked;
+            *preview = {n_damaged, n_undamaged, n_unknown};
+            preview->ss_blocked=blocked;
+            preview->ss_capped=ss.capped;
+            preview->fraction_unresolved = unresolved;
+        }
+        const auto eligible = n_total - n_len_filtered;
+        log_info("Unresolved: " + std::to_string(n_unknown));
         double t2s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t2).count();
         {
             char b[64]; std::snprintf(b, sizeof(b), "%.1f s", t2s);
@@ -353,10 +397,10 @@ int split_main(int argc, char** argv) {
             log_info("Length-filtered (dropped): " + std::to_string(n_len_filtered));
         log_info("Damaged:     " + std::to_string(n_damaged) +
                  " (" + [&]{ char b[16]; std::snprintf(b,sizeof(b),"%.1f%%",
-                     n_total ? 100.0*n_damaged/n_total : 0.0); return std::string(b); }() + ")");
+                     eligible ? 100.0*n_damaged/eligible : 0.0); return std::string(b); }() + ")");
         log_info("Undamaged:   " + std::to_string(n_undamaged) +
                  " (" + [&]{ char b[16]; std::snprintf(b,sizeof(b),"%.1f%%",
-                     n_total ? 100.0*n_undamaged/n_total : 0.0); return std::string(b); }() + ")");
+                     eligible ? 100.0*n_undamaged/eligible : 0.0); return std::string(b); }() + ")");
 
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << "\n";
@@ -365,4 +409,9 @@ int split_main(int argc, char** argv) {
 
     shutdown_logger();
     return 0;
+} catch (const std::exception& e) {
+    std::cerr << "split: " << e.what() << "\n";
+    return 1;
 }
+
+int split_main(int argc, char** argv) { return split_with_preview(argc, argv, nullptr); }

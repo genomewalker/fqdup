@@ -15,6 +15,8 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
+#include <unistd.h>
 #include <cstring>
 #include <exception>
 #include <fstream>
@@ -513,6 +515,24 @@ private:
 };
 
 // Main sorter with parallel chunk processing
+// An explicit -t or the default working directory may be shared by jobs.
+// Register chunks only inside a private directory, including single-chunk
+// runs which finish by renaming the chunk into the requested output.
+namespace {
+struct SortWorkspace {
+    std::string path;
+    explicit SortWorkspace(const std::string& parent)
+        : path(parent + "/.fqdup-sort-XXXXXX") {
+        if (!::mkdtemp(path.data()))
+            throw std::runtime_error("cannot create private sort directory in " + parent +
+                                     ": " + std::strerror(errno));
+    }
+    SortWorkspace(const SortWorkspace&) = delete;
+    SortWorkspace& operator=(const SortWorkspace&) = delete;
+    ~SortWorkspace() { ::rmdir(path.c_str()); }
+};
+}
+
 class OptimizedSorter {
 public:
     OptimizedSorter(size_t max_memory_mb, const std::string& temp_dir, int threads, bool natural_order, bool fast_mode)
@@ -1128,6 +1148,10 @@ int sort_main(int argc, char** argv) {
         else if (arg == "-N") natural_order = true;
         else if (arg == "--fast") fast_mode = true;
         else if (arg == "-h" || arg == "--help") { print_usage(argv[0]); return 0; }
+        else {
+            std::cerr << "fqdup sort: Unexpected argument '" << arg << "'. See fqdup sort --help.\n";
+            return 1;
+        }
     }
 
     if (input.empty() || output.empty() || max_memory_mb == 0) {
@@ -1154,7 +1178,8 @@ int sort_main(int argc, char** argv) {
     log_info("Natural order: " + std::string(natural_order ? "enabled" : "disabled"));
 
     try {
-        OptimizedSorter sorter(max_memory_mb, temp_dir, threads, natural_order, fast_mode);
+        SortWorkspace workspace(temp_dir);
+        OptimizedSorter sorter(max_memory_mb, workspace.path, threads, natural_order, fast_mode);
         sorter.sort(input, output);
         log_info("=== Complete ===");
     } catch (const std::exception& e) {

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Made Balanced Ends `13a0b3cd9bd70204` the default [paired-end merger](wiki/Merge.md).
+  The [method](wiki/Merge-algorithm.md) describes the checks for short
+  overlaps and the 3′ trimming model for surviving pairs.
+- Added a [comparison of 11 programs](wiki/Merge-benchmarks.md) on fresh
+  simulated libraries and separate timing and memory measurements on real reads.
+
 ## [2.2.0] - 2026-10-28
 
 ### New

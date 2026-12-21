@@ -332,9 +332,13 @@ void process_records(const LibraryPipeline& lib,const std::vector<double>& cuts,
                         }
                     }
                 }
+                RepairedRecord one_mate_clipped;
+                const auto& final_record = kind == "unmerged" && native[i].pending_one_mate_clip >= 0
+                    ? (one_mate_clipped = final_adapter_clip(record, native[i].pending_one_mate_clip, native[i].pending_one_mate_target))
+                    : record;
                 if(collected){const auto bound=bounds[i];
-                    (*collected)[i]=memo_owned(record,bound>=0,bound>=0&&bound<=int64_t(std::floor(cuts[c]*1000000000000LL+.5))*int64_t(native[i][8].size()));}
-                else append_record(chunk.outputs[c],record,*native[i].raw,lib.outcomes_mode);
+                    (*collected)[i]=memo_owned(final_record,bound>=0,bound>=0&&bound<=int64_t(std::floor(cuts[c]*1000000000000LL+.5))*int64_t(native[i][8].size()));}
+                else append_record(chunk.outputs[c],final_record,*native[i].raw,lib.outcomes_mode);
             };
             std::size_t slot=0;RepairedRecord direct;
             for(std::size_t i=0;i<n;++i){

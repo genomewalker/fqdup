@@ -14,6 +14,7 @@ struct NativeRecord {
     std::string outcome;
     StageRead first,second;
     int pending_adapter_clip = -1;
+    int pending_one_mate_clip = -1, pending_one_mate_target = 0;
     std::size_t size()const{return 13;}
     const std::string& operator[](std::size_t i)const{
         switch(i){

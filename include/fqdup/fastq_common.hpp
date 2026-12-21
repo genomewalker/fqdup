@@ -1,5 +1,5 @@
 #pragma once
-// Shared FASTQ I/O primitives for derep_pairs.cpp and derep.cpp.
+// Shared FASTQ I/O primitives for extension_groups.cpp and derep.cpp.
 //
 // FastqRecord, FastqReaderBase, and make_fastq_reader() are declared in
 // fastq_types.hpp (global scope, ODR-safe, includeable from any TU).

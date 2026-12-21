@@ -143,27 +143,23 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(bbhash)
 
+option(FQDUP_BALANCED_ENDS "Ship the pinned Linux Balanced Ends merger" ON)
 # Build fqdup
 add_executable(fqdup
     src/main.cpp
     src/sort.cpp
     src/extend.cpp
-    src/derep_pairs.cpp
+    src/extension_groups.cpp
     src/derep.cpp
     src/split.cpp
+    src/ds_rank.cpp
+    # Keep the ds-rank CLI separate from the read-damage backend.
+    src/ds_rank_cli.cpp
     src/trim.cpp
     src/trim_single.cpp
-    src/merge.cpp
-    src/merge_r8qkeep/cli.cpp
-    src/merge_r8qkeep/pipeline.cpp
-    src/merge_r8qkeep/family.cpp
-    src/merge_r8qkeep/native_xc.cpp
-    src/merge_r8qkeep/census.cpp
-    src/merge_r8qkeep/fdlibm.cpp
-    src/merge_r8qkeep/shortest_double.cpp
-    src/merge_r8qkeep/mixture_fit.cpp
-    src/merge_r8qkeep/repair.cpp
     src/profile.cpp
+    src/cli_help.cpp
+    src/ds_event.cpp
     src/damage_profile_estimate.cpp
     src/damage_profile_lsd.cpp
     src/damage_profile_lengthstrat.cpp
@@ -174,6 +170,21 @@ add_executable(fqdup
     src/view.cpp
     # src/consensus.cpp  # TEMP DISABLED: WIP refactor — task #20
 )
+
+if(NOT FQDUP_BALANCED_ENDS)
+  target_sources(fqdup PRIVATE
+    src/merge.cpp
+    src/merge_r8qkeep/cli.cpp
+    src/merge_r8qkeep/pipeline.cpp
+    src/merge_r8qkeep/family.cpp
+    src/merge_r8qkeep/native_xc.cpp
+    src/merge_r8qkeep/census.cpp
+    src/merge_r8qkeep/fdlibm.cpp
+    src/merge_r8qkeep/shortest_double.cpp
+    src/merge_r8qkeep/mixture_fit.cpp
+    src/merge_r8qkeep/repair.cpp
+  )
+endif()
 
 target_include_directories(fqdup PRIVATE
     ${XXHASH_INCLUDE_DIR}
@@ -247,6 +258,13 @@ endif()
 
 # Tests
 enable_testing()
+include(cmake/BalancedEnds.cmake)
+add_test(NAME derep_extensions COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/derep_extensions.sh $<TARGET_FILE:fqdup>)
+add_test(NAME named_cli COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/named_cli.sh $<TARGET_FILE:fqdup>)
+add_executable(test_joint_integrity tests/joint/integrity.cpp)
+target_include_directories(test_joint_integrity PRIVATE src)
+target_link_libraries(test_joint_integrity PRIVATE taph)
+add_test(NAME joint_integrity COMMAND test_joint_integrity)
 
 add_executable(test_trim_single_properties
     tests/trim_single_properties.cpp tests/raw_se_new_counter.cpp
@@ -297,13 +315,16 @@ add_test(NAME damage_auto
          COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_damage_auto.sh
                  $<TARGET_FILE:fqdup> $<TARGET_FILE:gen_synthetic>)
 
-add_test(NAME merge_polyg
-         COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_merge_polyg.sh
-                 $<TARGET_FILE:fqdup>)
-
-add_test(NAME merge_complexity
-         COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_merge_complexity.sh
-                 $<TARGET_FILE:fqdup>)
+# Keep regression tests for the historical engine outside the installed CLI.
+add_executable(merge_reference tests/merge_reference_main.cpp src/merge.cpp
+    src/fastq_io_backend.cpp src/logger.cpp)
+target_include_directories(merge_reference PRIVATE $<TARGET_PROPERTY:fqdup,INCLUDE_DIRECTORIES>)
+target_compile_definitions(merge_reference PRIVATE $<TARGET_PROPERTY:fqdup,COMPILE_DEFINITIONS>)
+target_link_libraries(merge_reference PRIVATE $<TARGET_PROPERTY:fqdup,LINK_LIBRARIES>)
+foreach(case polyg complexity)
+    add_test(NAME merge_${case} COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_merge_${case}.sh"
+             $<TARGET_FILE:merge_reference>)
+endforeach()
 
 add_test(NAME io_failures
          COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_io_failures.sh
@@ -494,3 +515,9 @@ add_test(NAME task34_outcomes COMMAND test_task34_outcomes)
 # Standalone truth-scoring helper; does not link into fqdup.
 add_executable(task35_mate_score tests/task35_mate_score.cpp)
 target_compile_features(task35_mate_score PRIVATE cxx_std_17)
+# Exact storage integration property target; no scientific threshold changes.
+add_executable(test_task52_storage_store tests/task52_storage_store.cpp)
+target_link_libraries(test_task52_storage_store PRIVATE Threads::Threads)
+target_include_directories(test_task52_storage_store PRIVATE ${flat_hash_map_SOURCE_DIR})
+target_compile_options(test_task52_storage_store PRIVATE -march=${FQDUP_MARCH})
+add_test(NAME task52_storage_store COMMAND test_task52_storage_store)

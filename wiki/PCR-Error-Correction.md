@@ -6,11 +6,11 @@ DNA deduplication: PCR copying errors. Post-mortem deamination is covered in
 handles terminal variation, Phase 3 handles interior variation. See [[Home]]
 for the full picture.
 
-`derep` can be run directly on sorted merged reads or after `derep_pairs` in
-the full paired pipeline. When following `derep_pairs`, most PCR duplicates
+`derep` can be run directly on sorted merged reads or after extension grouping in
+the full paired pipeline. When following extension grouping, most PCR duplicates
 have already been removed; Phase 3 targets the residual errors that survived
 because they produced divergent extensions (and were therefore treated as
-distinct pairs by `derep_pairs`). When run directly, Phase 3 operates on the
+distinct pairs by extension grouping). When run directly, Phase 3 operates on the
 complete amplification depth.
 
 ---
@@ -71,7 +71,7 @@ protected if either position has population support above the threshold.
 Phase 3 includes a special case for C↔T and G↔A mismatches at positions
 immediately adjacent to the damage zone (`--mask-threshold` edge). These
 positions are not masked (their excess deamination rate is below the threshold)
-but they still carry real ancient DNA signal. When `--collapse-damage` is active,
+but they still carry real ancient DNA signal. When `--damage collapse` is active,
 such mismatches bypass the SNP veto and are always absorbed — they are treated
 as residual deamination artefacts rather than true SNPs.
 
@@ -79,7 +79,7 @@ This bypass applies only to C↔T and G↔A at the damage-zone edge.
 
 G↔T and C↔A mismatches (consistent with 8-oxoG oxidative damage) are also
 unconditionally protected from absorption — they are never treated as PCR errors
-regardless of position, count, or whether `--collapse-damage` is active.
+regardless of position, count, or whether `--damage collapse` is active.
 A↔T (Channel H) and C↔G (Channel G) transversions are eligible for absorption
 by default. Pass `--protect-transversions` to protect them as well — recommended
 for high-oxidative-damage libraries where these substitutions are genuine ancient
@@ -122,10 +122,9 @@ Phase 3: D_eff=2.21 estimated from duplication ratio 25000000/5600000
   (use --pcr-cycles for explicit value)
 ```
 
-**Caveat when running after `derep_pairs`:** most PCR duplicates are already
-removed before `derep` sees the data, so D_eff estimated here is much lower
-than the true library D_eff. This affects only the log message; absorption
-decisions are unaffected.
+**Interpreting duplication after extension grouping.** The final pass indexes
+the retained representatives. Its input size therefore reflects those groups.
+Cluster counts include the multiplicities of the surviving representatives.
 
 ### Polymerase error rates (Potapov & Ong 2017)
 
@@ -310,20 +309,20 @@ implemented.
 ### Single library
 
 Sample `a88af16f35` (5.58 M reads input to `derep`, 91 bp mean length, Q5 library,
-post-`derep_pairs`):
+post-extension grouping):
 
 Phase 3 adds approximately 2 seconds to a 31-second `derep` run. It operates
 entirely in memory on the index built during Pass 1.
 
 ### Batch run: 31 ancient DNA libraries
 
-All libraries processed with `--collapse-damage --error-correct`, Q5 defaults
+All libraries processed with `--damage collapse --error-correct`, Q5 defaults
 (φ = 5.3×10⁻⁷), D_eff estimated automatically from duplication ratio.
 
-**Input is post-`derep_pairs`** (`*.derep.non.fq.gz`): fastp-merged reads whose
+**Input is post-extension grouping** (`*.derep.non.fq.gz`): fastp-merged reads whose
 `fqdup extend`-assembled pairs have already been deduplicated. The duplication
 remaining at this stage comes from PCR copies that produced divergent assemblies
-and therefore survived `derep_pairs`. D_eff here is the residual D_eff, not the
+and therefore survived extension grouping. D_eff here is the residual D_eff, not the
 original PCR amplification depth, hence values are much lower than the true library D_eff.
 
 | Library | Total reads | Unique (P1) | Unique (final) | Dup% | d_max | λ | D_eff | Absorbed |

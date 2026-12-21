@@ -3,7 +3,7 @@
 namespace fqdup::r8qkeep {
 // Called after parent routing, interval selection and repair, before caching.
 // The confirmed adapter boundary is in raw mate coordinates, like FQT s/e.
-inline RepairedRecord final_adapter_clip(const RepairedRecord& selected,int boundary){
+inline RepairedRecord final_adapter_clip(const RepairedRecord& selected,int boundary,int mate=0){
     auto record=memo_owned(selected,false,false).record;
     if(record.outcome=="merged"||record.outcome=="dropped"||boundary<0)return record;
     const auto clip=[&](StageRead& read){
@@ -30,7 +30,18 @@ inline RepairedRecord final_adapter_clip(const RepairedRecord& selected,int boun
             read.header.resize(qc);if(!edits.empty())read.header+=" FQC=v1;edits="+edits;
         }
     };
-    clip(record.first);if(record.outcome=="unmerged")clip(record.second);
+    if (mate) {
+        if (record.outcome != "unmerged") return record;
+        const auto& silent = mate == 1 ? record.first : record.second;
+        const auto tag = silent.header.rfind(" FQT=v1;");
+        if (tag == std::string::npos) throw std::runtime_error("one-mate clip missing FQT");
+        const auto start = silent.header.find(";s=", tag);
+        if (start == std::string::npos) throw std::runtime_error("one-mate clip missing span");
+        // Both final mates must survive; do not turn an adapter-only span into an orphan.
+        if (std::stoull(silent.header.substr(start + 3)) >= static_cast<unsigned long long>(boundary)) return record;
+    }
+    if(mate != 2)clip(record.first);
+    if(record.outcome=="unmerged" && mate != 1)clip(record.second);
     if(record.outcome=="unmerged"){
         if(record.first.seq.empty()&&record.second.seq.empty())record.outcome="dropped";
         else if(record.first.seq.empty()){

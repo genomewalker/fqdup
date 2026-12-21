@@ -95,7 +95,7 @@ LengthStratifiedDamageProfile estimate_damage_split_model(
     const std::string& path,
     const DamageProfile& bulk,
     const std::vector<uint64_t>* prebuilt_hist = nullptr,
-    int n_workers = 4);
+    int n_workers = 4, int min_length = 0, int max_length = 0);
 
 // Precomputed per-bin LOD tables for per-read ancient/modern classification.
 // Built once from a LengthStratifiedDamageProfile; scoring is O(n_pos) with

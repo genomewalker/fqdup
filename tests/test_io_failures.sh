@@ -4,7 +4,7 @@
 # Covers:
 #   F1. derep: main output to /dev/full        → must fail
 #   F2. derep: cluster output to /dev/full     → must fail
-#   F3. derep_pairs: -o-non to /dev/full       → must fail
+#   F3. derep with extensions: -o to /dev/full       → must fail
 #   F4. sort: .gz output to /dev/full          → must fail
 #   F5. derep: truncated gzip input            → must fail (not silent EOF)
 #   F6. derep: truncated plain input           → must fail
@@ -71,15 +71,13 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# F3: derep_pairs -o-non to /dev/full
+# F3: derep with extensions -o to /dev/full
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- F3: derep_pairs -o-non to /dev/full ---"
+echo "--- F3: derep with extensions -o to /dev/full ---"
 if [[ -w /dev/full ]]; then
-    assert_fails "derep_pairs -o-non /dev/full exits non-zero" \
-        "$FQDUP" derep_pairs \
-            -n "$TMPDIR/sorted.fq" -e "$TMPDIR/sorted_ext.fq" \
-            -o-non /dev/full -o-ext "$TMPDIR/ok_ext.fq"
+    assert_fails "derep with extensions -o /dev/full exits non-zero" \
+        "$FQDUP" derep -i "$TMPDIR/sorted.fq" --extended "$TMPDIR/sorted_ext.fq" -o /dev/full
 else
     echo "  SKIP: /dev/full not available"
 fi

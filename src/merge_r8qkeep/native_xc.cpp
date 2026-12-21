@@ -2,6 +2,7 @@
 #include "packed_kernels.hpp"
 #include "shared_alignment.hpp"
 #include "tailhead_posterior.hpp"
+#include "one_mate_adapter.hpp"
 namespace packed26 = fqdup::r8qkeep::packed;
 #ifdef FQDUP_NATIVE_REASONS
 namespace task42_reason_log = fqdup::r8qkeep;
@@ -2991,6 +2992,12 @@ NativeResult merge_native_range(const std::vector<FamilyPair>& all,std::size_t b
         const std::string kind=disposition_name(disposition);
         const auto& pair = pairs[row];
         NativeRecord native;native.raw=&pair;native.outcome=kind;
+        // Raw evidence is carried only to final unmerged emission, never merging.
+        if (kind == "unmerged") {
+            const auto clip = one_mate_adapter_boundary(pair, settings.adapter1, settings.adapter2, settings.min_length);
+            native.pending_one_mate_clip = clip.boundary;
+            native.pending_one_mate_target = clip.mate;
+        }
         if (kind != "dropped") {
             if (emitted >= batch.records.size()) throw std::runtime_error("missing native output");
             auto& record = batch.records[emitted++];

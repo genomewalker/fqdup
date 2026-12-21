@@ -1,5 +1,13 @@
 # Algorithm
 
+## fqdup merge
+
+The [merge algorithm](Merge-algorithm.md) explains how fqdup places
+overlapping reads, checks short matches against alternative placements,
+calls consensus bases and selects the 3′ ends of surviving mates.
+The [merge benchmarks](Merge-benchmarks.md) measure both fragment
+recovery and per-base errors across all output files.
+
 ## fqdup extend
 
 `fqdup extend` builds a self-referential de Bruijn k-mer graph from the merged
@@ -79,50 +87,26 @@ IDs with numeric suffixes.
 
 ---
 
-## fqdup derep_pairs
+## Extension grouping inside fqdup derep
 
-`derep_pairs` is a two-pass algorithm over two sorted FASTQ files read in
-lockstep:
+With `--extend` the built-in extension graph first creates an ordered FASTQ.
+With `--extended FILE` that FASTQ comes from the caller. The grouping pass
+checks paired IDs and record counts, then indexes the canonical 128-bit
+extension hash and length. It stores a count, original length and row index
+per group. A strictly longer original replaces the representative.
 
-- **`-n` (merged)**: fastp-merged reads, the original R1+R2 collapsed
-  sequence, representing the actual ancient DNA molecule
-- **`-e` (extended)**: the same reads after `fqdup extend` de Bruijn graph
-  extension from both ends, longer, assembly-assisted sequences used as
-  deduplication fingerprints
-
-The extended file drives the hash. Using the `fqdup extend`-assembled sequence
-as the fingerprint reduces false collisions: two different molecules that happen
-to share a short merged core will typically diverge in the assembled extension.
-
-**Pass 1** streams both files simultaneously, one pair at a time. For each
-pair, the extended read's sequence is hashed to a canonical fingerprint
-`(min(XXH3(seq), XXH3(revcomp(seq))), seq_len)`. If the fingerprint is new,
-a new index entry is created recording the current record position and the
-merged read's length. If it already exists, the count is incremented and, if
-the current merged read is longer than the stored one, the representative is
-updated to this pair. The representative selection rule, longest merged mate
-- preserves the most original ancient DNA sequence.
-
-**Pass 2** streams both files a second time. For each pair, if its record
-position matches the representative stored in the index, it is written to the
-output files. Cluster statistics (if `-c` is given) are written here as well.
-
-No damage masking or error correction occurs in `derep_pairs`. It is a
-structural step.
-
-Memory: the index has one entry per unique cluster, approximately 40 bytes each
-(20-byte IndexEntry plus hash-map overhead). For a 25 M-pair library with 78%
-duplication, that is about 5.6 M entries, roughly 220 MB.
-
----
-
+The second pass emits the chosen original records in input order to a private
+file. Each row has a 32-bit weight. Carrying these weights by row avoids
+overwriting group counts when different extensions choose identical originals.
+Both serial and parallel indexing sum the weights of surviving representatives.
+The extension index is released before biological deduplication.
 ## fqdup derep
 
 `derep` takes a single sorted FASTQ (either directly from `fqdup sort` or
-the merged-read output of `derep_pairs`) and runs up to four phases depending
+the merged-read output of extension grouping) and runs up to four phases depending
 on which options are active.
 
-**Pass 0** (with `--collapse-damage`) scans all reads to estimate the ancient DNA
+**Pass 0** (with `--damage collapse`) scans all reads to estimate the ancient DNA
 damage model. It measures the T/(T+C) frequency at each of the first 15 5'-end
 positions and the A/(A+G) frequency at the corresponding 3'-end positions.
 Background rates come from the middle third of each read. A coverage-weighted
@@ -190,4 +174,4 @@ Sequences containing ambiguous bases (N) are stored but flagged ineligible;
 they participate in deduplication but are skipped during Phase 3 error correction.
 Use `--no-error-correct` to skip Phase 3 and avoid allocating the arena entirely.
 
-For `derep_pairs`, the index similarly grows with unique pairs, not total pairs.
+For extension grouping, the index similarly grows with unique pairs, not total pairs.

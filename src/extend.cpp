@@ -1,9 +1,10 @@
+#include "extension_groups.hpp"
 // fqdup extend — self-referential k-mer graph extension for aDNA deduplication
 //
 // Replaces Tadpole in the pipeline.  Takes a FASTQ of merged reads (fastp output)
 // and extends each read at both termini by walking unique paths in a de Bruijn graph
 // built from the same input.  PCR copies of the same molecule extend identically →
-// hash identically → deduplicated by derep_pairs.  Different molecules extend
+// hash identically → deduplicated by extension grouping.  Different molecules extend
 // differently → kept separate.
 //
 // Ancient DNA damage masking: damaged terminal positions are excluded from k-mer
@@ -1223,7 +1224,7 @@ void ExtendEngine::pass2_extend_write() {
                     // The original read's damaged bases at those positions vary between
                     // reads from the same molecule.  Replacing C/T (5') with \x01 and
                     // G/A (3') with \x02 makes the fingerprint identical for all copies,
-                    // so derep_pairs can collapse them correctly.
+                    // so extension grouping can collapse them correctly.
                     int mask5 = 0, mask3 = 0;
                     if (profile_.enabled) {
                         while (mask5 < L && mask5 < DamageProfile::MASK_POSITIONS
@@ -1375,6 +1376,15 @@ static void extend_usage(const char* prog) {
         << "  - reads with no clean interior k-mers are written unchanged\n"
         << "  - extended bases get quality '#' (Phred 2); originals keep their quality\n"
         << "  - k must be odd (even k allows palindromic k-mers that corrupt orientation)\n";
+}
+
+void fqdup::build_extensions(const std::string& input, const std::string& output,
+                             unsigned threads, taph::SampleDamageProfile::LibraryType type) {
+    ExtendConfig config;
+    config.library_type = type;
+    if (threads) config.n_threads = static_cast<int>(threads);
+    ExtendEngine engine(input, output, config);
+    if (engine.run() != 0) throw std::runtime_error("Could not build extensions");
 }
 
 int extend_main(int argc, char** argv) {

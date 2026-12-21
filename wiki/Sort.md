@@ -1,8 +1,8 @@
 # fqdup sort
 
 External merge sort of a FASTQ file by read ID: parallel chunk creation + sort,
-then a k-way streaming merge. Required before `derep_pairs` / `derep`, which
-assume sorted input (`main.cpp:43-48`).
+then a k-way streaming merge. Sort originals before `derep`.
+Precomputed extensions must have the same IDs in the same order.
 
 Line references are to `src/sort.cpp` on `feat/merge-indel-dimer-qc` at `aa3d27f`.
 

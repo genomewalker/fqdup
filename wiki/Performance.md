@@ -1,6 +1,15 @@
 # Performance
 
-## Benchmarks
+## Paired-end merging
+
+The [merge benchmark](Merge-benchmarks.md) compares 21 configurations
+of 11 programs on 400,000 simulated pairs. Its separate
+[real-data measurements](Merge-benchmarks.md#speed-and-memory) compare
+fqdup with AdapterRemoval 3 on 10 million pairs per library. They report
+elapsed time, run-to-run variation and process-tree memory for plain
+and compressed input.
+
+## Historical deduplication benchmarks
 
 All benchmarks were run on sample `a88af16f35`, 25.8 M fastp-merged reads
 (from paired-end sequencing), mean read length ~91 bp, ancient DNA with
@@ -9,17 +18,17 @@ All benchmarks were run on sample `a88af16f35`, 25.8 M fastp-merged reads
 ### Full pipeline: deduplication quality
 
 The full pipeline runs three steps. Numbers shown are for the merged read file
-at each stage (the `-n` / output file of `derep_pairs`).
+at each stage. These historical measurements predate the unified command.
 
 | Step | Unique clusters | Wall time |
 |------|----------------|-----------|
-| `derep_pairs` (25.8 M merged reads in) | 5,582,073 | ~25 s |
+| extension grouping (25.8 M merged reads in) | 5,582,073 | ~25 s |
 | `derep` standard (exact hash) | 3,531,821 | ~22 s |
-| `derep --collapse-damage` | 3,511,607 | ~31 s |
-| `derep --collapse-damage --error-correct` | 3,510,151 | ~33 s |
+| `derep --damage collapse` | 3,511,607 | ~31 s |
+| `derep --damage collapse --error-correct` | 3,510,151 | ~33 s |
 
-- `derep_pairs` reduces 25.8 M merged reads to 5.58 M unique (78.4% structural dedup)
-- `derep --collapse-damage` merges a further 20,214 clusters split by terminal
+- extension grouping reduces 25.8 M merged reads to 5.58 M unique (78.4% structural dedup)
+- `derep --damage collapse` merges a further 20,214 clusters split by terminal
   deamination (−0.6% vs standard)
 - `--error-correct` absorbs 1,456 PCR-error clusters (−0.04% vs damage-auto only;
   C↔T and G↔A mismatches are protected as potential damage signal)
@@ -32,7 +41,7 @@ additional I/O.
 
 ## Memory
 
-### `fqdup derep_pairs`
+### Extension grouping
 
 The index stores one entry per unique cluster. With hash map overhead, expect
 approximately 40 bytes per unique pair.
@@ -155,7 +164,7 @@ The sort scales well with available cores for the in-memory chunk sort phase.
 
 ### Two-pass overhead
 
-Both `derep_pairs` and `derep` read their input twice (Pass 1 + Pass 2).
+Both extension grouping and `derep` read their input twice (Pass 1 + Pass 2).
 Plan for 2× the read I/O of the input file. Output is written once.
 
 ---
@@ -164,9 +173,8 @@ Plan for 2× the read I/O of the input file. Output is written once.
 
 For libraries above 400 M read pairs or 100 M unique clusters:
 
-1. **Memory**: run `derep_pairs` first to reduce unique count, then run
-   `derep` on the smaller merged read output. The merged file after
-   `derep_pairs` is typically 60–80% smaller.
+1. **Memory**. Extension grouping can reduce the subsequent correction index.
+   Account separately for the grouping index and temporary files.
 
 2. **I/O**: use `--fast` for the sort step. Place temp files on fast local
    storage with `-t /local/scratch`. Decompression uses rapidgzip automatically.

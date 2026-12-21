@@ -1,3 +1,4 @@
+#include "named_arg.hpp"
 // fqdup view — inspect .fqcl cluster genealogy files.
 // Modes: header summary (default), single-cluster tree/staircase, sibling bundling.
 
@@ -898,8 +899,8 @@ void emit_member_of(std::ostream& os, cf::Reader& rd, const std::string& fastq_p
 
 void usage(const char* prog) {
     std::cerr <<
-      "Usage: " << prog << " view <file.fqcl> [options]\n"
-      "  (no opts)                summary header\n"
+      "Usage: fqdup " << prog << " -i FILE.fqcl [options]\n"
+      "  -i, --input FILE         cluster file (required, summary by default)\n"
       "  --cluster N              ASCII tree of cluster N\n"
       "  --staircase N            per-node mismatch grid for cluster N\n"
       "  --bundle [--end-k K]     group clusters by start+end k-mer (default K=16)\n"
@@ -957,8 +958,14 @@ int view_main(int argc, char** argv) {
         else if (a == "--member-of" && i + 1 < argc)      member_of_fastq = argv[++i];
         else if (a == "--json")                            emit_json = true;
         else if (a == "--html" && i + 1 < argc)          html_out = argv[++i];
-        else if (path.empty())                            path = a;
-        else { std::cerr << "unknown arg: " << a << "\n"; usage(argv[0]); return 1; }
+        else if (a == "-i" || a == "--input") {
+            try { fqdup::take_once(i, argc, argv, path); }
+            catch (const std::invalid_argument& e) {
+                std::cerr << "fqdup view: " << e.what() << '\n';
+                return 1;
+            }
+        }
+        else { std::cerr << "fqdup view: unexpected argument '" << a << "'. Use -i FILE.fqcl. See fqdup view --help.\n"; return 1; }
     }
     if (path.empty()) { usage(argv[0]); return 1; }
 

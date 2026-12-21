@@ -9,9 +9,9 @@ template<class Edits,class ChangeBase> void apply_edits(Edits edits,WorkerPool* 
     std::array<bool,256> observed{};std::string alphabet;
     for(const auto& edit:edits){
         if(edit.mate>1)throw std::out_of_range("compact mate");
-        const auto row=2*physical(edit.pair)+edit.mate,start=starts_.at(row);
-        if(edit.position>=starts_.at(row+1)-start)throw std::out_of_range("compact edit");
-        const auto at=start+edit.position;if(change_base(edit))set_base(at,edit.base);
+        const auto row=2*physical(edit.pair)+edit.mate;const auto address=rows_.range(row);
+        if(edit.position>=address.length)throw std::out_of_range("compact edit");
+        const auto at=address.start+edit.position;if(change_base(edit))set_base(at,edit.base);
         const auto q=static_cast<unsigned char>(edit.quality);
         if(!observed[q]){observed[q]=true;alphabet+=edit.quality;}
         qualities.push_back({at,q});

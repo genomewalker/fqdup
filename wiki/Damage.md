@@ -4,9 +4,9 @@
 
 `fqdup profile` profiles ancient DNA deamination damage and computes the
 per-position mask that would be applied by `fqdup extend` and `fqdup derep
---collapse-damage`. It is a standalone diagnostic command, run it before the
+--damage collapse`. It is a standalone diagnostic command, run it before the
 full pipeline to inspect the damage profile, verify that library-type
-auto-detection is correct, and decide whether `--collapse-damage` is warranted.
+auto-detection is correct, and decide whether `--damage collapse` is warranted.
 
 ---
 
@@ -151,7 +151,7 @@ Fields:
 - **terminal shift / z-score**, Observed minus background T/(T+C) or A/(A+G) at the terminal positions; the z-score indicates significance.
 - **d_max / lambda / bg**, Exponential decay parameters for each end, and the combined d_max (the larger of the two, used as the aggregate damage indicator).
 - **\[validated\] / \[mixture\] / \[ARTIFACT\]**, Additional flags from the libtaph classifier. `[ARTIFACT]` signals the damage pattern is inconsistent with genuine ancient DNA.
-- **Mask threshold**, Which positions exceed the threshold and would be masked in `fqdup extend` / `fqdup derep --collapse-damage`.
+- **Mask threshold**, Which positions exceed the threshold and would be masked in `fqdup extend` / `fqdup derep --damage collapse`.
 - **Per-position table**, Observed T/(T+C) and A/(A+G) frequencies at each of the first 15 positions; `*` marks masked positions.
 - **adapter stubs** (when detected), Per-end read fraction over all reads:
   `adapter stubs: 5'=CTCTTC (1.2% of reads) 3'=TTTCCC (1.6% of reads)`.
@@ -302,7 +302,7 @@ pos-0 artifact and insufficient gradient across positions 1–7).
 ## Typical workflow
 
 Run `fqdup profile` first to inspect the profile before committing to
-`--collapse-damage`:
+`--damage collapse`:
 
 ```bash
 fqdup profile -i merged.fq.gz --tsv damage_profile.tsv
@@ -311,7 +311,7 @@ fqdup profile -i merged.fq.gz --tsv damage_profile.tsv
 Then use the output to decide:
 
 1. **d_max_5 < 0.02 and d_max_3 < 0.02**, no meaningful damage; skip
-   `--collapse-damage` in `fqdup derep` entirely.
+   `--damage collapse` in `fqdup derep` entirely.
 
 2. **Library type looks wrong**, override with `--library-type ds|ss` in
    `fqdup profile` first to confirm, then pass the same flag to `fqdup extend`

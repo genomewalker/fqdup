@@ -52,7 +52,7 @@ inline bool output_wants_gzip(std::string path) {
 
 class FastqWriter {
 public:
-    FastqWriter(const std::string& path, bool compress, int n_threads = 1)
+    FastqWriter(const std::string& path, bool compress, int n_threads = 1, size_t plain_buffer_size = 0)
         : path_(path), compress_(compress), gzfp_(nullptr)
 #ifdef HAVE_BGZF
         , bgzfp_(nullptr)
@@ -87,6 +87,10 @@ public:
             gzbuffer(gzfp_, OUT_BUF_SIZE);
 #endif
         } else {
+            if (plain_buffer_size) {
+                plain_buffer_.resize(plain_buffer_size);
+                plain_out_.rdbuf()->pubsetbuf(plain_buffer_.data(), plain_buffer_.size());
+            }
             plain_out_.open(path);
             if (!plain_out_.good())
                 throw std::runtime_error("Cannot open output: " + path);
@@ -236,5 +240,6 @@ private:
 #ifdef HAVE_BGZF
     BGZF*         bgzfp_;
 #endif
+    std::vector<char> plain_buffer_;  // outlives the stream buffer
     std::ofstream plain_out_;
 };

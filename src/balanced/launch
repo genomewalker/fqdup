@@ -1,0 +1,273 @@
+#!/bin/bash
+export PATH=/usr/bin:/bin
+# fqdup balanced for Linux x86-64. The scientific operating point is fixed.
+set -euo pipefail
+export LC_ALL=C
+unset POSTERIOR_TRACE FQ_SCREEN_PIPE FQ_AB_INDEX FQ_AB_DROP FQ_AB_MAP END_MATCH_TRACE
+ulimit -c 0
+home=$(dirname -- "$(realpath -- "$0")")
+lib=$home/libexec
+run=(/lib64/ld-linux-x86-64.so.2 --inhibit-rpath '' --library-path "$home/runtime")
+
+usage(){
+  cat <<'HELP'
+fqdup merge — combine paired FASTQ reads
+
+  fqdup merge -1 reads_R1.fq.gz -2 reads_R2.fq.gz -o merged_reads
+
+Input and output
+  -1, --read1 FILE      First mates (required)
+  -2, --read2 FILE      Second mates in matching order (required)
+  -o, --output DIR      New output directory (required)
+      --output-dir DIR  Alias for --output
+
+Options
+      --debug           Also write per-pair decisions and print stage timings
+      --adapter2 DNA    Override second-mate adapter detection
+  -h, --help            Show help and an example
+
+Use one library per call. Specify all three paths with named options.
+Use four-line Phred+33 FASTQ with uppercase A, C, G, T or N.
+Plain and gzip inputs can be mixed. Use Unix line endings.
+Leave space beside the output for any decompressed inputs.
+The program leaves existing output untouched.
+
+Find merged reads in merged.fq, surviving pairs in r1.fq and r2.fq,
+and single reads in orphan.fq. Add --debug to write outcomes.jsonl.
+The report includes both input headers and the final outcome for each pair.
+
+The program checks matching adapter starts on up to 2,048 pairs.
+It supports the standard and shortened R2 adapters with standard R1.
+For a known different R2 adapter, use --adapter2 SEQUENCE.
+
+Linux x86-64 with AVX2 and POPCNT. Check the bundle with fqdup --check.
+HELP
+}
+problem(){ printf 'fqdup — %s\n' "$*" >&2; exit 2; }
+hint(){ printf 'fqdup — %s\nTry fqdup merge --help\n' "$*" >&2;exit 2; }
+if (( $#==0 ));then usage;exit 0;fi
+case $1 in
+  -h|--help) usage; exit 0;;
+  -V|--version) printf 'fqdup balanced-ends %s (H4 b6c23650, Mott 0.01 + calibrated paired ends)\n' "$(sha256sum "$home/SHA256SUMS" |cut -c1-16)";exit 0;;
+  --check)
+    (( $#==1 )) || hint 'Use fqdup --check by itself'
+    cd "$home"
+    for tool in sha256sum perl awk mkfifo tee grep;do
+      command -v "$tool" >/dev/null || problem "Missing $tool"
+    done
+    sha256sum --quiet -c CONTENTS.sha256 && sha256sum --quiet -c SHA256SUMS ||
+        problem 'Package integrity check failed'
+    grep -qm1 -w avx2 /proc/cpuinfo && grep -qm1 -w popcnt /proc/cpuinfo ||
+        problem 'This build requires AVX2 and POPCNT'
+    for tool in native consensus consumer exception cached apply trim mate guard; do
+      [[ -x $lib/$tool ]] || problem "Missing executable libexec/$tool"
+    done
+    printf 'fqdup %s package checks passed. See README.md for the merge command.\n' "$(sha256sum SHA256SUMS|cut -c1-16)"
+    exit 0;;
+  merge) shift;;
+  *) hint "Expected merge, got $1";;
+esac
+r1=;r2=;out=;a=;debug=0
+while (($#)); do
+  case $1 in
+    --help|-h) usage;exit 0;;
+    --debug) ((debug==0)) || hint 'The debug option was given twice'; debug=1;shift;;
+    -1|--read1|-2|--read2|-o|--output|--output-dir|--adapter2)
+      if (($#<2)) || [[ -z $2 || $2 == -* ]]; then hint "Missing value for $1";fi
+      case $1 in
+        -1|--read1) [[ -z $r1 ]] || hint 'R1 was given twice';r1=$2;;
+        -2|--read2) [[ -z $r2 ]] || hint 'R2 was given twice';r2=$2;;
+        -o|--output|--output-dir) [[ -z $out ]] || hint 'The output directory was given twice';out=$2;;
+        --adapter2) [[ -z $a ]] || hint 'The R2 adapter was given twice';a=$2;;
+      esac;shift 2;;
+    --) hint 'Use named options -1 R1 -2 R2 -o DIR instead of --';;
+    -*) hint "Unknown option $1";;
+    *) hint "Unexpected argument '$1'. Use -1 R1 -2 R2 -o DIR";;
+  esac
+done
+[[ -n $r1 && -n $r2 ]] || hint 'Give both inputs with -1 R1 -2 R2'
+[[ -n $out ]] || hint 'Choose a new output directory with -o DIR'
+[[ -z $a || $a =~ ^[ACGTacgt]{12,}$ ]] || hint 'An R2 adapter must contain at least 12 A, C, G or T bases'
+[[ $out != *$'\n'* && $r1 != *$'\n'* && $r2 != *$'\n'* ]] || problem 'Filenames cannot contain a newline'
+[[ -f $r1 && -r $r1 ]] || problem "Cannot read R1 file $r1"
+[[ -f $r2 && -r $r2 ]] || problem "Cannot read R2 file $r2"
+[[ ! $r1 -ef $r2 ]] || problem 'The two inputs point to the same file'
+[[ -s $r1 && -s $r2 ]] || problem 'Both input files must contain reads'
+while [[ $out == */ && $out != / ]];do out=${out%/};done
+[[ ! -L $out && ! -e $out ]] || problem "Output already exists at $out. Choose a new directory"
+r1=$(realpath -- "$r1");r2=$(realpath -- "$r2")
+parent=$(dirname -- "$out")
+[[ -d $parent && -w $parent && -x $parent ]] || problem "Choose an existing, writable parent directory instead of $parent"
+out=$(realpath -m -- "$out")
+[[ ! -e $out && ! -L $out ]] || problem "Output already exists at $out"
+for name in native consensus consumer exception cached apply trim mate guard; do
+  [[ -x $lib/$name ]] || problem "The package is missing libexec/$name"
+done
+for name in detect.pl filter.pl;do [[ -r $lib/$name ]] || problem "Package missing libexec/$name";done
+for name in perl awk mkfifo tee;do command -v "$name" >/dev/null || problem "Required program $name is missing";done
+if ! grep -qm1 -E '^flags[[:space:]]*:.*[[:space:]]avx2([[:space:]]|$)' /proc/cpuinfo ||
+   ! grep -qm1 -E '^flags[[:space:]]*:.*[[:space:]]popcnt([[:space:]]|$)' /proc/cpuinfo;then
+  problem 'This build requires a Linux processor with AVX2 and POPCNT'
+fi
+dir=$(mktemp -d -- "$(dirname -- "$out")/.fqdup.XXXXXXXX")
+consensus=;consumer=;forward=;extra=;mates=;vote_job=;lookup_job=;release1=;release2=;quiet=0
+# Join a direct child exactly once. Disarm its cleanup slot on failure too.
+fqdup_join() {
+  local label=$1 child_status=0
+  wait "${!label}" || child_status=$?
+  printf -v "$label" '%s' ''
+  return "$child_status"
+}
+cleanup(){
+  local status=$?
+  trap - EXIT INT TERM
+  set +e
+  exec 3>&-
+  if (( quiet ));then exec 2>&7 7>&-;fi
+  for child in "$forward" "$consumer" "$consensus" "$extra" "$mates" "$vote_job" "$lookup_job" "$release1" "$release2";do
+    if [[ -n $child ]];then kill "$child" 2>/dev/null;wait "$child" 2>/dev/null;fi
+  done
+  if (( status!=0 && quiet ));then
+    printf 'fqdup — processing failed. The result was not published.\n' >&2
+    if grep -Eq '^fqdup - (R[12], record|cannot decompress)' "$dir/diagnostics";then
+      grep -m1 -E '^fqdup - (R[12], record|cannot decompress)' "$dir/diagnostics" >&2
+    elif grep -Fq 'pair count mismatch' "$dir/diagnostics";then
+      printf '%s\n' 'Input pair count mismatch. Check that the files have the same number of reads.' >&2
+    elif grep -Fq 'pair ID mismatch' "$dir/diagnostics";then
+      printf '%s\n' 'The mate IDs differ. Check the pairing and record order.' >&2
+    elif grep -Eq 'invalid record|incomplete FASTQ' "$dir/diagnostics";then
+      printf '%s\n' 'Malformed FASTQ. Check four-line records, line endings and quality lengths.' >&2
+    else
+      tail -n 8 -- "$dir/diagnostics" >&2
+    fi
+  fi
+  if [[ $dir == "$(dirname -- "$out")"/.fqdup.???????? && -d $dir && ! -L $dir ]];then
+    rm -rf -- "$dir"
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+unset FQ_PRIVATE_PREFIX
+gzip_mask=0
+inspect(){
+  local src=$1 bit=$2 magic=''
+  IFS= read -r -N2 magic <"$src" || problem "Truncated file $src"
+  if [[ $magic == $'\x1f\x8b' ]];then
+    gzip_mask=$((gzip_mask|bit))
+  elif [[ $src == *.gz || $src == *.bgz ]];then
+    problem "Expected gzip bytes in $src. Check the file or its extension"
+  fi
+}
+inspect "$r1" 1
+inspect "$r2" 2
+sample1=$r1;sample2=$r2
+args=()
+if ((gzip_mask));then
+  gz1=;gz2=
+  if ((gzip_mask&1));then
+    gz1=$r1;sample1=$dir/prefix1;r1=$dir/read1.fastq
+    "${run[@]}" "$lib/native" --gzip-sample 1 "$gz1" "$sample1" || exit 2
+  fi
+  if ((gzip_mask&2));then
+    gz2=$r2;sample2=$dir/prefix2;r2=$dir/read2.fastq
+    "${run[@]}" "$lib/native" --gzip-sample 2 "$gz2" "$sample2" || exit 2
+  fi
+  args=("$gz1" "$gz2")
+fi
+export FQ_PRIVATE_SKIP_REPORT=$((1-debug))
+export FQ_PRIVATE_PREFIX="$dir"
+a=$(perl "$lib/detect.pl" "$sample1" "$sample2" "${a^^}") || exit 2
+[[ $a =~ ^[ACGT]{12,}$ ]] || problem 'Failed to select an R2 adapter'
+exec 7>&2 2>"$dir/diagnostics"
+quiet=1
+mark(){ ((debug)) || return 0; local elapsed idle; read -r elapsed idle </proc/uptime; printf "stage %s %s\n" "$1" "$elapsed" >&7; }
+mark start
+mkdir "$dir/out" "$dir/final" "$dir/anchors";ln -s -- "$r1" "$dir/in1.fq";ln -s -- "$r2" "$dir/in2.fq";mkfifo "$dir/pipe"
+mkfifo "$dir/notify" "$dir/screen"
+GOMP_SPINCOUNT=0 "${run[@]}" "$lib/consensus" "$r1" "$r2" "$dir/out" "$dir/notify" "$dir/stable" & consensus=$!
+# Own both ends directly. On early reader failure the forwarder may
+# still be opening its second FIFO. Always reap it before the readers.
+"${run[@]}" "$lib/consumer" "$dir/out" "$r1" "$r2" <"$dir/screen" >"$dir/canonical" & consumer=$!
+tee "$dir/notify" <"$dir/pipe" >"$dir/screen" & forward=$!
+exec 3>"$dir/pipe"
+mark native
+FQ_SCREEN_PIPE=1 "${run[@]}" "$lib/native" "$r1" "$r2" "$a" "$dir/out" "${args[@]}" >"$dir/count"
+exec 3>&-
+mark forward
+fqdup_join forward
+# Validate both private directories before any later placement lookup.
+for index in anchors exception;do
+  bytes=$(stat -Lc %s -- "$dir/out/$index.packed.ranges") || problem "Missing range directory"
+  [[ $bytes =~ ^[0-9]+$ ]] && ((bytes>=40 && bytes%40==0)) || problem "Incomplete range directory"
+done
+# Canonical and exceptional proposal collection is read-only. Mate voting
+# may update the unmerged FASTQ only. Lookup reads raw and merged inputs only.
+"${run[@]}" "$lib/exception" "$dir/out" "$r1" "$r2" >"$dir/extra" & extra=$!
+"${run[@]}" "$lib/mate" "$dir" --publish-calls >"$dir/calls.pending" & vote_job=$!
+exec 8< <(exec "${run[@]}" "$lib/trim" "$dir/out" "$dir/trim" --pipeline)
+mates=$!
+# The merged branch no longer waits for unmerged votes. The trimmer
+# still waits for the atomic calls publication before using those rows.
+mark collect_begin
+fqdup_join consumer
+fqdup_join extra
+cat "$dir/canonical" "$dir/extra" >"$dir/proposals.pending"
+mv -T -- "$dir/proposals.pending" "$dir/proposals"
+if [[ -s $dir/proposals ]];then
+ awk '{for(i=1;i<=length($5);i++){o=substr($5,i,1);a=substr($6,i,1);if(o!=a)print $4,i-1,$5,o,a}}' "$dir/proposals" >"$dir/queries"
+ ln -s -- "$dir/out/"{anchors,exception}.packed{,.ranges} "$dir/anchors/"
+ "${run[@]}" "$lib/cached" "$dir/queries" "$dir/anchors" "$dir/out/merged.fq" "$r1" "$r2" >"$dir/hit" & lookup_job=$!
+fi
+if [[ -n $lookup_job ]];then
+ fqdup_join lookup_job
+ perl "$lib/filter.pl" "$dir/hit" "$dir/out/merged.fq" "$dir/held" <"$dir/proposals" | "${run[@]}" "$lib/apply" "$dir/out/merged.fq" "$r1" "$r2"
+fi
+# The guard needs both raw spools through the end of its vote.
+: >"$dir/stable"
+mark consensus_wait
+fqdup_join consensus
+read -r _ pairs bases <"$dir/count"
+mark vote_wait
+fqdup_join vote_job
+[[ -f $dir/calls ]] || problem "Missing closed mate journal"
+mark trim_wait
+# EOF also fails safely if trim exits before closing the insertion journal.
+IFS= read -r -N1 ready <&8 && [[ $ready == R ]] || problem "Incomplete insertion journal"
+exec 8<&-
+mark copy_start
+"${run[@]}" "$lib/guard" "$dir" "$r1" "$r2" "$pairs" 2>&7
+mark copy_end
+fqdup_join mates
+
+if ((gzip_mask & 1));then rm -- "$dir/read1.fastq" & release1=$!;fi
+if ((gzip_mask & 2));then rm -- "$dir/read2.fastq" & release2=$!;fi
+if [[ -n $release1 ]];then fqdup_join release1;fi
+if [[ -n $release2 ]];then fqdup_join release2;fi
+merged="$dir/out/merged.fq"
+if [[ -f $dir/trim/merged.fq ]];then merged="$dir/trim/merged.fq";fi
+mark final
+
+if ((debug));then grep -E "^output_once |^stream_owner |^stream_profile |^trim_render |^trim_json |^trim_stages |^consensus_crew=|^consensus_members=" "$dir/diagnostics" >&7 || true;fi
+mv -- "$merged" "$dir/trim/r1.fq" "$dir/trim/r2.fq" "$dir/trim/orphan.fq" "$dir/final/"
+if ((debug));then
+  if [[ -f $dir/trim/outcomes.jsonl ]];then
+    mv -- "$dir/trim/outcomes.jsonl" "$dir/final/"
+  else
+    mv -- "$dir/out/outcomes.jsonl" "$dir/final/"
+  fi
+fi
+if grep -q '^ambiguous_family_names ' "$dir/diagnostics";then
+  printf '%s\n' 'fqdup — repeated read IDs in a family. Skipped ambiguous family votes and kept the individual records in input order.' >&7
+fi
+read -r _ pairs bases <"$dir/count"
+[[ $pairs =~ ^[1-9][0-9]*$ && $bases =~ ^[0-9]+$ ]]
+mark publish
+mv -Tn -- "$dir/final" "$out"
+if [[ -d $dir/final ]];then problem "Output appeared during processing at $out. Choose another directory";fi
+mark finished
+exec 2>&7 7>&-
+quiet=0
+printf 'fqdup — processed %s pairs. Results in %s\n' "$pairs" "$out" >&2
+

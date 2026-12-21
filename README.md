@@ -1,42 +1,70 @@
 # fqdup
 
-FASTQ deduplication for ancient DNA libraries, with damage-aware hashing and
-PCR error correction.
+Merge paired-end ancient DNA reads, profile terminal damage and deduplicate
+fragments with damage-aware hashing and PCR error correction.
 
----
+## Merge a paired library
 
-Ancient DNA deamination turns one original molecule into a cloud of C→T/G→A
-sequence variants. Exact-sequence dedup splits those true duplicates and inflates
-unique read counts. `fqdup` collapses damage variants into a single cluster with
-damage-aware hashing, then removes PCR-error variants with a fast
-mismatch-tolerant search. Downstream complexity metrics reflect molecules, not
-damage patterns.
+```bash
+fqdup merge --check
+fqdup merge -1 library_R1.fastq.gz -2 library_R2.fastq.gz -o new_library
+```
+
+Run once per library with synchronized mates. Choose a new output directory.
+Use `new_library/merged.fq` for reconstructed fragments. Keep `r1.fq`,
+`r2.fq` and `orphan.fq` if longer fragments matter to your analysis.
+Selecting only merged reads favors molecules short enough to overlap.
+
+[Installation](#installation) · [Merge guide](wiki/Merge.md) ·
+[Algorithm](wiki/Merge-algorithm.md) · [All 21 benchmark profiles](wiki/Merge-benchmarks.md)
+
+## Merge benchmarks
+
+Balanced Ends `13a0b3cd9bd70204` · [Scoring and results](wiki/Merge-benchmarks.md) · [Reproduce the tables](benchmarks/merge/README.md)
+
+On four simulated ancient DNA libraries, **fqdup recovered 349,380 of
+361,652 target fragments exactly**. It had the highest exact count and
+the lowest rate of positions with only incorrect copies across all output
+files. PEAR and leeHom missed fewer targets. The table shows selected
+profiles from the [full comparison of 11 programs](wiki/Merge-benchmarks.md).
+
+| Profile | Exact fragments | Missed targets | False joins | Omitted positions | Wrong-only per million covered |
+|---|---:|---:|---:|---:|---:|
+| **fqdup** | **349,380** | 2,965 | 0 | 983,053 | **569.45** |
+| SeqPrep | 346,372 | 3,633 | 0 | 18,778 | 2,149.60 |
+| leeHom 1.3.1 | 346,254 | 2,805 | 3 | 906 | 2,162.28 |
+| PEAR default | 345,989 | 2,789 | 235 | 74,834 | 2,171.56 |
+| AdapterRemoval 3 default | 344,090 | 2,871 | 3 | 347,260 | 1,951.53 |
+| AdapterRemoval 3 Mott 0.01 | 339,845 | 4,028 | 0 | 3,113,148 | 615.95 |
+
+On 10 million real double-stranded pairs with uncompressed input, median
+wall time was **5.20 s for fqdup and 6.44 s for AdapterRemoval 3 Mott 0.01**.
+Sampled peak process-tree PSS was 154 and 84 MiB, respectively. The
+[real-data tests](wiki/Merge-benchmarks.md#speed-and-memory) also cover
+gzip input and a single-stranded library. They measure performance only.
 
 ## How it works
 
-Paired-end reads are merged into single sequences first, with `fqdup merge` or
-`fastp --merge`. `fqdup` then runs four steps in order. An optional diagnostic
-command, `fqdup profile`, can be run beforehand to inspect the damage profile
-and verify library-type detection.
+**Paired input.** `fqdup merge` places R1 against reverse-complemented
+R2 before quality trimming. It clips read-through adapters, builds a
+consensus for accepted overlaps and checks uncertain calls against other
+reads in the library. Short matches need stronger evidence because they
+occur more often by chance.
 
-**Input. `fqdup merge`**: overlap-merge R1 and RC(R2) into one full-length
-ancient DNA molecule, writing into a new output directory (`merged.fq`,
-`r1.fq`, `r2.fq`, `orphan.fq`, plus an outcomes file). Tuned for aDNA overlap
-detection: high mismatch tolerance in the overlap (`--max-mm-rate` default
-0.08) and Bayesian quality consensus at each overlapping base. Adapter
-sequences and library type are supplied by the caller — there is no
-auto-detection pre-scan — and PCR-duplicate family correction runs by default.
-`fastp --merge` remains a supported alternative merger. The previous merge
-pipeline (pre-scan auto-detection of library type/adapters/UDG status, a
-single merged-file output, and `--json`/`--damage-out`/`--subst-out`
-diagnostics) is unchanged but reachable only via `--legacy-merge`; see that
-subsection under Options.
+For unmerged mates, Balanced Ends first finds a high-quality interval.
+It then estimates the error cost of retaining more sequence at each 3′ end.
+The final adjustment keeps more paired sequence across the library or
+falls back to the original endpoints. The [method](wiki/Merge-algorithm.md)
+explains the overlap odds, the trimming score and the shared error budget.
+
+**After merging.** Sort the reconstructed fragments by ID before
+deduplication. `merge` keeps duplicate observations as separate records.
 
 **0. `fqdup profile` (optional diagnostic)**: standalone multi-threaded damage
 profiler. Scans the input reads and reports d_max, lambda, background rate, and
 per-position C→T/G→A frequencies. Classifies the library as double-stranded or
 single-stranded via a 7-model BIC competition before fitting. Run this before the
-full pipeline to confirm that `--collapse-damage` is warranted, check the mask
+full pipeline to confirm that `--damage collapse` is warranted, check the mask
 threshold, or obtain parameters for manual `--damage-dmax`/`--damage-lambda`
 overrides. It does not modify reads. When adapter stubs are detected it reports
 the fraction of reads affected (e.g. `5'=CTCTTC (1.2% of reads)`).
@@ -54,29 +82,12 @@ every molecule is native ancient DNA with no P5 ligation junction. No `CTCTTC`
 stub can form. `fqdup profile` will not detect 5′ stubs in SS data; skip
 `fqdup trim` for SS libraries.
 
-**1. `fqdup extend`**: extend each merged read outward from both ends using a
-built-in de Bruijn graph assembler. The extended reads serve as deduplication
-fingerprints; the original merged reads remain the primary output. Extension
-also solves QC-trim length variation: PCR copies of the same molecule trimmed
-to different lengths by quality/adapter trimming produce different raw sequences
-but extend to the same shared interior k-mers, collapsing correctly. Ancient
-DNA terminal damage is accounted for automatically, damaged terminal positions
-are excluded from k-mer graph construction so they do not create spurious
-branches.
+**1. Sort** the merged FASTQ by read ID with `fqdup sort`.
 
-**2. `fqdup sort`**: sort both input files by read ID. Required by both
-dedup steps.
-
-**3. `fqdup derep_pairs`**: structural deduplication using two files for the same
-reads: the original merged reads (`-n`) and their `fqdup extend`-assembled
-counterparts (`-e`). The extended sequence is used as the cluster fingerprint.
-Short aDNA fragments that share a merged-read core typically diverge in their
-extensions, reducing false collisions. The representative kept per cluster is the
-entry with the longest merged read. This step is not about R1/R2 paired-end
-sequencing; its input is single-end merged reads from `fqdup merge` or
-`fastp --merge`.
-
-**4. `fqdup derep`**: biological deduplication of the merged-read output.
+**2. Deduplicate** with `fqdup derep`. Choose plain deduplication, automatic
+extension grouping (`--extend`), or grouping with precomputed extensions
+(`--extended FILE`). Extensions can help match copies trimmed to different
+lengths. The program retains the longest original for each matching extension.
 Three mechanisms:
 
 - **PCR error correction (Phase 3, default: on).** A pigeonhole Hamming
@@ -87,7 +98,7 @@ Three mechanisms:
   C↔T and G↔A mismatches are never absorbed; they are indistinguishable from
   damage signal and are always kept.
 
-- **Damage variant collapsing (default: off).** When enabled with `--collapse-damage`,
+- **Damage variant collapsing (default: off).** When enabled with `--damage collapse`,
   terminal positions where the observed C→T or G→A rate exceeds a threshold are
   replaced with a neutral byte before hashing. Reads that differ only by
   deamination collapse into the same cluster. Library type is detected
@@ -118,55 +129,39 @@ Three mechanisms:
   read_5  TGCATGA...   <- deaminated at pos 1
   ```
 
-  Without `--collapse-damage`, all 5 reads are passed to metaDMG or mapDamage.
+  Without `--damage collapse`, all 5 reads are passed to metaDMG or mapDamage.
   At position 1 they count T=3, C=2, giving a C→T frequency of 0.60 — a
   clear damage signal.
 
-  With `--collapse-damage`, fqdup recognises that these differ only at a
+  With `--damage collapse`, fqdup recognises that these differ only at a
   deaminated terminal position and collapses all 5 into one representative
   (whichever read ID sorted first). Downstream tools see a single read. At
   position 1 they count either T=1 or C=1. The frequency is either 0 or 1 for
   that one molecule, and across the library the per-position frequencies are
   unreliable because coverage is reduced to 1x per molecule.
 
-  Enable `--collapse-damage` only when you need an accurate unique-molecule count
+  Enable `--damage collapse` only when you need an accurate unique-molecule count
   and are not running downstream damage analysis.
 
 Use `--no-error-correct` to disable PCR error correction. For non-aDNA data,
 PCR error correction (on by default) is the only relevant step; damage-variant
-collapsing is off by default unless `--damage collapse` / `--collapse-damage`
+collapsing is off by default unless `--damage collapse`
 is passed, so no flag is needed to skip it.
 
 ---
 
 ## Quick start
 
-### Full ancient DNA pipeline
+### Deduplication with extensions
 
 ```bash
-# 1. Extend merged reads using the built-in de Bruijn graph assembler
-fqdup extend -i merged.fq.gz -o extended.fq.gz
-
-# 2. Sort merged and extended reads by read ID
-fqdup sort -i merged.fq.gz   -o merged.sorted.fq.gz   --max-memory 64G --fast
-fqdup sort -i extended.fq.gz -o extended.sorted.fq.gz --max-memory 64G --fast
-
-# 3. Structural dedup: one representative per cluster, using extended reads as fingerprint
-fqdup derep_pairs \
-  -n merged.sorted.fq.gz \
-  -e extended.sorted.fq.gz \
-  -o-non merged.deduped.fq.gz \
-  -o-ext  extended.deduped.fq.gz
-
-# 4. PCR error correction (on by default); damage-aware hashing off by default
-fqdup derep \
-  -i merged.deduped.fq.gz \
-  -o merged.final.fq.gz \
-  --min-length 30            # REQUIRED: caller sets the read-length floor
-
-# Optional: also enable damage-aware hashing (only if NOT running DART/mapDamage downstream)
-# fqdup derep -i merged.deduped.fq.gz -o merged.final.fq.gz --collapse-damage
+fqdup sort -i new_library/merged.fq -o sorted.fq.gz --max-memory 8G
+fqdup derep -i sorted.fq.gz -o dedup.fq.gz --extend
 ```
+
+Omit `--extend` for direct deduplication. To reuse extensions, replace it with
+`--extended extended.sorted.fq.gz`. The two files must describe the same reads
+in the same order. Supply merged originals and their extensions, never R1 and R2.
 
 ### Non-aDNA (modern DNA)
 
@@ -180,20 +175,29 @@ fqdup derep -i reads.sorted.fq.gz -o reads.deduped.fq.gz \
 
 ## Installation
 
+If you have the built package, keep its entire `bin/` directory together
+and add it to your `PATH`. Run `fqdup merge --check` before using it.
+
+The default build packages the precompiled Linux x86-64 merger with
+the CLI. It needs AVX2, POPCNT, the glibc loader, Bash, Perl, awk and
+GNU core utilities. The [installation guide](wiki/Installation.md)
+lists the build dependencies.
+
 ```bash
-git clone https://github.com/genomewalker/fqdup.git
-cd fqdup
-mkdir build && cd build
-cmake -DFETCHCONTENT_SOURCE_DIR_LIBTAPH=/path/to/libtaph ..
-make -j$(nproc)
+cmake -S . -B build -DFETCHCONTENT_SOURCE_DIR_LIBTAPH=/path/to/libtaph
+cmake --build build --target fqdup -j 4
+cmake --install build --component fqdup --prefix "$HOME/.local"
+"$HOME/.local/bin/fqdup" merge --check
 ```
 
-A bare `cmake ..` fails: CMake refuses to configure unless
-`FETCHCONTENT_SOURCE_DIR_LIBTAPH` points at a clean local libtaph checkout at
-the pinned commit (see Build provenance below), or `-DFQDUP_ALLOW_REMOTE_LIBTAPH=ON`
-is passed to fetch that exact pin from GitHub instead (`CMakeLists.txt`).
+Replace `/path/to/libtaph` with a clean checkout at the revision in
+[`LIBTAPH_PIN`](LIBTAPH_PIN), or use `-DFQDUP_ALLOW_REMOTE_LIBTAPH=ON`
+instead of the local path. `cmake --install` requires CMake 3.15 or later.
+CMake verifies `vendor/fqdup-balanced-named.tar.gz` before extraction.
+The compatibility build (`-DFQDUP_BALANCED_ENDS=OFF`) uses a different
+merger and command line.
 
-**Required:** CMake 3.10+, C++17 compiler, zlib, xxHash, a local or fetchable libtaph checkout
+These instructions require CMake 3.15+, a C++17 compiler, zlib, xxHash and the pinned libtaph checkout.
 
 ```bash
 # Ubuntu/Debian
@@ -211,7 +215,7 @@ conda install cmake cxx-compiler zlib xxhash
 Verify:
 
 ```bash
-bash tests/smoke.sh $(pwd)/build/fqdup
+bash tests/smoke.sh "$PWD/build/fqdup"
 # → OK: fqdup smoke test passed
 ```
 
@@ -223,108 +227,47 @@ bash tests/smoke.sh $(pwd)/build/fqdup
 
 ### `fqdup merge`
 
-Overlap-merge R1/R2 pairs into single collapsed reads, writing output into a
-new directory. `fastp --merge` remains a supported alternative merger.
-
-```
-fqdup merge -1 R1.fq[,LANE,...] -2 R2.fq[,LANE,...] -o NEW_OUTPUT_DIR [options]
-
-Required:
-  -1 FILE[,...] / -2 FILE[,...]  R1 / R2 input FASTQ, repeatable or
-                                  comma-separated; lanes are concatenated into
-                                  one logical stream per mate
-  -o DIR                          Output directory; must not already exist
-
-Cutoff and threading:
-  --cutoff F             Merge-quality cutoff (default: 0.316)
-  --cutoffs FILE         Sweep several cutoffs, one per line; each gets its
-                         own subdirectory under -o, named by the cutoff text
-  -p, --threads N        Worker threads (default: 1, capped at available CPUs)
-
-Merge parameters:
-  --adapter1 / --adapter2 SEQ  R1 / R2 adapter sequence (default: fixed
-                                adapter sequences; no auto-detection)
-  --library-type ds|ss          Library type (default: ds; "auto" not accepted)
-  --min-length N                  Minimum merged length (default: 1)
-  --min-overlap N                  Minimum overlap length (default: 11)
-  --max-mm-rate F                   Max mismatch rate in overlap (default: 0.08)
-
-Family correction (on by default):
-  --no-family            Skip PCR-duplicate family correction (changes output)
-
-Prior fit:
-  --prior-fit counts|full  counts (default) is the production mode; full is
-                           the exact reference mode
-
-Outcomes reporting:
-  --outcomes full|summary|none  (default: full). full writes one JSON line
-                                 per pair to outcomes.jsonl; summary writes
-                                 outcomes.summary.tsv (counts for merged,
-                                 unmerged, orphan_r1, orphan_r2, dropped,
-                                 total); none writes neither. merged.fq,
-                                 r1.fq, r2.fq, and orphan.fq are the same
-                                 across all three modes.
-
-Diagnostics:
-  --debug-stages   Emit extra timing/memory lines to stderr, plus one
-                   debug/ directory directly under -o (not per cutoff) with
-                   family, routing, and prior-model intermediate files
-  --repair-shadow  Diagnostic repair-routing mode for internal comparison;
-                   affects accounting only, not the written reads
-  --timings        Emit stage wall-clock lines to stderr
-
-Accepted but currently no-ops: --no-poly-g, --no-internal-panel,
---experimental-short-tail, --experimental-gapped-clipping.
+```bash
+fqdup merge --read1 R1.fq.gz --read2 R2.fq.gz --output new_library
 ```
 
-Any flag not listed above is rejected, with a hint to use `--legacy-merge`.
-Output files are written directly into `-o` (or into each per-cutoff
-subdirectory when `--cutoff`/`--cutoffs` names more than one value):
-`merged.fq`, `r1.fq`, `r2.fq`, `orphan.fq` (plain, uncompressed FASTQ) and,
-unless `--outcomes none`, `outcomes.jsonl` or `outcomes.summary.tsv`.
+Supply four-line Phred+33 FASTQ with uppercase `ACGTN` bases and Unix
+line endings. Either input can be gzipped. The parent of the new directory
+must exist. The merger assumes standard R1 and checks up to 2,048 pairs
+for standard or shortened R2.
 
-#### `--legacy-merge`
+| Option | Purpose |
+|---|---|
+| `-1`, `--read1` and `-2`, `--read2` | Synchronized FASTQ files from one library |
+| `-o`, `--output`, `--output-dir` | New directory for four uncompressed FASTQs |
+| `--adapter2 DNA` | Supply a known R2 adapter in read orientation |
+| `--scratch-dir DIR` | Use an existing local directory for temporary storage |
+| `--debug` | Add `outcomes.jsonl` and stage timings without changing the FASTQs |
 
-`fqdup merge --legacy-merge ...` (the flag may appear anywhere in the
-arguments) runs the previous merge pipeline instead, with its own CLI and a
-single merged-file output rather than a directory:
+`merged.fq` contains one record per accepted join. `r1.fq` and `r2.fq`
+stay synchronized. `orphan.fq` contains surviving single mates.
+Run `fqdup merge --version` to record the merger build or
+`fqdup merge --help-advanced` for its assumptions. The
+[merge guide](wiki/Merge.md) covers adapter sequences, scratch space,
+record counts and troubleshooting.
 
-```
-fqdup merge --legacy-merge -1 R1.fq.gz -2 R2.fq.gz -o merged.fq.gz [options]
+### Preview and split one library
 
-Required:
-  -1 FILE[,...] / -2 FILE[,...]  R1 / R2 input FASTQ; repeatable or comma-separated
-  -o FILE                    Output: merged reads (single file)
+Use `profile` to preview counts and `split` to write the corresponding FASTQ
+streams. Choose a new output directory for each command. For example, with
+a known double-stranded preparation and merged, deduplicated reads, run
 
-Library:
-  --library-type ds|ss       Override auto-detected library type
-  --min-length N              Read-length floor, all emit paths (default: 16; 0=off)
-  --max-length N               Drop reads longer than N bp (default: off)
-
-Optional output:
-  --r1-out / --r2-out FILE   Unmerged R1 / R2 reads (adapter-trimmed if --adapterN given)
-  --orphan-out FILE          Reads where one mate was discarded by QC filters
-  --damage-out FILE          Strand-resolved paired damage profile JSON
-  --subst-out FILE           Per-position overlap substitution matrix TSV
-
-Overlap:
-  --min-overlap N            Minimum overlap length (default: 11)
-  --max-mm-rate F            Max mismatch rate in overlap (default: 0.08)
-  --clip-r1-5p N             Hard-clip N bases from R1 5' end before overlap
-  --min-entropy F            Discard low-complexity merged reads by Shannon entropy (default: off)
-  --max-n-rate F             Discard merged reads with N fraction above F (default: 1.0=off)
-  --json FILE                Write lossless merge-QC report
-
-Adapter trimming (for unmerged pairs):
-  --adapter1 / --adapter2 SEQ  R1 / R2 adapter sequence
-  --adapter-fasta FILE         FASTA with adapter pairs (multiple pairs supported)
-  --no-internal-panel          Disable built-in aDNA construct read-through trimming (default: on)
+```bash
+fqdup profile -i reads.fq.gz --library-type ds --joint-split -o preview
+fqdup split   -i reads.fq.gz --library-type ds --joint-split -o separated
 ```
 
-Unlike the default merge above, library type, adapters, and UDG status are
-auto-detected from a 200k-read pre-scan unless overridden with
-`--library-type`/`--adapter1`/`--adapter2`, and `--min-length` has a default
-rather than being required.
+[Joint split and optional recovery](JOINT_SPLIT.md) require an explicit
+`ds` or `ss` preparation. Omit `--joint-split` for standard scoring.
+Only use `--witness-fastq` with a separate file from the same library.
+Recovered queries have their own stream. Witness reads never become output.
+For legacy model files and explicit output destinations use
+`profile --help-advanced` or `split --help-advanced`.
 
 ### `fqdup profile`
 
@@ -344,14 +287,12 @@ fqdup profile -i MERGED -1 R1.fq.gz -2 R2.fq.gz [options]  # combined: see below
                              (default: 0.05, i.e. 5 pp above background).
                              Output lists which positions exceed the threshold —
                              these are the positions that would be masked in a
-                             subsequent fqdup derep --collapse-damage run.
+                             subsequent fqdup derep --damage collapse run.
   --min-length N             Drop reads shorter than N bp before profiling
   --max-length N             Drop reads longer than N bp before profiling (default: off)
   --no-oxog                  Skip the 8-oxoG asymmetry channels
-  --subst-in FILE[,FILE...]  Read a merge-produced bsubst file; if
-                             --library-type is not given, adopt the library
-                             type merge explicitly declared (not one it
-                             auto-detected)
+  --subst-in FILE[,FILE...]  Read external bsubst counts. Balanced Ends
+                             does not produce this file.
   --length-bins SPEC         Length-stratified damage curves: auto | off | N | e1,e2,...
                              (default: auto)
   --adapter-scan-reads N     Reads sampled for adapter-stub detection (default: 1000000; 0=all)
@@ -369,6 +310,16 @@ Outputs:
   --html FILE                Write interactive damage report as self-contained HTML
 ```
 
+Apply the same length limits when comparing profiles. Both mates must pass the
+length filter. Files with unequal mate counts fail before export. Adapter
+sampling no longer sets the length bins. For a large input, the profiler
+can reopen a regular file or temporarily spool a stream. An unavailable
+damaged-fraction estimate is reported as null.
+
+Regenerate older FQDM v2 models with `fqdup profile --model-bin-out` before
+using this release. FQDM v3 includes the mixture, strand and CpG parameters
+used by the read scorer. The separate `.tdmg` format is unchanged.
+
 With both `-i` and `-1`/`-2` given (combined mode), the merged input carries
 both termini while the unmerged R1/R2 stream adds independent 5'/3' depth; the
 two are profiled and finalized separately, not pooled into one set of
@@ -381,7 +332,7 @@ and `adapter_stub_reads_checked`.
 
 Prints a human-readable report: library type with BIC scores, d_max/lambda per end,
 per-position deamination frequencies, and the positions that exceed the mask threshold.
-Use the output to decide whether `--collapse-damage` is warranted, verify the library-type
+Use the output to decide whether `--damage collapse` is warranted, verify the library-type
 call, or supply parameters directly to `fqdup extend` / `fqdup derep`.
 
 `--damage-summary FILE` writes a compact binary DamageSummary sidecar (`.tdmg`) carrying the
@@ -547,50 +498,53 @@ fqdup sort -i INPUT -o OUTPUT --max-memory SIZE [options]
   --fast             Uncompressed chunk intermediates (3× faster I/O, more disk)
 ```
 
-### `fqdup derep_pairs`
-
-```
-fqdup derep_pairs -n NON -e EXT -o-non OUT -o-ext OUT [options]
-
-Required:
-  -n FILE      Sorted merged (fqdup merge / fastp) FASTQ
-  -e FILE      Sorted fqdup-extended FASTQ
-  -o-non FILE  Output merged FASTQ (representatives)
-  -o-ext FILE  Output extended FASTQ (representatives)
-
-Optional:
-  -c FILE               Cluster statistics (gzipped TSV)
-  --cluster-format FILE Write a .fqcl cluster genealogy file (wire format v3)
-  --no-revcomp          Disable reverse-complement collapsing (default: enabled)
-  --allow-id-mismatch   Warn instead of failing on read ID mismatches between -n and -e
-```
-
-Representative selection: pair with the longest merged read.
-
 ### `fqdup derep`
 
+Pick one of three modes for a library sorted by read ID.
+
+```bash
+fqdup derep -i sorted.fq.gz -o plain.fq.gz
+fqdup derep -i sorted.fq.gz -o auto.fq.gz --extend
+fqdup derep -i sorted.fq.gz -o supplied.fq.gz --extended extended.sorted.fq.gz
 ```
-fqdup derep -i INPUT -o OUTPUT --min-length N [options]
+
+Plain mode works directly on the original reads. The other modes first group
+reads by extended sequence, choosing the longest original per group and the
+first occurrence on ties. The final pass works on those originals and carries
+their group counts into PCR correction. The output contains no extension bases.
+The selected representative for each group is subject to the final length filters.
+
+Use `--extend` to build extensions with the built-in graph. Use `-e` or
+`--extended FILE` for precomputed extensions in exactly the same order as
+the originals. Matching read IDs are required. R2 is not an extension file.
+Use regular files and keep them unchanged for the duration of the run.
+Extension modes use a private temporary directory under `TMPDIR` or the
+system temporary directory. Allow space for the original representatives and,
+in automatic mode, the uncompressed extensions. Only plain mode accepts
+`--prior-fqcl`.
+
+```
+fqdup derep -i INPUT -o OUTPUT [options]
 
 Required:
   -i FILE      Sorted input FASTQ
   -o FILE      Output FASTQ
-  --min-length N   Drop reads shorter than N bp at ingestion (REQUIRED, >= 1)
 
 Optional:
+  --min-length N   Minimum read length (default 16, 0 disables)
   --max-length N       Drop reads longer than N bp at ingestion (0 = off; must be >= --min-length)
   -c FILE              Cluster statistics (gzipped TSV)
   --no-revcomp         Disable reverse-complement collapsing (default: enabled)
 ```
 
 PCR error correction is **on by default**. Damage variant collapsing is **off by
-default**, use `--collapse-damage` only when downstream tools do not
+default**, use `--damage collapse` only when downstream tools do not
 run damage analysis on the fqdup output.
 
 #### Damage variant collapsing (default: off)
 
 ```
-  --collapse-damage             Enable damage estimation and masking (Pass 0)
+  --damage collapse             Enable damage estimation and masking (Pass 0)
   --damage-dmax   FLOAT     d_max for both 5' and 3' ends (manual model)
   --damage-dmax5  FLOAT     d_max for 5' end only
   --damage-dmax3  FLOAT     d_max for 3' end only
@@ -646,9 +600,7 @@ per-mode performance numbers.
 
 ```
   --cluster-format FILE        Write a .fqcl cluster genealogy file (wire format v3)
-  --prior-fqcl FILE            Load cluster_id→n_members from a derep_pairs .fqcl to
-                               weight Phase 3 LR count-ratio tests (recommended when
-                               using the cascade workflow; see below)
+  --prior-fqcl FILE            Load existing cluster counts for plain derep only
 
   --no-error-correct           Disable Phase 3
   --error-correct              Explicitly enable (already default)
@@ -690,7 +642,7 @@ Outputs (at least one required):
 Options:
   --library-type STR      ds | ss | auto (default: auto)
   --split-model STR       auto (default) | bulk | empirical
-                            auto      — empirical when d_max5 > 0.01, else bulk
+                            auto      — fitted classifier without an extra bin scan
                             bulk      — bulk exponential model only
                             empirical — always run length-stratified LSD scan
   --split-threshold F     LLR threshold for damaged call (default: 0.0)
@@ -699,7 +651,7 @@ Options:
   --model-bin FILE        Reuse full split model from `fqdup profile --model-bin-out`
                             (zero estimation: no Pass-0, no LSD scan); digest-validated
   --damage-json FILE      Reuse scalar model from `fqdup profile --damage-json-out`
-                            (one LSD pass to build bins); digest-validated
+                            (no bin scan in auto mode); digest-validated
   --allow-model-mismatch  Permit a model whose input digest differs (off by default)
   --damage-deam-sample N  Max reads for Pass 0 damage scan (default: 5000000; 0=all)
   -p N                    Threads (default: all available, capped at 16 for I/O)
@@ -707,11 +659,10 @@ Options:
 
 ### `fqdup view`
 
-Inspect `.fqcl` cluster genealogy files produced by `derep --cluster-format` or
-`derep_pairs --cluster-format`.
+Inspect `.fqcl` cluster genealogy files produced by `fqdup derep --cluster-format`.
 
 ```
-fqdup view FILE.fqcl [options]
+fqdup view -i FILE.fqcl [options]
 
   (no flags)              Print summary header: total clusters, members, edges
   --cluster N             Render ASCII tree for cluster N
@@ -767,15 +718,6 @@ damage-zone handling and per-cluster QC flags). Not runnable in this build:
 
 ### Cluster statistics (`-c FILE.tsv.gz`)
 
-`derep_pairs` writes a 4-column gzipped TSV:
-
-| Column | Description |
-|--------|-------------|
-| `hash` | 128-bit XXH3 canonical hash (32 hex chars) |
-| `ext_len` | Extended read length of the representative |
-| `pair_count` | Number of read pairs in the cluster |
-| `non_len` | Merged read length of the representative |
-
 `derep` writes a 3-column gzipped TSV:
 
 | Column | Description |
@@ -786,7 +728,7 @@ damage-zone handling and per-cluster QC flags). Not runnable in this build:
 
 ### `.fqcl` cluster genealogy format (wire format v3)
 
-Both `derep_pairs --cluster-format` and `derep --cluster-format` can emit a binary
+`fqdup derep --cluster-format` with PCR correction enabled can emit a binary
 `.fqcl` file recording the full cluster genealogy. Each cluster stores:
 
 - **nodes** — the root (parent) and all absorbed reads in BFS order
@@ -797,45 +739,63 @@ Both `derep_pairs --cluster-format` and `derep --cluster-format` can emit a bina
 View a `.fqcl` file with:
 
 ```bash
-fqdup view clusters.fqcl               # terminal summary
-fqdup view clusters.fqcl --html out.html  # self-contained HTML visualiser
+fqdup view -i clusters.fqcl               # terminal summary
+fqdup view -i clusters.fqcl --html out.html  # self-contained HTML visualiser
 ```
 
-### Cascade workflow (`derep_pairs` → `derep`)
+### Counts in the extension workflow
 
-For the best error-correction quality, run `derep_pairs` first and pass its genealogy
-to `derep` via `--prior-fqcl`. This seeds Phase 3 count-ratio weights from the
-pair-level cluster sizes, preventing over-aggressive merging of independently
-captured molecules:
-
-```bash
-# Step 1 — pair-aware dedup
-fqdup derep_pairs \
-  -n sorted.fq.gz -e extended.sorted.fq.gz \
-  -o-non derep_pairs.fq.gz -o-ext derep_pairs_ext.fq.gz \
-  --cluster-format derep_pairs.fqcl
-
-# Step 2 — damage-aware error correction seeded by pair priors
-fqdup sort -i derep_pairs.fq.gz -o derep_pairs.sorted.fq.gz --max-memory 8G
-fqdup derep \
-  -i derep_pairs.sorted.fq.gz \
-  -o final.fq.gz \
-  --min-length 30 \
-  --cluster-format final.fqcl \
-  --prior-fqcl derep_pairs.fqcl
-```
-
-The `--prior-fqcl` option has no effect when the input was not produced by
-`derep_pairs --cluster-format`; it is safe to omit for single-end or pre-merged
-libraries.
+`derep --extend` and `derep --extended FILE` carry the number of reads in
+each extension group into the final pass. Distinct groups that choose identical
+original sequences contribute their respective counts. The final FASTQ contains
+original representatives. To inspect the final genealogy, use
+`--cluster-format clusters.fqcl` with PCR correction enabled.
 
 ---
 
 ## Performance
 
-No general performance numbers are published here; they depend on library
-complexity, depth, and read length. Dataset-specific benchmark figures, where
-they exist, are kept in internal task records rather than this README.
+See the [merge benchmarks](wiki/Merge-benchmarks.md) for all 21 profiles,
+per-library results and three-run timing ranges. Those measurements use
+the frozen merger (`57aaa2e94653c07d`) and a separate control. The public
+package (`13a0b3cd9bd70204`) removes build-machine paths from the same helpers.
+
+<details>
+<summary>Earlier development panel F · 20 profiles · previous fqdup build</summary>
+
+This historical table uses different simulated reads and an older merger.
+Of 400,000 pairs, 361,351 had a merge target. Seconds sum four per-library
+medians, including startup. Peak MiB is the largest observed RSS.
+Compare rows within this table only.
+
+<!-- begin merge table -->
+| Rank | Profile | Exact merges | Missed | False | Wrong-only ppm | Seconds | Peak MiB |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 1 | fqdup | 349,021 | 3,013 | 0 | 567.24 | 4.252 | 79.3 |
+| 2 | SeqPrep | 345,989 | 3,710 | 0 | 2136.37 | 88.922 | 3.4 |
+| 3 | leeHom-1.3.1 | 345,759 | 2,912 | 2 | 2150.51 | 2.373 | 186.9 |
+| 4 | leeHom-1.2.15 | 345,751 | 2,912 | 2 | 2150.02 | 71.052 | 223.9 |
+| 5 | PEAR-default | 345,336 | 2,896 | 252 | 2164.58 | 12.757 | 155.4 |
+| 6 | AR2-no-trim | 345,335 | 4,056 | 0 | 2143.57 | 4.262 | 11.2 |
+| 7 | vsearch | 345,153 | 3,767 | 0 | 2160.63 | 0.999 | 28.9 |
+| 8 | PEAR-strict | 345,125 | 3,344 | 1 | 2167.69 | 12.685 | 155.3 |
+| 9 | AR2-Q20 | 344,818 | 4,056 | 0 | 2050.49 | 3.627 | 11.2 |
+| 10 | NGmerge | 344,193 | 5,230 | 0 | 2144.23 | 0.910 | 2.6 |
+| 11 | AR3-speed | 343,912 | 4,056 | 0 | 2191.83 | 1.007 | 58.7 |
+| 12 | fastp | 343,572 | 4,892 | 0 | 2171.46 | 6.011 | 1461.4 |
+| 12 | fastp-correction | 343,572 | 4,892 | 0 | 2171.46 | 5.910 | 1463.2 |
+| 14 | AR3-default | 343,565 | 2,963 | 3 | 1945.10 | 1.011 | 58.6 |
+| 15 | AR3-Mott-0.05 | 343,172 | 4,056 | 0 | 1941.44 | 1.008 | 59.8 |
+| 16 | AR3-t29 | 342,132 | 2,963 | 3 | 618.00 | 1.014 | 58.5 |
+| 17 | AR3-Mott-0.01 | 339,476 | 4,056 | 0 | 618.96 | 1.003 | 58.6 |
+| 18 | FLASH2 | 317,474 | 30,158 | 0 | 2205.91 | 0.850 | 31.2 |
+| 19 | BBMerge-strict-ecct | 201,539 | 150,297 | 0 | 2151.27 | 12.126 | 788.4 |
+| 20 | BBMerge-strict | 162,512 | 190,861 | 0 | 2137.43 | 10.417 | 252.0 |
+<!-- end merge table -->
+
+[Development workflow](benchmarks/merge/README.md) · [Full development tables](benchmarks/merge/LEADERBOARD.md)
+
+</details>
 
 ### fqdup extend
 
@@ -844,18 +804,18 @@ built-in de Bruijn graph; the fraction of reads extended, the average
 per-side extension, wall time, and peak RSS all scale with input size,
 library complexity, and thread count.
 
-### fqdup derep_pairs / derep
+### fqdup derep
 
-`derep_pairs` performs the first, structural pass of deduplication; `derep`'s
+With either extension option, grouping is the first structural pass. The
 additional PCR error correction (Phase 3) typically absorbs further reads
-beyond what `derep_pairs` alone collapses, at added wall-clock cost. See
+beyond what extension grouping alone collapses, at added wall-clock cost. See
 Algorithm summary below for the stage breakdown.
 
 **Memory:**
 
 | Component | Formula | Example |
 |-----------|---------|---------|
-| `derep_pairs` index | ~40 bytes × N_unique pairs | 5 M pairs → ~200 MB |
+| Extension grouping | Group index plus 4 bytes per representative for counts | 5 M representatives → 20 MB for counts alone |
 | `derep` index | ~40 bytes × N_unique clusters | 3.5 M clusters → ~140 MB |
 | `derep` SeqArena (2-bit packed) | ~0.25 × L_avg bytes × N_unique | 3.5 M × 91 bp → ~80 MB |
 
@@ -871,9 +831,9 @@ fqdup extend:      [Pass 0] damage estimation (samples 1M reads by default, --da
                    [Pass 1] build oriented k-mer graph (masks damaged terminals)
                    [Pass 2] multi-threaded anchor scan + unitig walk → write extended reads
 fqdup sort:        chunk ingestion → parallel sort → k-way merge
-fqdup derep_pairs: [Pass 1] stream (ext + non) → build index
-                   [Pass 2] stream again → write representative pairs
-fqdup derep:       [Pass 0] stride-sample → fit damage model (--collapse-damage)
+optional grouping: [Pass 1] index extensions and select original representatives
+                   [Pass 2] write original representatives and retain their counts
+fqdup derep:       [Pass 0] stride-sample → fit damage model (--damage collapse)
                    [Pass 1] stream → build index with damage masking
                    [Phase 3] 3-way pigeonhole PCR error correction
                    [Pass 2] stream → write unique representatives
@@ -911,3 +871,59 @@ If you use `fqdup`, please cite:
 - Fernandez-Guerra et al. (2025) DART: damage-aware reference-based taxonomic profiling. *bioRxiv*.
 - Potapov & Ong (2017) Examining sources of error in PCR by single-molecule sequencing. *PLOS ONE*. doi:10.1371/journal.pone.0169774
 - Rochette NC et al. (2023) On the causes, consequences, and avoidance of PCR duplicates. *Mol Ecol Resour* 23:1299–1318. doi:10.1111/1755-0998.13800
+
+## Experimental DS event probability
+
+    fqdup ds-event -i INPUT --fraction F --dmax D --decay-length L --gc G > events.tsv
+
+Use the manual form only with independently calibrated parameters for a matching double-stranded library. Manual scoring assumes the supplied model. If a library is unresolved, keep it unresolved. The command does not read a split model or route reads. It writes one-based record numbers and probabilities in input order. Non-uppercase-ACGT sequences receive NA. Check the exit status before using streamed output.
+
+The fraction in [0,1] is the prior probability of exposure. For exposed reads, a C at distance j from the 5' end converts to T with probability DMAX exp(-j / DECAY_LENGTH). G converts to A from the 3' end. Distance starts at zero, DMAX is in [0,1), and the decay length is positive in bases. GC is the pre-damage GC fraction in (0,1). Sites are independent given exposure with equal C/G and equal A/T frequencies. The output is the posterior probability of at least one conversion, including uncertainty in exposure.
+
+The model ignores base quality, context, contamination, compositional heterogeneity and other error mechanisms. It has only been benchmarked on synthetic sequences. A transferred calibration gave a mean probability of 0.285 on a zero-event control. Do not interpret 0.5 as a validated threshold, use these scores for authentication, or extrapolate to single-stranded libraries.
+
+### Estimating DS parameters from one library
+
+    fqdup ds-event -i INPUT --auto > events.tsv
+
+Use a regular, unchanged FASTQ or compressed FASTQ file from one double-stranded library. Auto reads it twice and reports the fit status to stderr. Keep the output only on successful exit. An unresolved fit returns NA on every row. Shorter than 30 bases or containing any symbol outside uppercase ACGT also gives NA. Manual parameters retain the earlier behavior.
+
+The estimator uses at least 10,000 eligible records. It jointly fits pre-damage GC and exponential depletion across susceptible distances. Interior factorial moments estimate GC heterogeneity. Where supported, the estimator marginalizes over two GC values and corrects the damage second moment for variation in composition. It assumes GC and damage are independent and screens for strong departures. The two values do not identify two organisms. The fraction and amplitude are effective mixture parameters. Their product is often better determined than either parameter alone. A fraction of one can reflect projection of a noisy second moment onto its admissible range.
+
+The checks screen for strand imbalance, poor exponential fit, weak evidence, incompatible terminal patterns and asymmetric ends. These are heuristic tolerances. An unresolved fit can contain genuine damage. A resolved fit cannot establish authenticity or rule out an artifact that mimics conversion. Closely related or duplicate reads reduce effective sample size. Longer decay can bias the interior background. The same records inform the library fit and receive probabilities. Do not mix libraries or treat this as independent per-read validation. Auto does not change split decisions or override other evidence of an unresolved library.
+
+### Reference-free heterogeneous DS research scorer
+
+    OPENBLAS_NUM_THREADS=1 python scripts/ds_latent.py reads.fq.gz > events.tsv
+
+This prototype requires Python, NumPy and SciPy. It accepts a seekable four-line plain or gzip FASTQ file that remains unchanged during both passes. It uses only uppercase ACGT reads 30 to 300 bases long. It ignores headers for inference and does not model base quality. Output is one-based record number and probability of at least one conversion, or NA for ineligible reads and abstentions. Discard output on a nonzero exit. The script has separate behavior from the compiled ds-event command. No split decisions are changed.
+
+It fits a probability distribution over GC fraction, terminal amplitude and decay length. The number of organisms and their identities are unknown. No reference, genomic coordinate, mapping or taxonomic assignment enters the model. The same organism may contribute to several patterns and unrelated organisms may share one. Fitted components are numerical approximations to a distribution. Their count cannot estimate species richness. The model averages the conversion probability over the read's posterior on all patterns.
+
+The fit uses up to 40000 randomly sampled eligible records, a discrete grid, and likelihood maximization over nonnegative weights summing to one. The reported gap bounds average log likelihood improvement on that finite grid. It does not measure biological accuracy. At least 10000 eligible reads and compatible signals at both ends are required. Fits can fail numerically and low-information libraries may abstain. A library-wide signal does not authenticate every read.
+
+The model assumes conditionally independent sites and strand-symmetric composition. It can absorb variation between organisms or within a genome only to the extent that it is reflected in observed sequence. It cannot locate a molecule in a specific region. Distinct sources with indistinguishable sequences remain ambiguous. Shared sequence, repeats, sequencing errors, motif effects, duplicate reads, selection on length, and correlations between sites can bias the inferred distribution. Validation is synthetic. Use for research comparisons, without thresholding as ground truth.
+
+### Local overlap evidence for small research panels
+
+    OPENBLAS_NUM_THREADS=1 python scripts/ds_overlap.py reads.fq.gz > ranking.tsv
+
+This opt-in experiment accepts 10000 to 100000 eligible reads, all uppercase ACGT and 30 to 300 bases. Memory and runtime can grow rapidly for repetitive inputs. The four columns are one-based record number, overlap ranking score, latent score and number of supported sites. An unresolved fit emits NA for both scores. Do not average overlap scores to estimate prevalence. They are uncalibrated. They can improve ranking while worsening prevalence bias.
+
+A query uses an exact internal anchor of 15 bases after the first six bases in either orientation. Evidence comes from a different read whose interior covers the target end, with extra agreement past the anchor. Reads sharing a relative start supply at most one vote. Conflicting votes at the same offset are discarded. For a terminal product base the score reweights the latent model by a heuristic factor of 10 for one supporting offset and 40 for several agreeing offsets, or the reciprocal for evidence against conversion. No organism identifier, coordinate, reference, alignment database, or number of sources is supplied. Relative offsets do not prove molecule independence. Repeats, errors, polymorphisms and uneven coverage remain important. Without usable overlaps the read retains its latent score. This prototype is separate from the C++ command and has no production-scale qualification.
+
+### Native DS ranking after dereplication
+
+    fqdup ds-rank -i sample.dedup.fq.gz -p 8 > sample.rank.tsv
+
+This experimental, reference-free command takes a single stream of complete double-stranded fragments after merging and dereplication. It does not merge mates or remove duplicates. Do not feed interleaved pairs, raw mates, or single-stranded libraries. Keep the existing pre- and post-dereplication profiles. Supply exactly the same FASTQ as the post-dereplication profile, preserving its order and digest. Keep only output from a successful exit.
+
+The four tab-separated columns give one-based FASTQ record number, overlap ranking score, latent sequence-only score and number of terminal sites with usable evidence. The two scores are for ranking. Neither establishes molecular identity or estimates prevalence reliably. Without overlap evidence the ranking is the latent score. An unresolved library, or a read outside 30–300 bases or containing symbols outside uppercase ACGT, gets NA for both scores. Fewer than 10000 eligible reads always abstain. A fit failure is an error.
+
+The native DS scorer learns short-range sequence dependence from read interiors, excluding eight bases at both ends. It compares adjacent pairs with pairs six positions apart in the same reads. The repeat component permits a base to copy its predecessor when estimated persistence lies between 0.01 and 0.25. For strong residual dinucleotide preferences, the scorer pools reverse-complement pairs and balances their transition frequencies to each mixture component’s GC composition. If the residual signal is weak, it keeps the repeat model, which reduces to independent bases when persistence is outside the accepted range. Both estimates describe the pooled library and can include sequencing artifacts. The method has no source genome labels and does not resolve source-specific sequence preferences.
+
+A forward calculation sums the unchanged and converted ancestral possibilities at each site during mixture fitting and scoring. Overlap evidence, when available, reweights converted paths. Reads without a supporting overlap still receive a sequence-only score if the library resolves. A low rate of true overlaps limits the gain at shallow depth. Estimated repeat rates reflect the observed library and can also reflect sequencing artifacts. The score remains unsuitable for declaring individual molecules authentic or estimating absolute prevalence.
+
+The native solver fits a mixture over the Python prototype's finite grid on a seeded reservoir of at most 40000 eligible reads. Its support search, optimizer and random generator differ from Python. It retains the whole library in packed memory for overlap queries. A 15-base internal seed beginning after the first six bases is checked in both orientations. It must contain all four letters. The query's first six bases do not enter the agreement check. For supporting reads extending at least five bases before the query, require 21 exact aligned bases or at least 24 with at most one mismatch. Supporting reads of 30 to 45 bases may also extend one to four bases before the query. These closer starts require 23 exact bases or at least 26 with at most one mismatch. A matching T near a supporting fragment end may itself reflect conversion. The native scorer estimates background T/C disagreement from complementary A/G observations outside the expected direction of damage, using one mismatch per 100 pseudo-observations in each direction. This combines sequence variation, base errors and overlap ambiguity. It assumes strand symmetry. It estimates the probability of conversion at the farthest agreeing offset from the fitted mixture. Each site receives one likelihood ratio comparing the observed supporting base under converted and unchanged target states. Multiple reads do not multiply this evidence. The log reports both control counts and smoothed disagreement rates. Co-starting reads never count as supporting reads. A supporting read may span both ends. Conflicts exclude a site. Multiple copies at the same relative start count once. Extremely repetitive seeds and saturated index buckets are skipped. The conditional model is approximate. Closely related genomes may supply matching sequence at the same relative position. Homologs can still yield misleading votes.
+
+Peak memory grows with the number and length of reads. For 500 million eligible 60-base reads the main arrays are projected at approximately 19.2 GiB with about 1.6 indexed ends per read. Allow additional memory for allocation overhead, wider directory blocks, co-running tools and input variation. Scores stream in input order. For very large runs use shell pipefail with compression and provision separate output space. Do not divide a single library into independent chunks for ranking, since cross-chunk overlaps would be lost. Rank separate libraries separately.

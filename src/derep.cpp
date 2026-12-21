@@ -1,6 +1,9 @@
+#include "extension_groups.hpp"
+#include "cli_help.hpp"
+#include "named_arg.hpp"
 // derep.cpp
 // Single-file FASTQ deduplication with damage-aware hashing and PCR error correction.
-// Operates on a single sorted FASTQ (typically the non-extended output of derep_pairs).
+// Operates on sorted originals, optionally grouped by extension first.
 //
 // REQUIRES: Input MUST be sorted by read ID (use 'fqdup sort' first).
 //
@@ -153,6 +156,7 @@ public:
 
         auto t_pass1_begin = clk::now();
         pass1(in_path);
+        std::vector<uint32_t>().swap(group_counts_);
         if (errcor_.enabled) qual_arena_.seal();
         auto t_pass1_end = clk::now();
         log_info("Phase timer: Pass 1 = " + fmt_secs(t_pass1_end - t_pass1_begin));
@@ -376,7 +380,7 @@ private:
         // Parallel Pass-1 offloads the pure per-read work (canonical hash, RC
         // build, damage score) to a worker pool; a single committer replays the
         // exact serial insert in record order -> byte-identical index_/arena_.
-        // Disabled when a derep_pairs prior is loaded (that path needs raw seq
+        // Disabled when a cluster file prior is loaded (that path needs raw seq
         // in the committer) or when only one thread is available.
         unsigned n_threads = errcor_.threads;
         if (n_threads == 0) n_threads = std::max(1u, std::thread::hardware_concurrency());
@@ -415,7 +419,7 @@ private:
 
             auto [it, inserted] = index_.emplace(fp, IndexEntry(record_idx));
             if (inserted) {
-                // Seed count from derep_pairs prior when available.
+                // Seed count from the explicit cluster file when available.
                 if (!prior_counts_.empty()) {
                     uint64_t h = XXH3_64bits(rec.seq.data(), rec.seq.size());
                     auto pit = prior_counts_.find(h);
@@ -461,6 +465,7 @@ private:
                     }
                 }
             }
+            add_group_weight(it->second, record_idx);
             if (is_forward) it->second.fwd_count++;
 
             record_idx++;
@@ -572,6 +577,7 @@ private:
                         it->second.damage_score = dsc[i];
                     }
                 }
+                add_group_weight(it->second, record_idx);
                 if (fwd[i]) it->second.fwd_count++;
                 ++record_idx;
                 ++total_reads_;
@@ -993,9 +999,17 @@ private:
     uint64_t errcor_absorbed_;
     size_t   n_unique_clusters_;  // saved before index_ is freed in pass2
 
-    // Prior counts from a preceding derep_pairs --cluster-format run.
+    // Prior counts from a previously exported cluster file.
     // Maps XXH3_64(raw_seq) → n_members so Phase 1 seeds the correct count.
     std::string prior_fqcl_path_;
+    std::vector<uint32_t> group_counts_;
+
+    // Distinct extension groups may choose identical originals. Sum the weights
+    // of their actual representatives, never a sequence-keyed approximation.
+    void add_group_weight(IndexEntry& entry, uint64_t row) const {
+        if (group_counts_.empty()) return;
+        entry.count = IndexEntry::narrow(uint64_t(entry.count) + group_counts_.at(row) - 1);
+    }
     ska::flat_hash_map<uint64_t, uint32_t> prior_counts_;
 
     // Optional split outputs: damaged / undamaged reads (LLR threshold = 0).
@@ -1085,6 +1099,8 @@ private:
 
 public:
     void set_max_mem(double gb) { max_mem_gb_ = gb; }
+    void set_group_counts(std::vector<uint32_t> counts) { group_counts_ = std::move(counts); }
+
     void set_length_filter(int mn, int mx) { min_length_ = mn; max_length_ = mx; }
     void set_split_paths(std::string damaged, std::string undamaged,
                          float threshold = 0.0f) {
@@ -1116,112 +1132,14 @@ void DerepEngine::phase3_error_correct() { Phase3Runner(*this).run(); }
 // Public entry point
 // ============================================================================
 
-static void print_usage(const char* prog, bool advanced = false) {
-    std::cerr
-        << "Usage: fqdup " << prog << " [OPTIONS]\n"
-        << "\nSingle-file FASTQ deduplication with damage-aware hashing\n"
-        << "and PCR error correction. Designed for sorted single-end FASTQ\n"
-        << "(e.g. the non-extended output of 'fqdup derep_pairs').\n"
-        << "\nInput MUST be sorted by read ID (use 'fqdup sort' first).\n"
-        << "\nRequired:\n"
-        << "  -i FILE              Input sorted FASTQ\n"
-        << "  -o FILE              Output deduplicated FASTQ\n"
-        << "\nOutput:\n"
-        << "  -c FILE              Cluster statistics (gzipped TSV)\n"
-        << "  --out-damaged FILE   Write LLR-classified damaged reads to FILE (.fq.gz)\n"
-        << "  --out-undamaged FILE Write LLR-classified undamaged reads to FILE (.fq.gz)\n"
-        << "  --split-threshold F  LLR threshold for split (default 0.0)\n"
-        << "  --min-length N       Drop reads shorter than N bp before dedup (default: 16; 0 = off)\n"
-        << "  --max-length N       Drop reads longer than N bp before dedup (0 = off; must be >= --min-length)\n"
-        << "  --max-mem GB         Abort after Pass 1 if the estimated Phase-3 peak exceeds GB (0 = off)\n"
-        << "  --split-model MODE   auto (default) | bulk | empirical\n"
-        << "                         auto     — empirical per-bin if damage detected, else bulk\n"
-        << "                         bulk     — bulk exponential only, no extra file pass\n"
-        << "                         empirical — force per-bin scan (most accurate)\n"
-        << "                       -o is optional when --out-damaged/--out-undamaged given\n"
-        << "  --cluster-format F   Write .fqcl genealogy (requires error correction)\n"
-        << "  --prior-fqcl F       Load cluster counts from a derep_pairs --cluster-format output;\n"
-        << "                       seeds Phase 3 count weights for correct PCR-error scoring\n"
-        << "\nCore:\n"
-        << "  --no-revcomp         Disable reverse-complement matching\n"
-        << "  --no-error-correct   Disable PCR error correction (Phase 3, ON by default)\n"
-        << "  --errcor-rescue-indels  Enable syncmer-indexed indel rescue (ed<=2; default OFF)\n"
-        << "  -h, --help           Show this help\n"
-        << "  --help-advanced      Show advanced options (errcor/damage/PCR knobs)\n"
-        << "\nDamage:\n"
-        << "  --damage MODE        off | report | collapse  (default: report)\n"
-        << "                         off      — no fit, no QC\n"
-        << "                         report   — fit + QC, header only (no clustering use)\n"
-        << "                         collapse — fit + QC + use damage when clustering\n"
-        << "                                    WARNING: distorts per-position damage rates;\n"
-        << "                                    do NOT use upstream of metaDMG/mapDamage.\n"
-        << "  --library-type T     auto (default) | ds | ss | unknown\n"
-        << "  --subst-in FILE      inherit a merge-declared library type from a bsubst\n"
-        << "                       (when --library-type is omitted; explicit type wins)\n"
-        << "  --damage-dmax N[,N]  Manual d_max override (skips fit). \"0.21,0.13\" = 5',3'\n"
-        << "  --damage-clip-pass M off | report (default) | refit\n"
-        << "  --damage-scan N      Reads sampled for QC + adapter scan (default: 1000000; 0=all)\n"
-        << "  --damage-deam-sample N  Reads sampled for deamination d_max/lambda fit (default: 5000000; 0=all)\n";
-
-    if (!advanced) {
-        std::cerr << "\nMemory: ~16 bytes per input read + 2-bit seq arena (~1 byte/4 bp) for error correction.\n";
-        return;
-    }
-
-    std::cerr
-        << "\n--- Advanced ---\n"
-        << "\nError correction (Phase 3) tuning:\n"
-        << "  --no-b1-damage-adjust        Widen the H=2 damage veto to ANY transition anywhere in the\n"
-        << "                               read (legacy). Default vetoes only terminal-zone,\n"
-        << "                               ss/ds-aware deaminations; this also blocks interior SNPs.\n"
-        << "  --b1-kappa-min FLOAT         Interior CT/TV ratio threshold to enable b1_damage_adjust (default: 2.0)\n"
-        << "  --b1-cs-min-total INT        Min child reads to apply cross-strand SNP veto (default: 3)\n"
-        << "  --errcor-snp-threshold FLOAT SNP veto: sig/parent_count threshold (default: 0.20)\n"
-        << "  --errcor-snp-min-count INT   SNP veto: min absolute sig_count (default: 1)\n"
-        << "  --errcor-bucket-cap INT      Max pair-key bucket size (default: 0 = unlimited)\n"
-        << "  --errcor-bucket-cap-lowcomplexity  Cap only low-complexity buckets; spare high-complexity (real abundance)\n"
-        << "  --errcor-bucket-cap-complexity-frac FLOAT  Distinct-4mer frac below which an interior is low-complexity (default: 0.5)\n"
-        << "  --errcor-snp-cutoff INT      Low-coverage cutoff (default: 10)\n"
-        << "  --errcor-snp-factor FLOAT    Low-coverage SNP multiplier (default: 1.75)\n"
-        << "  -p, --threads INT            Worker threads for Phase 3 + compressed I/O (default: 0 = HW, capped at 16 for writer)\n"
-        << "  --errcor-empirical           Empirical posterior-odds rule (default; absorb iff S>0)\n"
-        << "  --errcor-legacy-veto         Legacy SNP-veto rule\n"
-        << "  --protect-transversions      Protect A↔T / C↔G (Channels H/G) from H=1/H=2 absorption\n"
-        << "  --errcor-adj-len             Adjacent-length (L±1) indel probe\n"
-        << "\nIndel rescue (T8) tuning:\n"
-        << "  --rescue-min-hits INT        Min shared syncmers (default: auto: 3 cap=16, 2 cap=8)\n"
-        << "  --rescue-topk INT            Per-child max parent candidates (default: 32)\n"
-        << "  --rescue-bundle-hot INT      Skip bundles with occupancy >= N (default: 50)\n"
-        << "  --rescue-hash-hot INT        Drop syncmer postings with list size >= N (default: 4096)\n"
-        << "  --rescue-alpha-ins FLOAT     Per-insertion log-odds penalty (default: 2.0)\n"
-        << "  --rescue-alpha-del FLOAT     Per-deletion log-odds penalty (default: 2.0)\n"
-        << "  --rescue-mask-bonus FLOAT    Bonus when indel falls in damage mask (default: 1.0)\n"
-        << "\nDamage expert overrides (rarely needed):\n"
-        << "  --damage-dmax5 FLOAT         5'-only d_max (alternative to comma syntax)\n"
-        << "  --damage-dmax3 FLOAT         3'-only d_max\n"
-        << "  --damage-lambda FLOAT        Lambda (decay) for both ends\n"
-        << "  --damage-lambda5 FLOAT       Lambda for 5' end\n"
-        << "  --damage-lambda3 FLOAT       Lambda for 3' end\n"
-        << "  --damage-bg FLOAT            Background deamination rate (default: 0.02)\n"
-        << "  --mask-threshold FLOAT       Mask positions with excess damage > T (default: 0.05)\n"
-        << "\nDeprecated aliases (still parsed):\n"
-        << "  --collapse-damage            → --damage collapse\n"
-        << "  --no-damage-qc               → --damage off\n"
-        << "  --damage-qc-scan-reads N     → --damage-scan N\n"
-        << "\nPCR (informational):\n"
-        << "  --pcr-cycles INT             Number of PCR cycles (log only)\n"
-        << "  --pcr-efficiency FLOAT       Efficiency per cycle, 0-1 (default: 1.0)\n"
-        << "  --pcr-error-rate FLOAT       Error rate sub/base/doubling (default: 5.3e-7 = Q5)\n"
-        << "\nMemory: ~16 bytes per input read + 2-bit seq arena (~1 byte/4 bp) for error correction.\n";
-}
-
-int derep_main(int argc, char** argv) {
+int derep_main(int argc, char** argv) try {
     if (argc < 2) {
-        print_usage(argv[0]);
+        fqdup::command_help(std::cerr, "derep");
         return 1;
     }
 
-    std::string in_path, out_path, cluster_path, fqcl_path, prior_fqcl_path;
+    std::string in_path, out_path, cluster_path, fqcl_path, prior_fqcl_path, extensions;
+    bool build_extensions = false;
     std::string out_damaged_path, out_undamaged_path;
     float split_threshold = 0.0f;
     int   min_length = 16;  // default 16 bp; 0=disabled (no lower cap)
@@ -1261,15 +1179,20 @@ int derep_main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         std::string arg(argv[i]);
         if (arg == "-h" || arg == "--help") {
-            print_usage(argv[0], /*advanced=*/false);
+            fqdup::command_help(std::cout, "derep", false);
             return 0;
         } else if (arg == "--help-advanced") {
-            print_usage(argv[0], /*advanced=*/true);
+            fqdup::command_help(std::cout, "derep", true);
             return 0;
-        } else if (arg == "-i" && i + 1 < argc) {
-            in_path = argv[++i];
-        } else if (arg == "-o" && i + 1 < argc) {
-            out_path = argv[++i];
+        } else if (arg == "-i" || arg == "--input") {
+            fqdup::take_once(i, argc, argv, in_path);
+        } else if (arg == "-o" || arg == "--output") {
+            fqdup::take_once(i, argc, argv, out_path);
+        } else if (arg == "--extend") {
+            if (build_extensions) throw std::invalid_argument("Repeated --extend");
+            build_extensions = true;
+        } else if (arg == "-e" || arg == "--extended") {
+            fqdup::take_once(i, argc, argv, extensions);
         } else if (arg == "--out-damaged" && i + 1 < argc) {
             out_damaged_path = argv[++i];
         } else if (arg == "--out-undamaged" && i + 1 < argc) {
@@ -1288,7 +1211,7 @@ int derep_main(int argc, char** argv) {
             else if (m == "bulk")     split_model_mode = SplitModelMode::Bulk;
             else if (m == "empirical") split_model_mode = SplitModelMode::Empirical;
             else { std::cerr << "Error: --split-model must be auto|bulk|empirical\n"; return 1; }
-        } else if (arg == "-c" && i + 1 < argc) {
+        } else if ((arg == "-c" || arg == "--cluster-stats") && i + 1 < argc) {
             cluster_path = argv[++i];
         } else if (arg == "--prior-fqcl" && i + 1 < argc) {
             prior_fqcl_path = argv[++i];
@@ -1406,9 +1329,6 @@ int derep_main(int argc, char** argv) {
             else if (m == "report")   { damage_qc_enabled = true;  damage_auto = false; }
             else if (m == "collapse") { damage_qc_enabled = true;  damage_auto = true;  }
             else { std::cerr << "Error: --damage must be off|report|collapse, got " << m << "\n"; return 1; }
-        } else if (arg == "--collapse-damage") {
-            // Deprecated alias for --damage collapse
-            damage_qc_enabled = true; damage_auto = true;
         } else if (arg == "--damage-dmax" && i + 1 < argc) {
             std::string v = argv[++i];
             auto comma = v.find(',');
@@ -1438,8 +1358,6 @@ int derep_main(int argc, char** argv) {
             pcr_efficiency = std::stod(argv[++i]);
         } else if (arg == "--pcr-error-rate" && i + 1 < argc) {
             pcr_phi = std::stod(argv[++i]);
-        } else if (arg == "--no-damage-qc") {
-            damage_qc_enabled = false;
         } else if (arg == "--damage-deam-sample" && i + 1 < argc) {
             long long v = std::stoll(argv[++i]);
             if (v < 0) {
@@ -1448,10 +1366,10 @@ int derep_main(int argc, char** argv) {
                 return 1;
             }
             damage_deam_max_reads = static_cast<int64_t>(v);
-        } else if ((arg == "--damage-scan" || arg == "--damage-qc-scan-reads") && i + 1 < argc) {
+        } else if (arg == "--damage-scan" && i + 1 < argc) {
             long long v = std::stoll(argv[++i]);
             if (v < 0) {
-                std::cerr << "Error: --damage-qc-scan-reads must be >= 0 (0 = scan all), got "
+                std::cerr << "Error: --damage-scan must be >= 0 (0 = scan all), got "
                           << v << "\n";
                 return 1;
             }
@@ -1467,18 +1385,33 @@ int derep_main(int argc, char** argv) {
             }
         } else if (arg == "--subst-in" && i + 1 < argc) {
             subst_in_path = argv[++i];
-        } else if (!arg.empty() && arg[0] == '-') {
-            std::cerr << "Error: Unknown argument: " << arg << "\n\n";
-            print_usage(argv[0]);
+        } else {
+            std::cerr << "Error: Unexpected argument: " << arg << "\n\n";
+            fqdup::command_help(std::cerr, "derep");
             return 1;
         }
     }
 
+    if (build_extensions || !extensions.empty()) {
+        // Grouping replaces in_path with a temporary file. Protect the original
+        // inputs before that substitution, including symlinks and hard links.
+        for (const auto* output : {&out_path, &cluster_path, &fqcl_path,
+                                   &out_damaged_path, &out_undamaged_path}) {
+            if (output->empty() || !std::filesystem::exists(*output)) continue;
+            if (std::filesystem::equivalent(*output, in_path) ||
+                (!extensions.empty() && std::filesystem::equivalent(*output, extensions)))
+                throw std::invalid_argument("Output would overwrite an input file: " + *output);
+        }
+    }
+    if (build_extensions && !extensions.empty())
+        throw std::invalid_argument("Choose either --extend or --extended FILE");
+    if ((build_extensions || !extensions.empty()) && !prior_fqcl_path.empty())
+        throw std::invalid_argument("Extension groups already provide counts. Use --prior-fqcl only with plain derep.");
     if (out_path.empty() && out_damaged_path.empty() && out_undamaged_path.empty())
         out_path = "/dev/null";  // allow omitting -o when only split outputs wanted
     if (in_path.empty() || out_path.empty()) {
         std::cerr << "Error: Missing required arguments (-i and -o)\n\n";
-        print_usage(argv[0]);
+        fqdup::command_help(std::cerr, "derep");
         return 1;
     }
 
@@ -1587,10 +1520,17 @@ int derep_main(int argc, char** argv) {
     LengthStratifiedDamageProfile lsd_data;
 
     try {
+        const std::string source_path = in_path;
+        std::unique_ptr<fqdup::ExtensionInputs> grouped;
+        if (build_extensions || !extensions.empty()) {
+            grouped = std::make_unique<fqdup::ExtensionInputs>();
+            grouped->prepare(in_path, extensions, use_revcomp, errcor.threads, forced_library_type);
+            in_path = grouped->representatives();
+        }
         // Always fit deamination + run QC so the .fqcl header reports full damage
         // stats (d_max, BIC, library evidence, adapter/hexamer QC) for
         // downstream consumers. Only gate the *use* of damage in clustering
-        // on --collapse-damage via profile.enabled below.
+        // on --damage collapse via profile.enabled below.
         if (damage_auto || damage_qc_enabled) {
             DamageEstimateOptions opts;
             opts.mask_threshold     = mask_threshold;
@@ -1731,7 +1671,7 @@ int derep_main(int argc, char** argv) {
         if (!prior_fqcl_path.empty())
             log_info("Prior fqcl: " + prior_fqcl_path);
         DerepEngine engine(use_revcomp, !cluster_path.empty(), profile, errcor,
-                           false, bucket_cap_explicit, fqcl_path, in_path,
+                           false, bucket_cap_explicit, fqcl_path, source_path,
                            std::move(qc_json), library_type_str, prior_fqcl_path);
         float effective_split_threshold = split_threshold;
         if (!out_damaged_path.empty() || !out_undamaged_path.empty()) {
@@ -1752,6 +1692,7 @@ int derep_main(int argc, char** argv) {
             engine.set_split_paths(out_damaged_path, out_undamaged_path, effective_split_threshold);
         }
         engine.set_split_model(DamageSplitModel::build(lsd_data, profile));
+        if (grouped) engine.set_group_counts(std::move(grouped->counts));
         engine.set_length_filter(min_length, max_length);
         engine.set_max_mem(max_mem_gb);
         engine.process(in_path, out_path, cluster_path);
@@ -1763,4 +1704,8 @@ int derep_main(int argc, char** argv) {
 
     shutdown_logger();
     return 0;
+}
+catch (const std::exception& e) {
+    std::cerr << "fqdup derep: " << e.what() << '\n';
+    return 1;
 }

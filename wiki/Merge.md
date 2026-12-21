@@ -1,142 +1,170 @@
 # fqdup merge
 
-Reconstructs full aDNA molecules from paired-end reads by overlap-merging R1/RC(R2),
-cleaning adapter / library-construct / poly-G artifacts, QC-gating, and emitting a
-merged stream (+ unmerged pairs, orphans). This is the input stage for reference-free
-damage: the merged insert is the molecule the estimator profiles.
+[How merging works](Merge-algorithm.md) · [Compare 11 programs](Merge-benchmarks.md) · [Installation](Installation.md)
 
-Line references are to `src/merge.cpp` on `feat/merge-complexity-merged` at `aa3d27f`.
+`fqdup merge` reconstructs fragments from overlapping mates. It clips
+read-through adapters and trims the mates that remain separate. Use one
+invocation per library. Other reads in that library can affect uncertain
+calls and trim boundaries, so merging independent chunks and concatenating
+the results can change the output.
 
-## Pipeline (per pair, `merge_worker` :1382)
+This guide covers Balanced Ends `13a0b3cd9bd70204`. Check the installed
+version before reproducing a result.
 
-1. **Pre-scan auto-detection** (`detect_merge_params` :862) — first *n_scan* pairs.
-2. **Overlap detection** — phases 0 / 0-extra / 0b / 0c / 1 / 2, in order.
-3. **Consensus merge** (`consensus_merge` :350) — Bayesian per-base over the overlap.
-4. **Trimming** — construct 5', adapter 5'/3', poly-G.
-5. **QC gate** — different tests on merged vs unmerged (see below).
-6. **Emit** — merged, or unmerged pair, or single orphan; zero-insert dimers dropped.
+## Run one library
 
-## Auto-detection (pre-scan, no user constants)
+```bash
+fqdup merge --check
+fqdup merge --version
+fqdup merge -1 library_R1.fastq.gz -2 library_R2.fastq.gz -o new_library
+```
 
-- **Adapters** — `adapter1` (P7_RC suffix past overlap on R1), `adapter2` (P5_RC on RC(R2)).
-- **Library geometry** — 5' prefix agreement R1[0:8] vs RC(R2)[0:8]; `is_ss = prefix_agree_rate < 0.3` (:1063).
-- **ss/ds construct-panel stem vote** (Ellesmere supp §4.3.2) — the SCR splint core
-  `GGAAGAGCGTCG` (`SS_SPLINT_CORE` :898) reads through R1 3'. In ds it sits behind the
-  TruSeq stem (`AGATC` upstream); in ss it does not. Decisive votes only (undeterminable
-  / 2-mm-ambiguous reads abstain; symmetric tolerance avoids a ds→ss bias). Overrides
-  geometry when positive (`type_from_panel` :1072-1075) — fixes SCR-splint ss libs
-  miscalled as ds.
-- **UDG / half-UDG status** and a **5'/3' damage pre-estimate** (`damage_5p` :1087).
-- **5' linker** — a fixed library construct (adapter-dimer prefix) spikes in the R1 5'
-  12-mer frequency; learned (`adapter_5p_linker` :1264) and clipped from unmerged reads.
-- **Technical constructs** — every distinct construct with ≥ `ADAPT_MINN` = 100 supporting
-  pairs is consensus-learned, up to `MAX_TECH` = 6 (:878-879, learn loop :1153-1186):
-  P7/P5/splint/index in both orientations. The dominant one becomes `adapter1`; the full
-  set (`tech_seqs`) drives merged-read technical QC.
-- **Merged-mate complexity reference** (:901-905) — worst-window entropy + base-dominance
-  of every overlap-verified insert, per mate. These trusted real fragments derive the
-  unmerged low-complexity gate (entropy < 1st pct OR dominance > 99th pct; `derive` :1056);
-  no hardcoded entropy/dominance constant. Below `COMPLEXITY_REF_FLOOR` = 500 inserts
-  (:538) the gate stays disabled — a tiny/blank library cannot derive a degenerate gate.
+The first two commands check the runtime and identify the merger. Record the
+version and the adapter message printed on standard error. Use a fresh output
+path for each run. Its parent directory must already exist and be writable.
 
-## Overlap detection (phases, in order)
+| Option | What to supply |
+|---|---|
+| `-1`, `--read1` | First mates, in input order |
+| `-2`, `--read2` | Second mates, in the same order |
+| `-o`, `--output` | New output directory. `--output-dir` is an alias |
+| `--adapter2` | Optional R2 adapter sequence as read, at least 12 A/C/G/T bases |
+| `--scratch-dir` | Existing writable directory for temporary files |
+| `--debug` | Save one decision per pair and print stage timings |
+| `--check`, `--version` | Verify the installation or print the merger version |
+| `-h`, `--help`, `--help-advanced` | Show usage or the adapter and trimming assumptions |
 
-- **Phase 0** — adapter anchor in R1 (12bp seed, ≤2 mm), cross-validated against adapter2 in RC(R2) (`find_adapter_in` :1472).
-- **Phase 0-extra** — extra adapters from `--adapter-fasta` or the internal panel (:1495), tried only when phase 0 finds no overlap.
-- **Phase 0b** — progressively shorter anchors for near-read-length inserts (:1523).
-- **Phase 0c** — adapter tail scan (`find_adapter_tail` :1552) for inserts 96-100bp (1-5bp of adapter visible).
-- **Phase 1** — quality-weighted d=0 Hamming (`find_best_ov_qwt` :1582) for long inserts (insert ≥ read length).
-- **Phase 2** — tail-head scan (`find_tail_head_ov` :1593) for inserts *longer* than read length.
+Use named options for every path. Each input must be a nonempty four-line
+FASTQ file, either plain or gzipped. Use uppercase `ACGTN`, one Phred+33
+quality character per base and Unix line endings, including a final newline.
+The first whitespace-delimited identifier in each header must match its
+mate. A trailing `/1` on R1 and `/2` on R2 is allowed. Keep pairs synchronized
+when filtering upstream.
 
-## Trimming
+## Choose adapters
 
-- `trim_construct_5p` (:414) — learned variable-length 5' construct.
-- `trim_adapter_5p` (:396) / `trim_adapter` (:431) — 5' / 3' adapter.
-- `trim_polybase` (:455) + `derive_polyg_k` (:475) — 3' poly-G run-through (NovaSeq 2-color dark cycles).
-- `clip_unmerged` (:1352) — full adapter + linker + poly-G clip on the unmerged mates.
+The standard R1 adapter is `AGATCGGAAGAGCACACGTCTGAACTCCAG`. In the first
+2,048 pairs (or all pairs in a smaller input), fqdup looks for the first
+12 bases of that adapter after at least 11 bases of R1. A unique hit in
+that search region gives a boundary. At the same offset in R2, fqdup
+checks the first 12 bases of these sequences.
 
-## QC gate
+| R2 form | Sequence |
+|---|---|
+| Standard | `AGATCGGAAGAGCGTCGTGTAGGGAAAGAG` |
+| Shortened | `GGAAGAGCGTCGTGTAGGGAAAGAGTGTA` |
 
-`passes_qc` (:1312) checks `min_length`, `max_n_rate`, `min_entropy`, and the worst-window
-low-complexity gate (entropy floor + base-dominance ceiling). Merged and unmerged reads
-take different paths:
+If neither start matches, the command reports the fallback to standard R2.
+This can happen when few fragments read through into adapter. If both starts
+match, processing stops. Separate mixed preparations before merging. When the
+adapter is known, supply the sequence explicitly. For example, for the
+shortened R2 adapter use
 
-- **Unmerged mates** (:1403-1407) — full `passes_qc` (complexity gate derived from the
-  merged-mate reference) plus two 5' adapter-dimer rejects: `is_adapter_dimer_5p` (:593,
-  rigid Hamming frame) and `is_adapter_dimer_5p_indel` (:686, Myers ±2 anchor). The indel
-  test catches zero-insert dimers carrying a single interior indel in the read-through
-  adapter (the `AGATCGGAAGAG` G-run site) that the rigid frame misses.
-- **Merged reads** (:1634-1635, :1672) — a merged read is `[insert][3'adapter]`, so its 5'
-  is the insert. It is technical only if the *whole* read is adapter/construct: a zero-insert
-  dimer that overlap-merged into pure adapter. `is_technical_read` (:735) tests this across
-  all learned constructs via `is_adapter_fragment` (:651, Myers, indel-tolerant, exact-k-mer
-  fast-reject) and drops it. The low-complexity gate is **not** applied to merged reads:
-  it is derived from the merged inserts it would gate (circular — rejects ~1-2% of genuine
-  inserts by construction), and overlap verification is itself the complexity check. Merged
-  reads keep only the absolute floors, `passes_qc(mr.merged, opts, 0.f, 1.0f)`
-  (min_length / max_n_rate / min_entropy). The 5'-anchor dimer checks are intentionally not
-  run on merged reads — they are calibrated for unmerged mates and false-drop real inserts
-  whose 5' resembles the adapter start (measured: 98% of their drops were real DNA).
+```bash
+fqdup merge --read1 library_R1.fastq.gz --read2 library_R2.fastq.gz \
+  --adapter2 GGAAGAGCGTCGTGTAGGGAAAGAGTGTA --output short_r2
+```
 
-## Adapter matcher
+Adapter detection does not identify library preparation or UDG treatment.
+Check the preparation record before interpreting damage. For a nonstandard
+R1 adapter, check compatibility before using this workflow.
 
-- **Hamming** `find_adapter_in` (:848, :1272) — anchored, ≤2 mismatch, seed 12, no indels.
-  Used for all overlap/adapter placement.
-- **Myers** `BitMatcher` (:614) — bit-parallel semi-global edit distance (Myers 1999),
-  ~12% edit budget, indel-tolerant. Two uses: `is_adapter_fragment` (:651) drops a merged
-  read whose whole sequence aligns as an adapter substring within budget;
-  `is_adapter_dimer_5p_indel` (:686) rejects an unmerged mate whose 5' is a single-indel
-  adapter dimer. This closes the 1-bp-indel dimer blind spot the rigid Hamming frame left.
-  The k-budget gates the drop, so widening the seed cannot false-drop a real insert (which
-  will not align full-length within ~12%).
+## What happens to a pair?
 
-The derep tree has a separate banded matcher (`derep_detail/banded_ed.hpp`) — a different
-implementation, not the merge one.
+1. **Place the reads.** fqdup reverse-complements R2 and checks the
+   overlap before trimming by quality. It can recognize adapter sequence
+   beyond a short insert. A very short overlap requires extra evidence.
+2. **Build a consensus.** An accepted pair yields one sequence in R1
+   orientation. Other copies in the library can resolve uncertain bases.
+   Duplicate records remain separate until deduplication.
+3. **Trim surviving mates.** A Mott score with threshold 0.01 selects
+   the initial high-quality interval. The paired-end model can keep more
+   sequence at some 3′ ends and less at others. A pair can yield two
+   mates, one surviving mate or no output.
 
-## Multi-construct
+See the [decision rules and worked examples](Merge-algorithm.md) for
+the difference between clipping an adapter, rejecting an overlap and
+removing a low-quality tail. The separate [trim command](Trim.md) can
+remove residual adapter stubs from already merged reads.
 
-Two mechanisms, both about libraries whose read-through goes beyond the standard Illumina
-adapters:
+## Read the output
 
-- **Learned constructs (`tech_seqs`, default, always on)** — auto-detection learns every
-  distinct construct with ≥100-pair support (see Auto-detection). Merged-read technical QC
-  scans all of them in both orientations. No flag; nothing to configure.
-- **Internal panel (`use_internal_panel` :811, default on; `--no-internal-panel` to disable)**
-  — a built-in ss/ds-type-aware table of known aDNA construct read-throughs, added to the
-  phase-0-extra adapter set (:1872) only when `--adapter-fasta` supplied none. It is a
-  fixed top-up for constructs the per-library scan underlearns (e.g. an ss library where
-  auto-detection only recovers the 12bp splint core, not the full 34bp universal). Validated
-  3'-terminus-neutral before being defaulted on: on the 16-lib panel it changes 3' C→T by
-  ≤0.02% and does not shave damage.
+The command publishes four uncompressed FASTQs together after processing
+succeeds. FASTQ streams can be empty.
 
-`--adapter-fasta` (odd lines = R1, even = R2; `load_adapter_fasta` :1745) supplies explicit
-construct pairs and takes precedence over the internal panel.
+| File in `new_library/` | Unit | How to use it |
+|---|---|---|
+| `merged.fq` | One record per merged pair | Sort and deduplicate reconstructed fragments |
+| `r1.fq` and `r2.fq` | Two records per surviving unmerged pair, one in each file | Keep these files paired and in matching order |
+| `orphan.fq` | One record per pair with a single surviving mate | Process as single-end reads |
+| `outcomes.jsonl` | Only with `--debug`. One JSON object per input pair, in input order | Audit decisions, including pairs with no surviving read |
 
-## Output streams & optional profiles
+To count pairs, count the records in **one** of the two unmerged mate files.
+For a full accounting check, run the following **instead of** the first
+example. The debug flag leaves FASTQ contents unchanged.
 
-- **merged** (primary), **unmerged pairs**, **orphans** (`--orphan-out`; one mate survived QC),
-  **dropped** (zero-insert dimers, sub-min-length, QC-failed).
-- `--damage-out` — paired damage profile JSON. `--subst-out` — overlap substitution matrix TSV.
+```bash
+fqdup merge -1 library_R1.fastq.gz -2 library_R2.fastq.gz -o new_library --debug
+```
 
-## CLI flags
+In the parent directory, count each pair once.
 
-`--adapter1 --adapter2 --adapter-fasta --no-internal-panel --clip-r1-5p --min-overlap
---max-mm-rate --min-length --min-entropy --max-n-rate --r1-out --r2-out --orphan-out
---damage-out --subst-out`
+```bash
+(
+  set -eu
+  cd new_library
+  records() { awk 'END { if (NR % 4) exit 1; print NR / 4 }' "$1"; }
+  pairs=$(wc -l < outcomes.jsonl)
+  merged=$(records merged.fq)
+  paired=$(records r1.fq)
+  test "$paired" -eq "$(records r2.fq)"
+  single=$(records orphan.fq)
+  absent=$((pairs - merged - paired - single))
+  test "$absent" -ge 0
+  printf 'input=%d merged=%d paired=%d singleton=%d no_output=%d\n' \
+    "$pairs" "$merged" "$paired" "$single" "$absent"
+)
+```
 
-`--internal-panel` is kept as a no-op for back-compat (the panel is now on by default).
+Compare `input` with the original number of pairs. Counts describe yield.
+They cannot establish whether a merge is correct. Before changing an
+established pipeline, compare length distributions, terminal base retention
+and damage profiles on representative libraries.
 
-## Commit state
+## Continue with merged fragments
 
-- **389bea7** (= main): unmerged-mate QC gate only (low-complexity + adapter-dimer). Merged
-  reads carry no technical drop. No Myers.
-- **feat/merge-complexity-merged** (`aa3d27f`, three commits ahead of 389bea7): x86-64-v3
-  build default (`b7e0c4c`), internal panel default on (`c412a48`), and the merged clean-data
-  pipeline (`aa3d27f`) — Myers `is_adapter_fragment` merged-read drop, `is_adapter_dimer_5p_indel`
-  on unmerged mates, the embedded-adapter path removed, and the non-circular merged gate.
-  Validated fixed-vs-prefix on the 16-lib panel: 0 state-verdict flips, inert on the 15 real
-  libraries (|Δestimate| ≤ 0.0125), and on the 11S-NC negative-control blank it only moves the
-  spurious estimate toward truth. Committed, not yet pushed or merged to main.
+```bash
+fqdup sort -i new_library/merged.fq -o sorted.fq.gz --max-memory 8G
+fqdup derep -i sorted.fq.gz -o dedup.fq.gz --extend
+```
 
-Build with `-DFQDUP_MARCH=x86-64-v3` for cluster-portable binaries (`native` bakes in AVX-512
-opcodes that SIGILL on non-AVX-512 nodes).
+These are separate steps. Omit `--extend` for direct deduplication.
+Keep the original FASTQ headers if you need to trace decisions later.
+
+## Plan scratch space
+
+By default, working files live beside the destination. For a network
+destination, use local disk for scratch. In this example `TMPDIR` must point
+to an existing writable directory with enough space.
+
+```bash
+fqdup merge -1 library_R1.fastq.gz -2 library_R2.fastq.gz \
+  -o local_work_result --scratch-dir "${TMPDIR:?Set TMPDIR to local scratch}"
+```
+
+Allow room for decompressed inputs, intermediate data and results in scratch.
+The output parent also needs space for all requested outputs during publication.
+RAM-backed scratch (tmpfs) counts against the job's memory budget. Peak
+process RSS alone will underestimate that budget.
+
+## If a run fails
+
+| Symptom | Action |
+|---|---|
+| Runtime check fails or the helper cannot launch | Keep the entire installed `bin/` directory together. Check the [installation requirements](Installation.md) and rerun `fqdup merge --check`. |
+| Output already exists | Choose a new directory. Existing results are protected against overwrite. |
+| Mate ID or pair count mismatch | Verify lane, file order, header suffixes and paired filtering. Sorting each mate independently can break pairing. |
+| Invalid or truncated record | Check gzip integrity, final newline, sequence alphabet and quality length. |
+| Scratch or publication fails | Check both filesystems for free space and write permissions. Verify the process exit status before using results. |
+
+For other builds, check `fqdup merge --help` on the installed binary.

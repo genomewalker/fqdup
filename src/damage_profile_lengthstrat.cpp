@@ -33,7 +33,7 @@ LengthStratifiedDamageProfile estimate_damage_split_model(
     const std::string& path,
     const DamageProfile& bulk,
     const std::vector<uint64_t>* prebuilt_hist,
-    int n_workers)
+    int n_workers, int min_length, int max_length)
 {
     LengthStratifiedDamageProfile out;
     out.min_length = LSD_L_MIN;
@@ -54,6 +54,8 @@ LengthStratifiedDamageProfile estimate_damage_split_model(
         auto reader = make_fastq_reader(path, static_cast<size_t>(std::max(1, n_workers)));  // parallel inflate
         FastqRecord rec;
         while (reader->read(rec)) {
+            if (static_cast<int>(rec.seq.size()) < min_length ||
+                (max_length && static_cast<int>(rec.seq.size()) > max_length)) continue;
             int L = static_cast<int>(rec.seq.size());
             if (L < LSD_L_MIN || L > LSD_L_MAX) continue;
             double lx = std::log(static_cast<double>(L));
@@ -235,6 +237,8 @@ LengthStratifiedDamageProfile estimate_damage_split_model(
         std::vector<std::string> batch;
         batch.reserve(BATCH);
         while (reader->read(rec)) {
+            if (static_cast<int>(rec.seq.size()) < min_length ||
+                (max_length && static_cast<int>(rec.seq.size()) > max_length)) continue;
             batch.push_back(std::move(rec.seq));
             if (static_cast<int>(batch.size()) == BATCH) {
                 std::unique_lock<std::mutex> lk(queue.mtx);
