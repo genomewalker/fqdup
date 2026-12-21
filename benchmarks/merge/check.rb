@@ -91,11 +91,11 @@ Dir.mktmpdir do |dir|
 end
 puts 'Native channel, control and full panel checks passed.'
 
-readme = File.expand_path('../../README.md', __dir__)
-if File.file?(readme)
-  block = File.read(readme)[/<!-- begin merge table -->\n(.*?)\n<!-- end merge table -->/m, 1]
+page = File.expand_path('../../wiki/Merge-benchmarks.md', __dir__)
+if File.file?(page)
+  block = File.read(page)[/<!-- begin merge table -->\n(.*?)\n<!-- end merge table -->/m, 1]
   command = File.join(__dir__, 'full.rb')
   compact, errors, status = Open3.capture3(RbConfig.ruby, command, '--summary')
-  check(status.success? && compact.rstrip == block, "README table out of date: #{errors}")
-  puts 'README and leaderboard agree.'
+  check(status.success? && compact.rstrip == block, "Wiki development table out of date: #{errors}")
+  puts 'Wiki development table and leaderboard agree.'
 end

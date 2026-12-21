@@ -217,8 +217,8 @@ denominators.
 ## Verification
 
 Run `ruby check.rb` to test native file handling, scoring, missing timing
-rows and the table in the repository README. The checks use synthetic
-records and archived counts. No merger binaries are required.
+rows and the [historical table in the wiki](../../wiki/Merge-benchmarks.md#historical-comparison-on-development-panel-f).
+The checks use synthetic records and archived counts. No merger binaries are required.
 
 The full run recorded 240 timed calls on one node. The scorer produced
 80 quality rows and reproduced all 12 original per-library rows for

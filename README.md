@@ -16,32 +16,7 @@ Use `new_library/merged.fq` for reconstructed fragments. Keep `r1.fq`,
 Selecting only merged reads favors molecules short enough to overlap.
 
 [Installation](#installation) · [Merge guide](wiki/Merge.md) ·
-[Algorithm](wiki/Merge-algorithm.md) · [All 21 benchmark profiles](wiki/Merge-benchmarks.md)
-
-## Merge benchmarks
-
-Balanced Ends `13a0b3cd9bd70204` · [Scoring and results](wiki/Merge-benchmarks.md) · [Reproduce the tables](benchmarks/merge/README.md)
-
-On four simulated ancient DNA libraries, **fqdup recovered 349,380 of
-361,652 target fragments exactly**. It had the highest exact count and
-the lowest rate of positions with only incorrect copies across all output
-files. PEAR and leeHom missed fewer targets. The table shows selected
-profiles from the [full comparison of 11 programs](wiki/Merge-benchmarks.md).
-
-| Profile | Exact fragments | Missed targets | False joins | Omitted positions | Wrong-only per million covered |
-|---|---:|---:|---:|---:|---:|
-| **fqdup** | **349,380** | 2,965 | 0 | 983,053 | **569.45** |
-| SeqPrep | 346,372 | 3,633 | 0 | 18,778 | 2,149.60 |
-| leeHom 1.3.1 | 346,254 | 2,805 | 3 | 906 | 2,162.28 |
-| PEAR default | 345,989 | 2,789 | 235 | 74,834 | 2,171.56 |
-| AdapterRemoval 3 default | 344,090 | 2,871 | 3 | 347,260 | 1,951.53 |
-| AdapterRemoval 3 Mott 0.01 | 339,845 | 4,028 | 0 | 3,113,148 | 615.95 |
-
-On 10 million real double-stranded pairs with uncompressed input, median
-wall time was **5.20 s for fqdup and 6.44 s for AdapterRemoval 3 Mott 0.01**.
-Sampled peak process-tree PSS was 154 and 84 MiB, respectively. The
-[real-data tests](wiki/Merge-benchmarks.md#speed-and-memory) also cover
-gzip input and a single-stranded library. They measure performance only.
+[Algorithm](wiki/Merge-algorithm.md) · [Merge benchmarks](https://github.com/genomewalker/fqdup/wiki/Merge-benchmarks)
 
 ## How it works
 
@@ -495,7 +470,7 @@ fqdup sort -i INPUT -o OUTPUT --max-memory SIZE [options]
   -p THREADS         Sort threads (default: all cores)
   -t DIR             Temp directory for chunk files (default: .)
   -N                 Natural sort order (numeric read-ID suffixes)
-  --fast             Uncompressed chunk intermediates (3× faster I/O, more disk)
+  --fast             Uncompressed chunk intermediates (uses more disk space)
 ```
 
 ### `fqdup derep`
@@ -753,77 +728,6 @@ original representatives. To inspect the final genealogy, use
 
 ---
 
-## Performance
-
-See the [merge benchmarks](wiki/Merge-benchmarks.md) for all 21 profiles,
-per-library results and three-run timing ranges. Those measurements use
-the frozen merger (`57aaa2e94653c07d`) and a separate control. The public
-package (`13a0b3cd9bd70204`) removes build-machine paths from the same helpers.
-
-<details>
-<summary>Earlier development panel F · 20 profiles · previous fqdup build</summary>
-
-This historical table uses different simulated reads and an older merger.
-Of 400,000 pairs, 361,351 had a merge target. Seconds sum four per-library
-medians, including startup. Peak MiB is the largest observed RSS.
-Compare rows within this table only.
-
-<!-- begin merge table -->
-| Rank | Profile | Exact merges | Missed | False | Wrong-only ppm | Seconds | Peak MiB |
-|---|---|---:|---:|---:|---:|---:|---:|
-| 1 | fqdup | 349,021 | 3,013 | 0 | 567.24 | 4.252 | 79.3 |
-| 2 | SeqPrep | 345,989 | 3,710 | 0 | 2136.37 | 88.922 | 3.4 |
-| 3 | leeHom-1.3.1 | 345,759 | 2,912 | 2 | 2150.51 | 2.373 | 186.9 |
-| 4 | leeHom-1.2.15 | 345,751 | 2,912 | 2 | 2150.02 | 71.052 | 223.9 |
-| 5 | PEAR-default | 345,336 | 2,896 | 252 | 2164.58 | 12.757 | 155.4 |
-| 6 | AR2-no-trim | 345,335 | 4,056 | 0 | 2143.57 | 4.262 | 11.2 |
-| 7 | vsearch | 345,153 | 3,767 | 0 | 2160.63 | 0.999 | 28.9 |
-| 8 | PEAR-strict | 345,125 | 3,344 | 1 | 2167.69 | 12.685 | 155.3 |
-| 9 | AR2-Q20 | 344,818 | 4,056 | 0 | 2050.49 | 3.627 | 11.2 |
-| 10 | NGmerge | 344,193 | 5,230 | 0 | 2144.23 | 0.910 | 2.6 |
-| 11 | AR3-speed | 343,912 | 4,056 | 0 | 2191.83 | 1.007 | 58.7 |
-| 12 | fastp | 343,572 | 4,892 | 0 | 2171.46 | 6.011 | 1461.4 |
-| 12 | fastp-correction | 343,572 | 4,892 | 0 | 2171.46 | 5.910 | 1463.2 |
-| 14 | AR3-default | 343,565 | 2,963 | 3 | 1945.10 | 1.011 | 58.6 |
-| 15 | AR3-Mott-0.05 | 343,172 | 4,056 | 0 | 1941.44 | 1.008 | 59.8 |
-| 16 | AR3-t29 | 342,132 | 2,963 | 3 | 618.00 | 1.014 | 58.5 |
-| 17 | AR3-Mott-0.01 | 339,476 | 4,056 | 0 | 618.96 | 1.003 | 58.6 |
-| 18 | FLASH2 | 317,474 | 30,158 | 0 | 2205.91 | 0.850 | 31.2 |
-| 19 | BBMerge-strict-ecct | 201,539 | 150,297 | 0 | 2151.27 | 12.126 | 788.4 |
-| 20 | BBMerge-strict | 162,512 | 190,861 | 0 | 2137.43 | 10.417 | 252.0 |
-<!-- end merge table -->
-
-[Development workflow](benchmarks/merge/README.md) · [Full development tables](benchmarks/merge/LEADERBOARD.md)
-
-</details>
-
-### fqdup extend
-
-Extension works outward from both ends of each merged read using the
-built-in de Bruijn graph; the fraction of reads extended, the average
-per-side extension, wall time, and peak RSS all scale with input size,
-library complexity, and thread count.
-
-### fqdup derep
-
-With either extension option, grouping is the first structural pass. The
-additional PCR error correction (Phase 3) typically absorbs further reads
-beyond what extension grouping alone collapses, at added wall-clock cost. See
-Algorithm summary below for the stage breakdown.
-
-**Memory:**
-
-| Component | Formula | Example |
-|-----------|---------|---------|
-| Extension grouping | Group index plus 4 bytes per representative for counts | 5 M representatives → 20 MB for counts alone |
-| `derep` index | ~40 bytes × N_unique clusters | 3.5 M clusters → ~140 MB |
-| `derep` SeqArena (2-bit packed) | ~0.25 × L_avg bytes × N_unique | 3.5 M × 91 bp → ~80 MB |
-
-The SeqArena uses 2-bit encoding (A/C/G/T → 2 bits), ~4× more compact than
-ASCII. Sequences containing N are stored but skipped during Phase 3.
-
----
-
 ## Algorithm summary
 
 ```
@@ -854,7 +758,7 @@ by default; pass `--protect-transversions` to protect them too — recommended
 for high-oxidative-damage libraries where these substitutions are genuine
 ancient damage rather than PCR errors.
 
-See the [wiki](../../wiki) for detailed algorithm descriptions and benchmarks.
+See the [wiki](https://github.com/genomewalker/fqdup/wiki) for algorithm details and [memory estimates](https://github.com/genomewalker/fqdup/wiki/Performance#memory).
 
 ---
 

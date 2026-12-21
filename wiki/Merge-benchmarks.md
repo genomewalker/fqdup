@@ -245,3 +245,37 @@ the acceptance criteria against the earlier control. The
 and [scorer](../benchmarks/merge/holdout-m/protocol/score.rb) document
 how the counts were obtained. Repeating the original experiment requires
 the simulator, quality profiles, pinned tools and input reads.
+
+## Historical comparison on development panel F
+
+This earlier comparison used a previous fqdup build and different simulated
+reads. Compare the 20 profiles below only with one another. Of 400,000
+pairs, 361,351 had a merge target. Time is the sum of four per-library
+medians, including startup. Peak memory is the largest observed RSS.
+
+<!-- begin merge table -->
+| Rank | Profile | Exact merges | Missed | False | Wrong-only ppm | Seconds | Peak MiB |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 1 | fqdup | 349,021 | 3,013 | 0 | 567.24 | 4.252 | 79.3 |
+| 2 | SeqPrep | 345,989 | 3,710 | 0 | 2136.37 | 88.922 | 3.4 |
+| 3 | leeHom-1.3.1 | 345,759 | 2,912 | 2 | 2150.51 | 2.373 | 186.9 |
+| 4 | leeHom-1.2.15 | 345,751 | 2,912 | 2 | 2150.02 | 71.052 | 223.9 |
+| 5 | PEAR-default | 345,336 | 2,896 | 252 | 2164.58 | 12.757 | 155.4 |
+| 6 | AR2-no-trim | 345,335 | 4,056 | 0 | 2143.57 | 4.262 | 11.2 |
+| 7 | vsearch | 345,153 | 3,767 | 0 | 2160.63 | 0.999 | 28.9 |
+| 8 | PEAR-strict | 345,125 | 3,344 | 1 | 2167.69 | 12.685 | 155.3 |
+| 9 | AR2-Q20 | 344,818 | 4,056 | 0 | 2050.49 | 3.627 | 11.2 |
+| 10 | NGmerge | 344,193 | 5,230 | 0 | 2144.23 | 0.910 | 2.6 |
+| 11 | AR3-speed | 343,912 | 4,056 | 0 | 2191.83 | 1.007 | 58.7 |
+| 12 | fastp | 343,572 | 4,892 | 0 | 2171.46 | 6.011 | 1461.4 |
+| 12 | fastp-correction | 343,572 | 4,892 | 0 | 2171.46 | 5.910 | 1463.2 |
+| 14 | AR3-default | 343,565 | 2,963 | 3 | 1945.10 | 1.011 | 58.6 |
+| 15 | AR3-Mott-0.05 | 343,172 | 4,056 | 0 | 1941.44 | 1.008 | 59.8 |
+| 16 | AR3-t29 | 342,132 | 2,963 | 3 | 618.00 | 1.014 | 58.5 |
+| 17 | AR3-Mott-0.01 | 339,476 | 4,056 | 0 | 618.96 | 1.003 | 58.6 |
+| 18 | FLASH2 | 317,474 | 30,158 | 0 | 2205.91 | 0.850 | 31.2 |
+| 19 | BBMerge-strict-ecct | 201,539 | 150,297 | 0 | 2151.27 | 12.126 | 788.4 |
+| 20 | BBMerge-strict | 162,512 | 190,861 | 0 | 2137.43 | 10.417 | 252.0 |
+<!-- end merge table -->
+
+[Full results](../benchmarks/merge/LEADERBOARD.md) · [Reproduction instructions](../benchmarks/merge/README.md)
