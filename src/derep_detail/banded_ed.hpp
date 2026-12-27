@@ -12,16 +12,18 @@ struct EditScript {
     int8_t n_sub;
     int8_t n_ins;   // bases present in `b` (child) absent in `a` (parent)
     int8_t n_del;   // bases present in `a` absent in `b`
-    // Up to 2 events; positions in `a` (parent) coordinates for sub/del,
-    // in inserted-base position for ins (insert before parent position p).
-    std::array<int16_t, 2> pos;
-    std::array<uint8_t, 2> ref_base;  // 2-bit; 0xFF when N/A (e.g. ins)
-    std::array<uint8_t, 2> alt_base;  // 2-bit; 0xFF when N/A (e.g. del)
+    // Zero-based traceback coordinates in both inputs. A gap uses the
+    // boundary before the next base in the sequence missing that base.
+    std::array<int32_t, 2> pos;        // parent
+    std::array<int32_t, 2> child_pos;  // child
+    // Bases retain the input alphabet (ASCII for the rescue caller).
+    std::array<uint8_t, 2> ref_base;  // 0xFF for insertion
+    std::array<uint8_t, 2> alt_base;  // 0xFF for deletion
     int8_t kind[2];                   // 0=sub, 1=ins, 2=del
 
     void clear() {
         n_sub = n_ins = n_del = 0;
-        pos = {0, 0};
+        pos = child_pos = {0, 0};
         ref_base = {0xFF, 0xFF};
         alt_base = {0xFF, 0xFF};
         kind[0] = kind[1] = -1;
@@ -147,7 +149,8 @@ inline int banded_edit_distance_le2(const uint8_t* a, int La,
             if (d == 0) {
                 if (i > 0 && j > 0 && a[i - 1] != b[j - 1]) {
                     out->kind[slot] = 0;
-                    out->pos[slot] = static_cast<int16_t>(i - 1);
+                    out->pos[slot] = i - 1;
+                    out->child_pos[slot] = j - 1;
                     out->ref_base[slot] = a[i - 1];
                     out->alt_base[slot] = b[j - 1];
                     ++out->n_sub;
@@ -157,14 +160,16 @@ inline int banded_edit_distance_le2(const uint8_t* a, int La,
             } else if (d == 1) {
                 // deletion: a[i-1] consumed, b unchanged
                 out->kind[slot] = 2;
-                out->pos[slot] = static_cast<int16_t>(i - 1);
+                out->pos[slot] = i - 1;
+                out->child_pos[slot] = j;
                 out->ref_base[slot] = a[i - 1];
                 out->alt_base[slot] = 0xFF;
                 ++out->n_del; ++slot; --i;
             } else {
                 // insertion: b[j-1] consumed, a unchanged
                 out->kind[slot] = 1;
-                out->pos[slot] = static_cast<int16_t>(i);  // insertion before parent pos i
+                out->pos[slot] = i;
+                out->child_pos[slot] = j - 1;
                 out->ref_base[slot] = 0xFF;
                 out->alt_base[slot] = b[j - 1];
                 ++out->n_ins; ++slot; --j;

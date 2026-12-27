@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Added `merge --derep-evidence` and `derep --evidence` to reuse mate
+  support during deduplication. When requested, merge reads the mates again
+  in parallel and writes `evidence.bin`. Deduplication then needs only this
+  file and the original `merged.fq`, in merge output order.
+  The optional writer processes indexed ranges in parallel and preserves
+  the original FQME v1 bytes.
+- Fixed the consensus lookup for paired read IDs ending in `/1` and `/2`
+  in Balanced Ends `8becc7d63974b7e5`.
+
 - Made Balanced Ends `13a0b3cd9bd70204` the default [paired-end merger](wiki/Merge.md).
   The [method](wiki/Merge-algorithm.md) describes the checks for short
   overlaps and the 3′ trimming model for surviving pairs.

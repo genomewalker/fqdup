@@ -2,6 +2,141 @@
 
 [Run fqdup merge](Merge.md) · [How it works](Merge-algorithm.md) · [Per-library counts](../benchmarks/merge/holdout-m/evidence/scores.tsv)
 
+## Retest on 27 December 2026
+
+On development panel F, **fqdup ranked first for exact reconstruction**
+with 349,033 exact merges, 3,044 ahead of SeqPrep. It made no false
+joins or wrong-length merges. Across all output channels it had the
+lowest wrong-only rate at 558.40 per million covered positions.
+
+PEAR default missed 101 fewer targets and made 252 false joins. Both
+leeHom versions missed 85 fewer and made two false joins each. They
+omitted 604 positions compared with fqdup's 1,000,593. Their wrong-only
+rates exceeded 2,150 per million. Trimming can remove both correct and
+incorrect bases. The [profile settings](../benchmarks/merge/profiles.tsv)
+show which methods trim ends. See [position accounting](#base-retention-and-error)
+for definitions.
+
+We reran all 19 competitor configurations against Balanced Ends
+`8becc7d63974b7e5`. The updated package produced identical FASTQ to
+`13a0b3cd9bd70204` in all 16 development files. The [run record](../benchmarks/merge/retest/README.md)
+contains the commands, checksums and runtime recovery for leeHom 1.3.1.
+The F jobs ran on a busy shared host. Use the separate 10-million-pair
+test to compare throughput.
+
+<!-- begin retest -->
+### Development panel F
+
+Each profile saw 400,000 pairs including 361,351 merge targets. Rank counts exact reconstructions. Wrong-only ppm uses covered positions across all output channels. Omissions and excluded pairs are separate. The time column sums four library medians, each from three runs. RSS is the largest process-tree sample across those runs.
+
+| Profile | Rank | Exact | Missed | False | Length errors | Substitutions | Wrong-only ppm | Omitted | Adapter bases | Excluded pairs | Seconds | RSS MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| fqdup | 1 | 349,033 | 2,997 | 0 | 0 | 9,321 | 558.40 | 1,000,593 | 0 | 0 | 4.14 | 88 |
+| SeqPrep | 2 | 345,989 | 3,710 | 0 | 4 | 11,648 | 2136.37 | 16,095 | 124 | 0 | 89.67 | 4 |
+| leeHom-1.3.1 | 3 | 345,759 | 2,912 | 2 | 0 | 12,680 | 2150.51 | 604 | 0 | 0 | 6.08 | 179 |
+| leeHom-1.2.15 | 4 | 345,740 | 2,912 | 2 | 0 | 12,699 | 2151.34 | 604 | 0 | 0 | 66.66 | 224 |
+| PEAR-default | 5 | 345,336 | 2,896 | 252 | 17 | 13,102 | 2164.58 | 81,178 | 0 | 0 | 9.64 | 156 |
+| AR2-no-trim | 6 | 345,335 | 4,056 | 0 | 0 | 11,960 | 2143.57 | 0 | 64,266 | 0 | 4.01 | 12 |
+| vsearch | 7 | 345,153 | 3,767 | 0 | 0 | 12,431 | 2160.63 | 0 | 14,138 | 0 | 1.24 | 29 |
+| PEAR-strict | 8 | 345,125 | 3,344 | 1 | 3 | 12,879 | 2167.69 | 1,175 | 0 | 0 | 9.15 | 156 |
+| AR2-Q20 | 9 | 344,818 | 4,056 | 0 | 921 | 11,556 | 2050.49 | 163,652 | 63,548 | 0 | 4.13 | 12 |
+| NGmerge | 10 | 344,193 | 5,230 | 0 | 0 | 11,928 | 2144.23 | 0 | 282,756 | 0 | 0.75 | 3 |
+| AR3-speed | 11 | 343,912 | 4,056 | 0 | 0 | 13,383 | 2191.83 | 0 | 64,266 | 0 | 1.11 | 61 |
+| fastp | 12 | 343,572 | 4,892 | 0 | 0 | 12,887 | 2171.46 | 749 | 13,743 | 0 | 21.06 | 1460 |
+| fastp-correction | 12 | 343,572 | 4,892 | 0 | 0 | 12,887 | 2171.46 | 749 | 13,743 | 0 | 16.53 | 1461 |
+| AR3-default | 14 | 343,565 | 2,963 | 3 | 2,312 | 12,511 | 1945.10 | 339,889 | 0 | 0 | 1.06 | 65 |
+| AR3-Mott-0.05 | 15 | 343,172 | 4,056 | 0 | 2,205 | 11,918 | 1941.44 | 319,289 | 57,047 | 0 | 1.22 | 63 |
+| AR3-t29 | 16 | 342,132 | 2,963 | 3 | 8,042 | 8,214 | 618.00 | 3,067,983 | 0 | 0 | 1.06 | 63 |
+| AR3-Mott-0.01 | 17 | 339,476 | 4,056 | 0 | 9,833 | 7,986 | 618.96 | 3,135,348 | 23,747 | 4 | 1.33 | 62 |
+| FLASH2 | 18 | 317,474 | 30,158 | 0 | 0 | 13,719 | 2205.91 | 0 | 6,206,398 | 0 | 0.82 | 32 |
+| BBMerge-strict-ecct | 19 | 201,539 | 150,297 | 0 | 0 | 9,515 | 2151.27 | 0 | 31,779,458 | 0 | 11.35 | 803 |
+| BBMerge-strict | 20 | 162,512 | 190,861 | 0 | 0 | 7,978 | 2137.43 | 0 | 39,334,472 | 0 | 8.00 | 254 |
+
+### Real libraries, 10 million pairs each
+
+Each cell shows median wall seconds (range) and peak sampled proportional memory in MiB. Each program wrote plain FASTQ. A warm-up precedes three measured runs. The last column measures the added elapsed time for saving mate support relative to default fqdup.
+
+| Input | fqdup | AR3 Mott 0.01 | Previous fqdup | fqdup with evidence | Extra time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ds plain | 4.30 (4.27–4.46) / 138 | 5.01 (5.00–5.08) / 94 | 4.14 (4.08–4.37) / 145 | 10.46 (10.24–10.63) / 148 | +6.16 s |
+| ss plain | 4.60 (4.59–4.62) / 152 | 4.95 (4.93–5.09) / 83 | 4.71 (4.62–4.90) / 164 | 10.31 (10.21–10.33) / 162 | +5.72 s |
+| ds gzip | 5.90 (4.99–5.97) / 147 | 5.43 (5.23–5.62) / 80 | 5.91 (5.89–6.02) / 136 | 11.39 (11.13–12.09) / 145 | +5.49 s |
+| ss gzip | 5.75 (5.66–5.79) / 146 | 5.53 (5.48–5.57) / 74 | 6.21 (5.94–6.25) / 164 | 11.11 (10.81–11.85) / 161 | +5.36 s |
+<!-- end retest -->
+
+On 16 physical cores, default fqdup finished 0.71 s sooner on plain
+double-stranded (DS) input and 0.35 s sooner on plain single-stranded
+(SS) input. AR3 finished 0.47 s sooner on gzipped DS and 0.22 s sooner
+on gzipped SS. AR3 used less proportional memory in all four cases.
+These comparisons cover AR3 Mott 0.01 and fqdup on the same host with
+uncompressed output. The other programs were timed only on panel F in
+this retest.
+
+The new default ranged from 0.46 s faster to 0.16 s slower than the
+previous package. With three repeats, small differences are uncertain.
+All four FASTQ channels matched across packages, input encodings and
+evidence settings. The original serial
+`--derep-evidence` pass added 5.36–6.16 s
+and wrote 529 MB for DS and 416 MB for SS. Use it when downstream
+`derep` needs mate support and the original pairs will be unavailable.
+
+### Parallel mate evidence writer
+
+On 10 million pairs, the parallel writer cut total elapsed time with
+`--derep-evidence` by 31–42%. Saving evidence added 1.35–1.53 s to
+the default merge. The four FASTQ files matched the previous retest.
+The serial and parallel writers produced identical evidence files for
+both libraries with plain and gzip input.
+
+<!-- begin writer -->
+| Library | Default (s) | Serial (s) | Parallel (s) | Saved (s) | PSS MiB, default / serial / parallel |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ds plain | 5.44 | 11.65 | 6.78 | 4.87 | 155 / 153 / 215 |
+| ss plain | 5.37 | 10.75 | 6.85 | 3.89 | 162 / 163 / 206 |
+| ds gzip | 7.50 | 14.94 | 9.03 | 5.91 | 153 / 151 / 200 |
+| ss gzip | 7.94 | 13.51 | 9.34 | 4.16 | 164 / 157 / 208 |
+<!-- end writer -->
+
+Each time is the median of three runs after a warm-up. Saved seconds
+are differences of unrounded medians. PSS is the largest sampled
+proportional memory use across the processes, excluding RAM-backed
+scratch. The parallel writer used 43–62 MiB more than the serial writer.
+
+This follow-up used 16 physical cores on one shared node. We rotated
+the three commands within each input. Compare times within a row
+because node load differed from the earlier AR3 comparison. Default
+and parallel used package `fdffacffdcebf36f`. Serial used
+`8becc7d63974b7e5`. The [reproduction files](https://github.com/genomewalker/fqdup/tree/main/benchmarks/merge/retest/writer)
+include all 48 runs, the output checksums and the table generator.
+
+### Computing support during merge
+
+We kept the parallel writer. An experimental writer scored both mates
+during assembly and saved a journal for corrections and late joins.
+It avoided rereading the raw mates but still had to check the final
+merged FASTQ. The FASTQ and evidence bytes matched the archived outputs.
+
+| Library | Default (s) | Replay (s) | Inline (s) | CPU s | PSS MiB | Scratch GiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ds plain | 5.26 | 6.99 | 7.08 | 61.6 / 60.5 | 194 / 152 | 3.33 / 4.47 |
+| ss plain | 5.67 | 6.88 | 7.21 | 64.6 / 63.2 | 224 / 153 | 2.78 / 3.69 |
+| ds gzip | 7.53 | 9.37 | 9.50 | 81.4 / 79.3 | 218 / 155 | 4.66 / 5.80 |
+| ss gzip | 6.82 | 8.10 | 8.19 | 76.6 / 73.6 | 228 / 142 | 4.13 / 5.04 |
+
+Paired values show parallel replay / inline. Each row uses the same
+16 physical cores for all three commands, with a warm-up and three
+timed runs per command. Times are medians. PSS and scratch are sampled
+maxima. Replay used package `fdffacffdcebf36f`. Default and inline
+used experimental package `4e54a35f8fc4757f`.
+
+Inline reduced CPU time and process memory in every row. It used
+roughly one GiB more temporary storage per 10 million pairs. That
+space also consumes memory on tmpfs. The small differences in elapsed
+time on a shared node give no evidence of a speedup. See the
+[measurements and method](https://github.com/genomewalker/fqdup/tree/main/benchmarks/merge/retest/inline).
+
+## Independent holdout M
+
 **fqdup reconstructed 349,380 of 361,652 target fragments exactly** on
 four simulated ancient DNA libraries. It made 3,008 more exact merges
 than SeqPrep, the next program. PEAR default missed 176 fewer targets
@@ -16,7 +151,7 @@ The [speed and memory measurements](#speed-and-memory) use real
 libraries. Only fqdup and AdapterRemoval 3 have directly comparable
 production timings in that experiment.
 
-The public package `13a0b3cd9bd70204` removes local library and source paths
+The previous package `13a0b3cd9bd70204` removes local library and source paths
 from the frozen helpers. The executable code sections are unchanged.
 The results below refer to the original benchmark build `57aaa2e94653c07d`.
 
@@ -36,7 +171,7 @@ Each target contributes to exactly one of four columns.
 * **Missed** counts targets without a merged output, even if both mates survive.
 
 **False** counts joins among pairs without a target. It is separate from
-the four target outcomes. The two fqdup rows distinguish the current
+the four target outcomes. The two fqdup rows distinguish the tested
 merger (`57aaa2e94653c07d`) from the earlier control (`d4a7c0195e08f13e`).
 
 | Rank | Profile | Exact | Substitutions | Wrong length | Missed | False |
@@ -148,7 +283,7 @@ from the control, with negative values indicating fewer positions.
 | M-L3 | SS, untreated | 90,152 | 86,977 | 815 | 5,943 | 491,771 | +6 | −70,684 |
 | M-L4 | DS, untreated | 90,767 | 88,271 | 736 | 3,342 | 30,010 | −61 | −2,291 |
 
-Against the earlier fqdup control, the current merger recovered **one**
+Against the earlier fqdup control, the holdout candidate recovered **one**
 additional exact fragment. Most of the gain came from unmerged sequence.
 It omitted 89,485 fewer positions and had 305 fewer wrong-only positions.
 L3 accounted for 70,684 fewer omissions but had six more wrong-only
@@ -184,7 +319,7 @@ the process tree in MiB.
 | DS, gzip | 7.25 (7.18–7.31) | 8.41 (8.39–8.79) | 13.8% | 163.6 | 80.3 |
 | SS, gzip | 7.45 (7.15–7.73) | 8.33 (8.17–8.93) | 10.6% | 160.0 | 73.8 |
 
-fqdup had a shorter median in each comparison and used roughly twice
+In this earlier experiment, fqdup had a shorter median in each comparison and used roughly twice
 the process memory. The plain DS timing ranges overlap. PSS excludes
 unmapped scratch files, so it understates the total RAM needed on tmpfs.
 Real reads have no known target sequences here. These timings cannot
@@ -222,11 +357,11 @@ default length and N filters. The raw tables call the untrimmed profile
 ## Check the numbers
 
 The [per-library table](../benchmarks/merge/holdout-m/evidence/scores.tsv)
-contains all 84 results. `fqdup56` is the current merger and `fqdup`
+contains all 84 results. `fqdup56` is the holdout candidate and `fqdup`
 is the control. In the [plain](../benchmarks/merge/holdout-m/real/plain.tsv),
 [gzip](../benchmarks/merge/holdout-m/real/gzip.tsv) and
 [memory](../benchmarks/merge/holdout-m/real/memory.tsv) tables, `bundle`
-is the current merger. `scan` is a development build, separate from the
+is the holdout build. `scan` is a development build, separate from the
 accuracy control.
 
 From the repository root, rebuild the [archived tables](../benchmarks/merge/holdout-m/RESULTS.md)

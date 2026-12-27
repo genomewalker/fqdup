@@ -10,10 +10,15 @@ engine="$(dirname -- "$(realpath -- "$0")")/fqdup"
 shift
 args=()
 debug=0
+evidence=0
 scratch=''
 out=''
 while (( $# )); do
     case $1 in
+        --derep-evidence)
+            evidence=1
+            args+=("$1")
+            shift ;;
         --debug)
             ((debug == 0)) || die 'Duplicate --debug'
             debug=1
@@ -55,6 +60,7 @@ fi
 sed '/^fqdup — processed [0-9][0-9]* pairs\. Results in /d' "$work/log" >&2
 publish=$(mktemp -d -- "$parent/.fqdup-publish.XXXXXXXX")
 files=(merged.fq r1.fq r2.fq orphan.fq)
+if ((evidence)); then files+=(evidence.bin); fi
 if ((debug)); then files+=(outcomes.jsonl); fi
 for f in "${files[@]}"; do
     cp -- "$work/result/$f" "$publish/$f" || die "Copy failed for $f. No results published."

@@ -21,7 +21,12 @@ def process_tree(pid)
     r, p = memory(child)
     rss += r
     pss += p
-    Dir.glob("/proc/#{child}/task/*/children").each do |path|
+    begin
+      paths = Dir.glob("/proc/#{child}/task/*/children")
+    rescue Errno::ENOENT, Errno::ESRCH
+      next # the process exited during directory enumeration
+    end
+    paths.each do |path|
       queue.concat(File.read(path).split.map(&:to_i))
     rescue Errno::ENOENT, Errno::ESRCH
       next

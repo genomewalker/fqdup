@@ -2,7 +2,7 @@
 
 [Command](../../wiki/Merge.md) · [Algorithm](../../wiki/Merge-algorithm.md) · [Benchmark](../../wiki/Merge-benchmarks.md)
 
-CMake packages the pinned `13a0b3cd9bd70204` runtime. Editing these
+CMake packages the pinned `fdffacffdcebf36f` runtime. Editing these
 source snapshots alone does not change the installed merger.
 
 | Decision | Source |
@@ -34,8 +34,16 @@ checks are available through `fqdup merge --version` and `fqdup merge --check`.
    16 MiB of insertions selects a separate private destination to bound the
    delayed data. Budget scratch space for one additional merged file.
 4. Insertions retain their original evidence class. Sparse exceptions and late
-   agreement edits use translated offsets. Only the completed five output
-   files are published. Outcomes use a separate edit journal.
+   agreement edits use translated offsets. Outcomes use a separate edit journal.
+5. With `--derep-evidence`, the helper splits the final consensus and both
+   original mate streams at the native anchor marks. It translates each
+   merged offset using the insertion journal. Each worker joins by R1
+   header and looks ahead to the next range's first header to reject
+   ambiguous assignments across boundaries. The coordinator computes
+   the chained checksum and writes support bytes in input order. In-flight
+   blocks hold at most 96 MiB of merged fields and 48 MiB of support,
+   plus input buffers. Oversize ranges stream serially. Both input paths
+   use the same encoder in `derep_detail/mate_evidence.hpp`.
 
 ## Reproducing the helper update
 
@@ -46,6 +54,8 @@ Use the release compiler on x86-64 Linux. From this directory run
 
 ```sh
 tmp=$(mktemp -d)
+c++ -std=c++20 -O3 -mavx2 -mpopcnt -pthread -I. native/helpers/cached.cpp -o "$tmp/cached"
+c++ -std=c++17 -O3 -mavx2 -mpopcnt -pthread -I. -DXXH_INLINE_ALL evidence.cpp -o "$tmp/evidence"
 c++ -std=c++20 -O3 -mavx2 -mpopcnt -pthread -I. guard.cpp -o "$tmp/guard"
 c++ -std=c++17 -O3 -mavx2 -mpopcnt -pthread -Wall -Wextra -Werror -Itrim -I. trim/trim.cpp -o "$tmp/trim"
 ```

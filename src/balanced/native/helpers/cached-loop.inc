@@ -8,9 +8,9 @@
   for(unsigned i:group.queries){
    uint64_t prev=best[i].load(memory_order_relaxed);
    if(prev>row){
-    if(!read){x=get(a,r.raw1);y=get(b,r.raw2);require(x.id==y.id);read=true;}
+    if(!read){x=get(a,r.raw1);y=get(b,r.raw2);require(pair_id(x.id)==pair_id(y.id));read=true;}
     if(!examined){eligible=j<x.seq.size()&&k<y.seq.size()&&x.seq[j]=="ACGT"[group.code]&&y.seq[k]=="TGCA"[group.code]&&x.qual[j]>=53&&y.qual[k]>=53;examined=true;}
-    if(eligible&&x.id!=qs[i].id){
+    if(eligible&&pair_id(x.id)!=pair_id(qs[i].id)){
      while(prev>row&&!best[i].compare_exchange_weak(prev,row,memory_order_relaxed)){}
      if(prev>row){found[w].push_back({row,i,string(x.id)});prev=row;}
     }

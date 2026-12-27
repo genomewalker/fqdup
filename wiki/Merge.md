@@ -8,7 +8,7 @@ invocation per library. Other reads in that library can affect uncertain
 calls and trim boundaries, so merging independent chunks and concatenating
 the results can change the output.
 
-This guide covers Balanced Ends `13a0b3cd9bd70204`. Check the installed
+This guide covers Balanced Ends `fdffacffdcebf36f`. Check the installed
 version before reproducing a result.
 
 ## Run one library
@@ -97,6 +97,7 @@ succeeds. FASTQ streams can be empty.
 | `merged.fq` | One record per merged pair | Sort and deduplicate reconstructed fragments |
 | `r1.fq` and `r2.fq` | Two records per surviving unmerged pair, one in each file | Keep these files paired and in matching order |
 | `orphan.fq` | One record per pair with a single surviving mate | Process as single-end reads |
+| `evidence.bin` | Only with `--derep-evidence`. One support byte per merged base and 16 bytes of framing | Guarded deduplication of `merged.fq` |
 | `outcomes.jsonl` | Only with `--debug`. One JSON object per input pair, in input order | Audit decisions, including pairs with no surviving read |
 
 To count pairs, count the records in **one** of the two unmerged mate files.
@@ -140,6 +141,24 @@ fqdup derep -i sorted.fq.gz -o dedup.fq.gz --extend
 
 These are separate steps. Omit `--extend` for direct deduplication.
 Keep the original FASTQ headers if you need to trace decisions later.
+
+For [guarded deduplication](Derep.md#protecting-rare-changes-with-the-original-reads),
+choose `--derep-evidence` at merge time and skip the sort above.
+
+```bash
+fqdup merge -1 R1.fq.gz -2 R2.fq.gz -o paired --derep-evidence
+fqdup derep -i paired/merged.fq -o dedup.fq.gz --evidence paired/evidence.bin
+```
+
+This option reads the completed consensus and original mates in parallel
+ranges before publishing the directory. It reuses the decompressed backing
+files for gzip inputs. Ordinary runs skip this step.
+
+The binary file uses one byte per merged base plus 16 bytes per file.
+It stores the support score at each position. A base corrected to a call
+absent from both mates receives zero support. A checksum binds the scores
+to the headers, bases, qualities and order of `merged.fq`. Keep the two
+files together and run `derep` before filtering or reordering the FASTQ.
 
 ## Plan scratch space
 

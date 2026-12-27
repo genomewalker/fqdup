@@ -2,6 +2,11 @@
 
 ## Current merger
 
+See the [December retest](retest/README.md) for Balanced Ends `8becc7d63974b7e5`,
+all 19 competitor profiles and the cost of saving mate evidence.
+
+## Independent holdout M
+
 See the [21-profile comparison](../../wiki/Merge-benchmarks.md) for
 Balanced Ends `57aaa2e94653c07d` (packaged as `13a0b3cd9bd70204` after removing local build paths). Rebuild the [holdout M tables](holdout-m/RESULTS.md)
 from archived counts and timings with Ruby and CSV. From the repository root, run
@@ -10,7 +15,7 @@ from archived counts and timings with Ruby and CSV. From the repository root, ru
 (cd benchmarks/merge/holdout-m && ruby tables.rb | diff -u RESULTS.md -)
 ```
 
-The frozen report calls the current merger **candidate** (`fqdup56`) and
+The frozen report calls the tested merger **candidate** (`fqdup56`) and
 the earlier build **staged** (`fqdup`). The [protocol](holdout-m/protocol/protocol.md)
 predates promotion to the default. This check needs no FASTQ inputs.
 Regenerating predictions requires the original simulation inputs and tool versions.

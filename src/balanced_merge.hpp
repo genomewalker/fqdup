@@ -30,6 +30,7 @@ inline int balanced_merge(int argc, char** argv) {
                "      --output-dir DIR  Alias for --output\n\n"
                "Options\n"
                "      --adapter2 DNA    Supply a known R2 adapter (at least 12 A/C/G/T bases)\n"
+               "      --derep-evidence  Write evidence.bin for guarded derep of merged.fq\n"
                "      --debug            Write outcomes.jsonl and print stage timings\n"
                "      --scratch-dir DIR  Use local temporary storage, then publish to the output directory\n"
                "      --check           Check the installed merger and processor support\n"

@@ -34,7 +34,7 @@
 Run [merge](Merge.md) once per library. Keep the four FASTQ files.
 The remaining examples use `merged.fq`. The paired `r1.fq` and `r2.fq`
 and the singleton file `orphan.fq` preserve unmerged reads. Add
-`--debug` to save a fifth file, `outcomes.jsonl`, with one entry per
+`--debug` to save `outcomes.jsonl`, with one entry per
 input pair.
 
 ```bash
@@ -43,6 +43,19 @@ fqdup merge -1 library_R1.fastq.gz -2 library_R2.fastq.gz -o new_library
 
 If you already have merged reads, skip this command and substitute your
 FASTQ path for `new_library/merged.fq` below.
+
+### Merge and keep mate support
+
+If you plan to deduplicate merged fragments with their original base support,
+use this pair of commands instead of the standard merge and sort steps.
+
+```bash
+fqdup merge -1 R1.fq.gz -2 R2.fq.gz -o paired --derep-evidence
+fqdup derep -i paired/merged.fq -o dedup.fq.gz --evidence paired/evidence.bin
+```
+
+Pass the two outputs directly to [derep](Derep.md#protecting-rare-changes-with-the-original-reads).
+Sorting, trimming, extending or subsetting the reads invalidates the pairing.
 
 ### Sort and extension options
 

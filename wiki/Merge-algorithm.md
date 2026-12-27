@@ -2,7 +2,7 @@
 
 [Command and files](Merge.md) · [Benchmark against 10 other programs](Merge-benchmarks.md)
 
-Balanced Ends (`13a0b3cd9bd70204`) makes two decisions. **Do the reads
+Balanced Ends (`fdffacffdcebf36f`) makes two decisions. **Do the reads
 establish one fragment?** If they do, fqdup reports a consensus in R1
 orientation. **If the pair stays separate, which bases should survive?**
 fqdup trims the mates and uses evidence from the same library to refine

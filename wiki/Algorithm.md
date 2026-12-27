@@ -126,10 +126,10 @@ get a new index entry; existing fingerprints increment the count. Each unique
 cluster's sequence is also stored in a 2-bit packed arena for Phase 3 (since
 error correction is on by default).
 
-**Phase 3** (PCR error correction, on by default) runs entirely in memory on the index. It
-finds child clusters (count ≤ 5) that differ from a parent cluster (count ≥ 50×
-the child's) by exactly one interior substitution and marks them as PCR errors.
-See [[PCR-Error-Correction]] for how the 4-way pigeonhole H≤2 search works.
+**Phase 3** applies [PCR error correction](PCR-Error-Correction.md) to the
+indexed families. The standard model evaluates nearby sequences using their
+abundance and recurrence. With [mate support](Derep.md#protecting-rare-changes-with-the-original-reads),
+the guarded model also checks the bases observed by the original reads.
 
 **Pass 2** streams the input again and writes each read whose record position
 is the representative of a non-absorbed cluster.

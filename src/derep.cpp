@@ -1,11 +1,13 @@
 #include "extension_groups.hpp"
+#include "fqdup/profile_cli.hpp"
+#include <sys/stat.h>
 #include "cli_help.hpp"
 #include "named_arg.hpp"
 // derep.cpp
 // Single-file FASTQ deduplication with damage-aware hashing and PCR error correction.
 // Operates on sorted originals, optionally grouped by extension first.
 //
-// REQUIRES: Input MUST be sorted by read ID (use 'fqdup sort' first).
+// ID joins require sorted input. Merge evidence follows physical row order.
 //
 // Strategy:
 //   Pass 0 (optional): Estimate ancient DNA damage parameters from input
@@ -19,6 +21,7 @@
 #include <array>
 #include <atomic>
 #include <cassert>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -26,11 +29,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <future>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -70,7 +75,11 @@ extern "C" {
 
 #include "derep_detail/encoding.hpp"
 #include "derep_detail/packed_ops.hpp"
+#include "derep_detail/projection.hpp"
 #include "derep_detail/arena.hpp"
+#include "derep_detail/oriented.hpp"
+#include "derep_detail/mate_guard.hpp"
+#include "derep_detail/capture_evidence.hpp"
 #include "derep_detail/damage_keys.hpp"
 #include "derep_detail/banded_ed.hpp"
 #include "derep_detail/syncmer_index.hpp"
@@ -89,6 +98,76 @@ using namespace fqdup::derep_detail;
 // DerepEngine — single-file two-pass deduplication
 // ============================================================================
 
+// Detect replacement or mutation of the regular input across the two reads.
+// Row counts alone cannot detect an equal-size replacement.
+struct InputSnapshot {
+    struct stat initial{};
+    explicit InputSnapshot(const std::string& path) {
+        if (::stat(path.c_str(), &initial))
+            throw std::runtime_error("Cannot stat input: " + path);
+        if (!S_ISREG(initial.st_mode) && path != "/dev/null")
+            throw std::invalid_argument("derep needs a replayable regular input: " + path);
+    }
+    void verify(const std::string& path) const {
+        if (!S_ISREG(initial.st_mode)) return;
+        struct stat now{};
+        if (::stat(path.c_str(), &now) || initial.st_dev != now.st_dev ||
+            initial.st_ino != now.st_ino || initial.st_size != now.st_size ||
+            initial.st_mtime != now.st_mtime || initial.st_ctime != now.st_ctime
+#ifdef __linux__
+            || initial.st_mtim.tv_nsec != now.st_mtim.tv_nsec
+            || initial.st_ctim.tv_nsec != now.st_ctim.tv_nsec
+#endif
+        ) throw std::runtime_error("Input changed during derep: " + path);
+    }
+};
+
+// Keep old destinations reachable until the whole batch publishes. This
+// handles a late rename error, not a process crash across filesystems.
+static void publish_outputs(std::initializer_list<std::pair<profile_cli::PendingOutput*,
+                                                            std::string>> files) {
+    namespace fs = std::filesystem;
+    struct Target {
+        profile_cli::PendingOutput* file;
+        fs::path destination, backup;
+        bool published = false;
+    };
+    std::vector<Target> targets;
+    targets.reserve(files.size());
+    try {
+        for (const auto& [file, dest] : files) {
+            if (file->path() == dest) continue;  // unset or device
+            targets.push_back({file, dest, {}});
+            if (fs::exists(dest)) {
+                const auto backup = fs::path(file->path()).parent_path() / "previous";
+                const auto path = backup == file->path() ? backup.parent_path() / "previous.1" : backup;
+                fs::create_hard_link(dest, path);
+                targets.back().backup = path;
+            }
+        }
+        for (auto& t : targets) {
+            t.file->publish();
+            t.published = true;
+        }
+    } catch (...) {
+        for (const auto& t : targets) {
+            std::error_code ec;
+            if (t.published) {
+                if (t.backup.empty()) fs::remove(t.destination, ec);
+                else fs::rename(t.backup, t.destination, ec);
+            } else if (!t.backup.empty()) fs::remove(t.backup, ec);
+            if (ec) std::cerr << "Cannot roll back " << t.destination
+                              << " (backup " << t.backup << ") " << ec.message() << '\n';
+        }
+        throw;
+    }
+    for (const auto& t : targets) if (!t.backup.empty()) {
+        std::error_code ec;
+        fs::remove(t.backup, ec);
+        if (ec) log_warn("Old output remains at " + t.backup.string());
+    }
+}
+
 class Phase3Runner;  // re-parents phase3_error_correct's body (phase3_runner.hpp)
 
 class DerepEngine {
@@ -101,16 +180,12 @@ public:
                 bool bucket_cap_explicit = false,
                 std::string fqcl_path = "",
                 std::string input_fastq = "",
-                std::string qc_json = "",
-                std::string library_type_resolved = "auto",
                 std::string prior_fqcl_path = "")
         : use_revcomp_(use_revcomp), write_clusters_(write_clusters),
           profile_(profile), errcor_(errcor),
           bucket_cap_explicit_(bucket_cap_explicit),
           fqcl_path_(std::move(fqcl_path)),
           fqcl_input_fastq_(std::move(input_fastq)),
-          qc_json_(std::move(qc_json)),
-          library_type_resolved_(std::move(library_type_resolved)),
           prior_fqcl_path_(std::move(prior_fqcl_path)),
           total_reads_(0), errcor_absorbed_(0), n_unique_clusters_(0) {}
 
@@ -129,17 +204,14 @@ public:
         return slash == std::string::npos ? std::string(".") : in_path.substr(0, slash);
     }
 
-    void process(const std::string& in_path,
-                 const std::string& out_path,
-                 const std::string& cluster_path) {
-        using clk = std::chrono::steady_clock;
-        auto fmt_secs = [](clk::duration d) {
-            double s = std::chrono::duration<double>(d).count();
-            char b[64];
-            std::snprintf(b, sizeof(b), "%.1f s", s);
-            return std::string(b);
-        };
+    using clk = std::chrono::steady_clock;
+    static std::string fmt_secs(clk::duration d) {
+        char b[64];
+        std::snprintf(b, sizeof(b), "%.1f s", std::chrono::duration<double>(d).count());
+        return b;
+    }
 
+    void build_index(const std::string& in_path, DamageReportSample* sample) {
         log_info("=== Two-pass single-file deduplication ===");
         if (!prior_fqcl_path_.empty()) load_prior_fqcl(prior_fqcl_path_);
         log_info("Pass 1: Build lightweight index");
@@ -155,22 +227,32 @@ public:
         if (errcor_.enabled) qual_arena_.open_spill(spill_dir(in_path));
 
         auto t_pass1_begin = clk::now();
-        pass1(in_path);
+        pass1(in_path, sample);
         std::vector<uint32_t>().swap(group_counts_);
         if (errcor_.enabled) qual_arena_.seal();
         auto t_pass1_end = clk::now();
-        log_info("Phase timer: Pass 1 = " + fmt_secs(t_pass1_end - t_pass1_begin));
+        log_info(std::string(sample ? "Phase timer: Pass 1 + QC accumulation = " : "Phase timer: Pass 1 = ")
+                 + fmt_secs(t_pass1_end - t_pass1_begin));
         if (errcor_.enabled)
             log_info("Quality spill: " +
                      std::to_string(qual_arena_.bytes_spilled() / (1024ull * 1024ull)) +
                      " MB on disk, " +
                      std::to_string(qual_arena_.bytes_resident() / (1024ull * 1024ull)) +
                      " MB resident (offsets+lengths)");
+    }
 
-        size_t index_mb = (index_.size() *
-                           sizeof(std::pair<SequenceFingerprint, IndexEntry>)) /
-                          (1024 * 1024);
-        log_info("Index size: " + std::to_string(index_mb) + " MB for " +
+    void resolve_and_write(const std::string& in_path, const std::string& out_path,
+                           const std::string& cluster_path, const DamageProfile& profile,
+                           std::string qc_json, std::string library_type) {
+        // Report mode learns the complete profile during indexing. Even
+        // without masking, correction and FQCL use its strand and mask data.
+        profile_ = profile;
+        qc_json_ = std::move(qc_json);
+        library_type_resolved_ = std::move(library_type);
+        const auto slots = index_.bucket_count();
+        const auto slots_mib = slots * sizeof(std::pair<SequenceFingerprint, IndexEntry>) >> 20;
+        log_info("Index: " + std::to_string(slots) + " slots (" +
+                 std::to_string(slots_mib) + " MiB key/value capacity, excluding overhead) for " +
                  std::to_string(total_reads_) + " reads");
 
         if (errcor_.enabled) {
@@ -189,7 +271,8 @@ public:
                 d_eff = std::log2(static_cast<double>(total_reads_) /
                                   static_cast<double>(index_.size()));
             }
-            if (errcor_.pcr_rate == 0.0 && errcor_.pcr_phi > 0.0 && d_eff > 0.0) {
+            if (!errcor_.quality_families && errcor_.pcr_rate == 0.0 &&
+                errcor_.pcr_phi > 0.0 && d_eff > 0.0) {
                 errcor_.pcr_rate = errcor_.pcr_phi * d_eff;
                 log_info("Phase 3: D_eff=" +
                          std::to_string(d_eff).substr(0, 5) +
@@ -199,7 +282,9 @@ public:
                          " (use --pcr-cycles for explicit value)");
             }
 
-            log_info("Phase 3: parent-centric mismatch pattern detection");
+            log_info(errcor_.oriented_families ? "Phase 3: oriented families" :
+                     errcor_.quality_families ? "Phase 3: automatic quality families"
+                                              : "Phase 3: parent-centric mismatch pattern detection");
             auto t_p3_begin = clk::now();
             phase3_error_correct();
             log_info("Phase timer: Phase 3 = " + fmt_secs(clk::now() - t_p3_begin));
@@ -235,7 +320,7 @@ private:
     // Thread-safe canonical hash: all scratch is passed in, so worker threads
     // may call it concurrently during parallel Pass-1. Byte-identical to the
     // former member body (same LUTs, same masking, same canonical tiebreak).
-    static XXH128_hash_t compute_hash_impl(const std::string& seq,
+    static XXH128_hash_t compute_hash_impl(std::string_view seq,
                                            const DamageProfile& profile,
                                            bool use_revcomp, bool& is_forward,
                                            std::vector<char>& s1, std::vector<char>& s2) {
@@ -287,10 +372,8 @@ private:
     // Higher score = more terminal deamination signal = more likely to be authentic ancient DNA.
     // Used to select the most-damaged read as cluster representative, maximising the
     // damage signal in the output.
-    // Per-read LLR damaged/non-damaged classifier. Delegates to split_model_ which
-    // holds precomputed LOD tables (empirical per-bin or bulk exponential fallback).
 
-    static uint8_t compute_damage_score(const std::string& seq,
+    static uint8_t compute_damage_score(std::string_view seq,
                                         const DamageProfile& prof) {
         int score = 0;
         int L = static_cast<int>(seq.size());
@@ -302,17 +385,82 @@ private:
         return static_cast<uint8_t>(std::min(score, 255));
     }
 
+    // v1 hashes the exact FASTQ fields written in pass 2. Newlines delimit
+    // fields unambiguously. Neither the canonical root nor the masked hash
+    // identifies an emitted row (notably for N, reverse strands and swaps).
+    XXH128_hash_t representative_hash(const FastqRecord& rec) {
+        rep_scratch_.assign(rec.header);
+        rep_scratch_.push_back('\n');
+        rep_scratch_.append(rec.seq);
+        rep_scratch_.push_back('\n');
+        rep_scratch_.append(rec.qual);
+        return XXH3_128bits(rep_scratch_.data(), rep_scratch_.size());
+    }
+
+    static constexpr char kRepPrefix[] = "fqdup:rep:v1:";
+
+    static std::string representative_id(XXH128_hash_t h) {
+        char hex[33];
+        std::snprintf(hex, sizeof(hex), "%016llx%016llx",
+                      static_cast<unsigned long long>(h.high64),
+                      static_cast<unsigned long long>(h.low64));
+        return std::string(kRepPrefix) + hex;
+    }
+
+    static SequenceFingerprint prior_key(const cf::ClusterRecord& rec) {
+        constexpr size_t prefix = sizeof(kRepPrefix) - 1;
+        if (rec.member_ids.empty() || rec.member_ids.front().size() != prefix + 32 ||
+            rec.member_ids.front().compare(0, prefix, kRepPrefix) != 0)
+            throw std::runtime_error("--prior-fqcl: missing v1 representative identity, regenerate history");
+        auto half = [](const char* start) {
+            uint64_t value = 0;
+            auto result = std::from_chars(start, start + 16, value, 16);
+            if (result.ec != std::errc{} || result.ptr != start + 16)
+                throw std::runtime_error("--prior-fqcl: invalid representative identity");
+            return value;
+        };
+        const char* hex = rec.member_ids.front().data() + prefix;
+        XXH128_hash_t hash{};
+        hash.high64 = half(hex);
+        hash.low64 = half(hex + 16);
+        return SequenceFingerprint(hash, rec.parent_seq_len);
+    }
+
     void load_prior_fqcl(const std::string& path) {
         cf::Reader rdr(path);
         prior_counts_.reserve(rdr.n_clusters());
         cf::ClusterRecord rec;
         for (std::uint64_t i = 0; i < rdr.n_clusters(); ++i) {
             rdr.read_cluster(i, rec);
-            if (rec.n_members > 1)
-                prior_counts_[rec.cluster_id] = rec.n_members;
+            if (rec.cluster_id != i || rec.n_members == 0)
+                throw std::runtime_error("--prior-fqcl: invalid cluster ordinal or zero weight");
+            if (!prior_counts_.emplace(prior_key(rec), rec.n_members).second)
+                throw std::runtime_error("--prior-fqcl: duplicate representative identity");
         }
-        log_info("Prior fqcl loaded: " + std::to_string(rdr.n_clusters()) +
-                 " clusters, " + std::to_string(prior_counts_.size()) + " with count > 1");
+        log_info("Prior fqcl loaded: " + std::to_string(rdr.n_clusters()) + " representatives");
+    }
+
+    uint32_t consume_prior(const FastqRecord& rec, XXH128_hash_t hash, uint64_t row) {
+        auto it = prior_counts_.find(SequenceFingerprint(hash, rec.seq.size()));
+        if (it == prior_counts_.end())
+            throw std::runtime_error("--prior-fqcl: unmatched or repeated input row " +
+                                     std::to_string(row + 1));
+        const uint32_t weight = it->second;
+        prior_counts_.erase(it);
+        return weight;
+    }
+
+    // Insertion order is arena order. A damage swap changes only the
+    // emitted identity, not the canonical sequence used for correction.
+    void remember_representative(const IndexEntry& entry, bool inserted,
+                                 uint64_t row, XXH128_hash_t hash) {
+        if (inserted) {
+            fqcl_reps_.push_back(hash);
+            fqcl_weights_.push_back(entry.count);
+        } else {
+            if (entry.record_index == row) fqcl_reps_.at(entry.seq_id) = hash;
+            fqcl_weights_.at(entry.seq_id) = entry.count;
+        }
     }
 
     // index_ slot = sherwood_v3_entry<pair<SequenceFingerprint,IndexEntry>> = 64 B.
@@ -336,7 +484,7 @@ private:
     // accumulation, a first-wins, a push_back) would break that and the gold md5s.
     static constexpr float kIndexMaxLoad = 0.75f;
 
-    void pass1(const std::string& in_path) {
+    void pass1(const std::string& in_path, DamageReportSample* sample) {
         index_.max_load_factor(kIndexMaxLoad);
 
         // Pre-reserve the hash map based on input file size. Without this,
@@ -382,14 +530,21 @@ private:
         // exact serial insert in record order -> byte-identical index_/arena_.
         // Disabled when a cluster file prior is loaded (that path needs raw seq
         // in the committer) or when only one thread is available.
-        unsigned n_threads = errcor_.threads;
-        if (n_threads == 0) n_threads = std::max(1u, std::thread::hardware_concurrency());
-        bool want_par = n_threads > 1 && prior_counts_.empty();
+        const unsigned n_threads = errcor_.threads;
+        bool want_par = n_threads > 1 && prior_fqcl_path_.empty();
         if (const char* e = std::getenv("FQDUP_PASS1_SERIAL"))
             if (e[0] == '1') want_par = false;
 
-        if (want_par) pass1_parallel(in_path, n_threads);
-        else          pass1_serial(in_path);
+        if (!errcor_.mate_evidence.empty()) mate_guard_ = std::make_unique<MateGuard>(errcor_.mate_evidence);
+        else if (!errcor_.mate1.empty()) mate_guard_ = std::make_unique<MateGuard>(errcor_.mate1, errcor_.mate2);
+        if (want_par) pass1_parallel(in_path, n_threads, sample);
+        else          pass1_serial(in_path, sample);
+        if (mate_guard_) mate_guard_->finish();
+
+        if (!prior_counts_.empty())
+            throw std::runtime_error("--prior-fqcl: " + std::to_string(prior_counts_.size()) +
+                                     " representatives missing from input");
+        if (!prior_fqcl_path_.empty()) prior_counts_ = PriorCounts{};
 
         if (n_below_min_length_ > 0)
             log_info("--min-length " + std::to_string(min_length_) + ": dropped " +
@@ -401,38 +556,69 @@ private:
                      std::to_string(max_length_) + " bp");
     }
 
-    void pass1_serial(const std::string& in_path) {
+    static void validate_read(const FastqRecord& rec) {
+        profile_cli::check_record(rec);
+        if (rec.seq.empty()) throw std::invalid_argument("Empty FASTQ sequence: " + rec.header);
+    }
+
+    bool retain_length(size_t length) {
+        if (length < static_cast<size_t>(min_length_)) { ++n_below_min_length_; return false; }
+        if (max_length_ && length > static_cast<size_t>(max_length_)) {
+            ++n_above_max_length_;
+            return false;
+        }
+        if (length > UINT16_MAX)
+            throw std::invalid_argument("derep supports reads up to 65535 bp after length filtering");
+        return true;
+    }
+
+    void check_oriented_bin(uint32_t id, std::string_view seq) {
+        // The raw hash is case sensitive. Keep non-ACGT bins exact-only.
+        if (errcor_.oriented_families && seq.find_first_not_of("ACGT") != std::string_view::npos)
+            arena_.eligible[id] = 0;
+    }
+
+    void store_qualities(const char* data, int length) {
+        if (errcor_.oriented_families || !length || (errcor_.quality_families && !quality_families::needs_qualities(data, length)))
+            qual_arena_.append_empty();
+        else
+            qual_arena_.append_chars(data, length);
+    }
+
+    void pass1_serial(const std::string& in_path, DamageReportSample* sample) {
         auto reader = make_fastq_reader(in_path);
         log_info("Decompression: " + std::string(reader->backend_name()));
         FastqRecord rec;
         uint64_t record_idx = 0;
 
         while (reader->read(rec)) {
+            validate_read(rec);
+            if (sample && sample->observe(rec.seq)) sample->accumulate(rec.seq, 0);
+            // Match the complete source, even rows excluded by length gates.
+            XXH128_hash_t rep{};
+            if (!prior_fqcl_path_.empty() || !fqcl_path_.empty()) rep = representative_hash(rec);
+            const uint32_t weight = prior_fqcl_path_.empty() ? 1u : consume_prior(rec, rep, record_idx);
             // Length gate: advance the physical index (emit pass re-reads by position)
             // but skip indexing so dropped reads never become a cluster representative.
-            const int Lrec = (int)rec.seq.size();
-            if (Lrec < min_length_) { ++n_below_min_length_; record_idx++; continue; }
-            if (max_length_ > 0 && Lrec > max_length_) { ++n_above_max_length_; record_idx++; continue; }
+            if (!retain_length(rec.seq.size())) {
+                if (!errcor_.mate_evidence.empty()) mate_guard_->encode(rec, rec.qual.data());
+                ++record_idx;
+                continue;
+            }
             bool is_forward = true;
             XXH128_hash_t h = compute_hash(rec.seq, is_forward);
             SequenceFingerprint fp(h, rec.seq.size());
 
             auto [it, inserted] = index_.emplace(fp, IndexEntry(record_idx));
             if (inserted) {
-                // Seed count from the explicit cluster file when available.
-                if (!prior_counts_.empty()) {
-                    uint64_t h = XXH3_64bits(rec.seq.data(), rec.seq.size());
-                    auto pit = prior_counts_.find(h);
-                    if (pit != prior_counts_.end())
-                        it->second.count = IndexEntry::narrow(pit->second);
-                }
+                it->second.count = weight;
                 if (profile_.enabled)
                     it->second.damage_score = compute_damage_score(rec.seq, profile_);
                 if (errcor_.enabled) {
                     if (is_forward) {
                         it->second.seq_id = arena_.append(rec.seq);
-                        if (!rec.qual.empty()) qual_arena_.append(rec.qual);
-                        else                   qual_arena_.append_empty();
+                        check_oriented_bin(it->second.seq_id, rec.seq);
+                        store_qualities(rec.qual.data(), static_cast<int>(rec.qual.size()));
                     } else {
                         // Store in canonical orientation so Phase 3 comparisons are correct.
                         // Sequence: reverse-complement; quality: reverse only.
@@ -445,14 +631,14 @@ private:
                         it->second.seq_id = arena_.append_chars(rc_buf_.data(), L);
                         if (!rec.qual.empty()) {
                             for (int i = 0; i < L; ++i) rc_qbuf_[i] = rec.qual[L - 1 - i];
-                            qual_arena_.append_chars(rc_qbuf_.data(), L);
+                            store_qualities(rc_qbuf_.data(), L);
                         } else {
                             qual_arena_.append_empty();
                         }
                     }
                 }
             } else {
-                it->second.count++;
+                it->second.count = IndexEntry::narrow(uint64_t(it->second.count) + weight);
                 // Maximize the ancient damage signal in the output: when a new read
                 // in this cluster carries more terminal C→T / G→A than the current
                 // representative, swap to it.  seq_id is intentionally kept pointing
@@ -465,8 +651,19 @@ private:
                     }
                 }
             }
+            if (errcor_.capture_families)
+                quality_families::add_support(capture_support_, it->second.seq_id, rec.qual.data(), rec.qual.size());
+            if (mate_guard_) {
+                mate_guard_->encode(rec, rec.qual.data());
+                mate_guard_->add(it->second.seq_id, rec.qual.data(), rec.qual.size());
+            }
+            if (evidence_) evidence_->remember(it->second.seq_id, is_forward);
             add_group_weight(it->second, record_idx);
-            if (is_forward) it->second.fwd_count++;
+            // Count replay has no historical strand histogram. Attribute the
+            // whole weight to the observed representative's orientation.
+            if (is_forward) it->second.fwd_count += weight;
+            if (!fqcl_path_.empty())
+                remember_representative(it->second, inserted, record_idx, rep);
 
             record_idx++;
             total_reads_++;
@@ -486,100 +683,127 @@ private:
     }
 
     // Byte-identical parallel variant of pass1_serial (see want_par guard).
-    void pass1_parallel(const std::string& in_path, unsigned n_threads) {
-        const size_t CHUNK = size_t{1} << 22;   // 4M records per chunk
-
-        std::vector<char>          seqbuf, qualbuf, canon, canonq;
-        std::vector<uint64_t>      off;          // n+1 prefix offsets (shared: seq==qual len)
-        std::vector<uint16_t>      len;          // n
-        std::vector<uint8_t>       hasq;         // n
-        std::vector<XXH128_hash_t> hh;           // n
-        std::vector<uint8_t>       fwd, dsc;     // n
+    void pass1_parallel(const std::string& in_path, unsigned n_threads,
+                        DamageReportSample* sample) {
+        // A report-only fit is independent of index insertion. Split the same
+        // memory budget between two slots so filling and committing one can
+        // overlap the other slot's QC and hashing. Leave one CPU to the reader.
+        const bool overlap = sample != nullptr;
+        const unsigned slots = overlap ? 2 : 1;
+        const unsigned workers = overlap ? n_threads - 1 : n_threads;
+        const size_t max_bases = ((size_t{1} << 23) + UINT16_MAX) / slots - UINT16_MAX;
+        const size_t max_rows = (size_t{1} << 17) / slots;
+        struct Batch {
+            std::vector<char> seqbuf, qualbuf;
+            std::vector<uint32_t> off, rows;
+            std::vector<XXH128_hash_t> hh, reps;
+            std::vector<uint8_t> fwd, dsc;
+            size_t sampled = 0;
+        };
+        Batch batches[2];
+        for (unsigned i = 0; i < slots; ++i) {
+            // The final record can cross the limit by at most UINT16_MAX bases.
+            batches[i].seqbuf.reserve(max_bases + UINT16_MAX);
+            if (errcor_.enabled) batches[i].qualbuf.reserve(max_bases + UINT16_MAX);
+        }
 
         auto reader = make_fastq_reader(in_path);
         log_info("Decompression: " + std::string(reader->backend_name()));
         FastqRecord rec;
         uint64_t record_idx = 0;
 
-        auto worker = [&](size_t lo, size_t hi) {
+        auto worker = [&](Batch* batch, unsigned t, size_t lo, size_t hi) {
+            auto& [seqbuf, qualbuf, off, rows, hh, reps, fwd, dsc, sampled] = *batch;
             std::vector<char> s1, s2;            // thread-local hash scratch
             for (size_t i = lo; i < hi; ++i) {
-                int L = len[i];
-                const char* sp = seqbuf.data() + off[i];
-                std::string seq(sp, static_cast<size_t>(L));
-                bool f = true;
-                hh[i]  = compute_hash_impl(seq, profile_, use_revcomp_, f, s1, s2);
-                fwd[i] = f ? 1 : 0;
+                const auto L = off[i + 1] - off[i];
+                auto* bases = seqbuf.data() + off[i];
+                const std::string_view seq(bases, L);
+                if (i < sampled) sample->accumulate(seq, t + 1);
+                bool forward = true;
+                hh[i] = compute_hash_impl(seq, profile_, use_revcomp_, forward, s1, s2);
+                fwd[i] = forward;
                 if (profile_.enabled) dsc[i] = compute_damage_score(seq, profile_);
-                char* cs = canon.data() + off[i];
-                if (f) std::memcpy(cs, sp, L);
-                else   for (int k = 0; k < L; ++k)
-                           cs[k] = static_cast<char>(
-                               lut::kCompUpper[static_cast<unsigned char>(sp[L - 1 - k])]);
-                if (hasq[i]) {
-                    const char* qp = qualbuf.data() + off[i];
-                    char* cq = canonq.data() + off[i];
-                    if (f) std::memcpy(cq, qp, L);
-                    else   for (int k = 0; k < L; ++k) cq[k] = qp[L - 1 - k];
+                // Workers own disjoint spans. Once hashed, only the canonical
+                // sequence and matching quality are used by the committer.
+                if (errcor_.enabled && !forward) {
+                    auto* qual = qualbuf.data() + off[i];
+                    std::reverse(qual, qual + L);
+                    for (size_t j = 0; j < (L + 1) / 2; ++j) {
+                        auto& a = bases[j];
+                        auto& b = bases[L - 1 - j];
+                        const char c = lut::kCompUpper[static_cast<unsigned char>(a)];
+                        a = lut::kCompUpper[static_cast<unsigned char>(b)];
+                        b = c;
+                    }
                 }
             }
         };
 
-        while (true) {
-            seqbuf.clear(); qualbuf.clear(); off.clear(); len.clear(); hasq.clear();
+        auto fill = [&](Batch& batch) {
+            auto& [seqbuf, qualbuf, off, rows, hh, reps, fwd, dsc, sampled] = batch;
+            seqbuf.clear(); qualbuf.clear(); off.clear(); rows.clear();
+            reps.clear();
+            sampled = 0;
             off.push_back(0);
             size_t n = 0;
-            while (n < CHUNK && reader->read(rec)) {
-                uint16_t L = static_cast<uint16_t>(rec.seq.size());
+            while (n < max_rows && seqbuf.size() < max_bases && reader->read(rec)) {
+                validate_read(rec);
+                const auto row = record_idx++;
+                const bool observe = sample && sample->observe(rec.seq);
+                if (!retain_length(rec.seq.size())) {
+                    if (!errcor_.mate_evidence.empty()) mate_guard_->encode(rec, rec.qual.data());
+                    // Slot zero is reserved for filtered reads on the reader.
+                    if (observe) sample->accumulate(rec.seq, 0);
+                    continue;
+                }
+                // A raw prefix remains a prefix after stable filtering.
+                if (observe) ++sampled;
+                rows.push_back(IndexEntry::narrow(row));
+                if (!fqcl_path_.empty()) reps.push_back(representative_hash(rec));
                 seqbuf.insert(seqbuf.end(), rec.seq.begin(), rec.seq.end());
-                bool hq = !rec.qual.empty();
-                if (hq) qualbuf.insert(qualbuf.end(), rec.qual.begin(), rec.qual.end());
-                else    qualbuf.insert(qualbuf.end(), rec.seq.size(), '\0');
-                len.push_back(L);
-                hasq.push_back(hq ? 1 : 0);
-                off.push_back(seqbuf.size());
+                if (mate_guard_) mate_guard_->encode(rec, rec.qual.data());
+                if (errcor_.enabled)
+                    qualbuf.insert(qualbuf.end(), rec.qual.begin(), rec.qual.end());
+                off.push_back(static_cast<uint32_t>(seqbuf.size()));
                 ++n;
             }
-            if (n == 0) break;
+            if (n == 0) return false;
+            hh.resize(n); fwd.resize(n);
+            if (profile_.enabled) dsc.resize(n);
+            return true;
+        };
 
-            hh.resize(n); fwd.resize(n); dsc.assign(n, 0);
-            canon.resize(seqbuf.size()); canonq.resize(qualbuf.size());
-
-            unsigned nw = static_cast<unsigned>(std::min<size_t>(n_threads, n));
-            std::vector<std::thread> ts; ts.reserve(nw);
-            size_t per = (n + nw - 1) / nw;
-            for (unsigned t = 0; t < nw; ++t) {
-                size_t lo = static_cast<size_t>(t) * per, hi = std::min(n, lo + per);
-                if (lo >= hi) break;
-                ts.emplace_back(worker, lo, hi);
-            }
-            for (auto& th : ts) th.join();
-
+        // Only this thread mutates the index, representatives and spill files.
+        auto commit = [&](Batch& batch) {
+            auto& [seqbuf, qualbuf, off, rows, hh, reps, fwd, dsc, sampled] = batch;
+            const size_t n = rows.size();
             for (size_t i = 0; i < n; ++i) {
-                int L = len[i];
-                // Length gate (mirrors pass1_serial): advance physical index, skip indexing.
-                // This merge loop runs single-threaded after join() -> counters need no atomic.
-                if (L < min_length_) { ++n_below_min_length_; ++record_idx; continue; }
-                if (max_length_ > 0 && L > max_length_) { ++n_above_max_length_; ++record_idx; continue; }
+                const int L = off[i + 1] - off[i];
                 SequenceFingerprint fp(hh[i], static_cast<size_t>(L));
-                auto [it, inserted] = index_.emplace(fp, IndexEntry(record_idx));
+                auto [it, inserted] = index_.emplace(fp, IndexEntry(rows[i]));
                 if (inserted) {
                     if (profile_.enabled) it->second.damage_score = dsc[i];
                     if (errcor_.enabled) {
-                        it->second.seq_id = arena_.append_chars(canon.data() + off[i], L);
-                        if (hasq[i]) qual_arena_.append_chars(canonq.data() + off[i], L);
-                        else         qual_arena_.append_empty();
+                        it->second.seq_id = arena_.append_chars(seqbuf.data() + off[i], L);
+                        check_oriented_bin(it->second.seq_id, {seqbuf.data() + off[i], size_t(L)});
+                        store_qualities(qualbuf.data() + off[i], L);
                     }
                 } else {
-                    it->second.count++;
+                    it->second.count = IndexEntry::narrow(uint64_t(it->second.count) + 1);
                     if (profile_.enabled && dsc[i] > it->second.damage_score) {
-                        it->second.record_index = IndexEntry::narrow(record_idx);
+                        it->second.record_index = rows[i];
                         it->second.damage_score = dsc[i];
                     }
                 }
-                add_group_weight(it->second, record_idx);
+                if (errcor_.capture_families)
+                    quality_families::add_support(capture_support_, it->second.seq_id, qualbuf.data() + off[i], L);
+                if (mate_guard_) mate_guard_->add(it->second.seq_id, qualbuf.data() + off[i], L);
+                if (evidence_) evidence_->remember(it->second.seq_id, fwd[i]);
+                add_group_weight(it->second, rows[i]);
                 if (fwd[i]) it->second.fwd_count++;
-                ++record_idx;
+                if (!fqcl_path_.empty())
+                    remember_representative(it->second, inserted, rows[i], reps[i]);
                 ++total_reads_;
                 if ((total_reads_ % 1000000) == 0) {
                     size_t uniq = index_.size();
@@ -589,49 +813,123 @@ private:
                               << dup_pct << "% dedup" << std::flush;
                 }
             }
+        };
+
+        // A forced-async future joins on destruction, including on partial
+        // launch or read/commit failure. Destroy it before the worker and slots.
+        std::vector<std::future<void>> tasks;
+        auto join = [&] {
+            for (auto& task : tasks) task.get();
+            tasks.clear();
+        };
+        Batch* pending = nullptr;
+        unsigned next = 0;
+        while (fill(batches[next])) {
+            join();
+            auto* batch = &batches[next];
+            const size_t n = batch->rows.size();
+            const size_t nw = std::min<size_t>(workers, n);
+            const size_t per = (n + nw - 1) / nw;
+            for (unsigned t = 0; t < nw; ++t) {
+                const size_t lo = size_t(t) * per;
+                if (lo >= n) break;
+                tasks.emplace_back(std::async(std::launch::async, worker, batch, t,
+                                             lo, std::min(n, lo + per)));
+            }
+            if (overlap) {
+                if (pending) commit(*pending);
+                pending = batch;
+                next ^= 1;
+            } else {
+                join();
+                commit(*batch);
+            }
         }
+        join();
+        if (pending) commit(*pending);
 
         std::cerr << "\r";
         log_info("Pass 1 complete: " + std::to_string(total_reads_) +
                  " reads indexed (parallel x" + std::to_string(n_threads) + ")");
     }
 
-    // Phase 3: parent-centric mismatch pattern detection.
-    // EVERY sequence is indexed as a potential parent -- there is no count floor
-    // (min_parent_count is not enforced anywhere; a previous version of this comment
-    // claimed it was). The only edge rule is that the parent must outrank the child on
-    // (count, -id), so a count-1 singleton CAN parent another count-1 singleton with a
-    // higher id. Dropping count-1 ids from the parent index would change the output.
-    // A child is absorbed unless the mismatch pattern is recurrent (SNP veto):
-    //   sig_count_weighted >= snp_min_count AND
-    //   sig_count_weighted / parent_count >= snp_threshold.
+    // Candidates need strictly greater support than their children.
     void phase3_error_correct();  // out-of-line via Phase3Runner (phase3_runner.hpp)
+
+    // Phase 3 compares the masked interiors. Rebuild every substitution in
+    // root coordinates, composing relative strand flips along the path.
+    // Each intermediate edit is synthetic. Only the last node is the child.
+    uint32_t write_edits(cf::ClusterRecord& rec, const ChildMismatch& cm,
+                         uint32_t node, bool parent_rc, bool child_rc, uint32_t mass) const {
+        const int length = arena_.length(cm.parent_id);
+        if (arena_.length(cm.child_id) != length || rec.parent_seq_len != uint32_t(length))
+            throw std::runtime_error("FQCL: unequal lengths on a substitution edge");
+        const auto [left, right] = damage_zone_bounds(length, profile_);
+        const int end = length - right;
+        auto base = [left, end](const uint8_t* packed, int pos, bool rc) {
+            const int i = rc ? left + end - 1 - pos : pos;
+            const int code = (packed[i >> 2] >> (6 - 2 * (i & 3))) & 3;
+            return static_cast<uint8_t>(rc ? (code ^ 3) : code);
+        };
+        const auto* parent = arena_.data(cm.parent_id);
+        const auto* child = arena_.data(cm.child_id);
+        int edits = 0;
+        for (int pos = left; pos < end; ++pos) {
+            const auto ref = base(parent, pos, parent_rc);
+            const auto alt = base(child, pos, child_rc);
+            if (ref == alt) continue;
+            cf::Edge edge{};
+            edge.from_node = node;
+            edge.to_node = IndexEntry::narrow(rec.edges.size() + 1);
+            edge.pos = static_cast<uint16_t>(pos);
+            edge.from_base = ref;
+            edge.to_base = alt;
+            edge.n_reads = mass;
+            if (edits == 0) edge.score = cm.lr_score;
+            rec.edges.push_back(edge);
+            node = edge.to_node;
+            ++edits;
+        }
+        if (!edits || edits != cm.hamming)
+            throw std::runtime_error("FQCL: inconsistent substitution count");
+        return node;
+    }
 
     // Build per-cluster genealogy and emit .fqcl. Must run BEFORE arena_ is freed.
     void write_fqcl_(const std::vector<IndexEntry*>& seq_entry) {
         namespace cf = fqdup::clusterfmt;
 
         const uint32_t N = static_cast<uint32_t>(arena_.size());
-        auto find_root = [&](uint32_t id) -> uint32_t {
-            while (id < fqcl_parent_chain_.size() &&
-                   fqcl_parent_chain_[id] != UINT32_MAX) {
-                id = fqcl_parent_chain_[id];
-            }
-            return id;
-        };
-
-        // Group absorbed-edge mismatches by root cluster id, preserving order
-        // (sorted by parent count desc → topological).
-        std::unordered_map<uint32_t, std::vector<size_t>> per_root;
-        per_root.reserve(fqcl_mismatches_.size() / 2 + 1);
+        // The effective root used for count accumulation can differ from
+        // the actual parent used for the alignment. Traverse the latter.
+        std::unordered_map<uint32_t, std::vector<size_t>> children;
+        children.reserve(fqcl_mismatches_.size());
+        std::vector<bool> linked(N, false);
         for (size_t i = 0; i < fqcl_mismatches_.size(); ++i) {
-            uint32_t r = find_root(fqcl_mismatches_[i].child_id);
-            per_root[r].push_back(i);
+            const auto& cm = fqcl_mismatches_[i];
+            if (cm.parent_id >= N || cm.child_id >= N || !is_error_[cm.child_id] ||
+                linked[cm.child_id])
+                throw std::runtime_error("FQCL: invalid or duplicate child");
+            linked[cm.child_id] = true;
+            children[cm.parent_id].push_back(i);
         }
+        struct Node {
+            uint32_t id;
+            size_t parent;
+            size_t mismatch;
+            uint32_t mass;
+            uint32_t terminal;
+            bool rc;
+        };
+        std::vector<Node> tree;
+        size_t visited = 0;
 
         // Build cluster_id mapping over surviving roots: dense u64 in seq_id order.
         cf::WriterMetadata meta;
         meta.tool_version  = FQDUP_VERSION;
+        if (!errcor_.mate1.empty() || !errcor_.mate_evidence.empty()) meta.tool_version += "+family-guarded";
+        else if (errcor_.oriented_families) meta.tool_version += "+family-oriented";
+        else if (errcor_.quality_families) meta.tool_version += errcor_.capture_families ? "+family-capture" : "+family-auto";
         meta.input_fastq   = fqcl_input_fastq_;
         // total_reads_ counts only indexed survivors (gates continue before the
         // increment); add length-filtered drops to report true physical input.
@@ -675,7 +973,7 @@ private:
         cf::ClusterRecord rec;
         for (uint32_t r = 0; r < N; ++r) {
             if (is_error_[r]) continue;             // absorbed root
-            if (!seq_entry[r]) continue;            // no surviving entry pointer
+            if (!seq_entry[r]) throw std::runtime_error("FQCL: missing root entry");
             const IndexEntry* e = seq_entry[r];
 
             // v2: emit every surviving root, including pure singletons.
@@ -686,7 +984,7 @@ private:
             rec.cluster_id     = cluster_id++;
             rec.flags          = cf::kFlagHasMemberIds;
             rec.n_members      = static_cast<uint32_t>(e->count);
-            rec.n_after_damage = static_cast<uint32_t>(e->count);
+            rec.n_after_damage = 1;
             rec.parent_seq_len = L;
             rec.parent_seq.assign(arena_.data(r), arena_.data(r) + nbytes);
             rec.parent_qual.clear();
@@ -696,64 +994,45 @@ private:
             std::memset(rec.damage.term_5, 0, cf::kTermWindow);
             std::memset(rec.damage.term_3, 0, cf::kTermWindow);
 
-            // Always record the root's seq_id as the first member (node 0 = root).
-            rec.member_ids.push_back(std::to_string(r));
-
-            auto it = per_root.find(r);
-            if (it != per_root.end()) {
-                // Mismatch positions are interior-relative; lift to full-read coords.
-                auto [k5_off, k3_off] = damage_zone_bounds(L, profile_);
-                (void)k3_off;
-                const uint16_t k5u = static_cast<uint16_t>(k5_off);
-
-                // Map seq_id → local node index. Node 0 = root.
-                std::unordered_map<uint32_t, uint32_t> node_of;
-                node_of.reserve(it->second.size() + 1);
-                node_of[r] = 0;
-
-                for (size_t midx : it->second) {
-                    const ChildMismatch& cm = fqcl_mismatches_[midx];
-                    auto pit = node_of.find(cm.parent_id);
-                    if (pit == node_of.end()) continue;  // orphan (shouldn't happen)
-                    uint32_t parent_node = pit->second;
-                    uint32_t child_node  = static_cast<uint32_t>(node_of.size());
-                    node_of[cm.child_id] = child_node;
-                    // Record the absorbed child's seq_id so callers can enumerate
-                    // every read that ended up under this root (singletons remain
-                    // implicit: any seq_id never listed in any cluster's member_ids
-                    // is a true unabsorbed singleton).
-                    rec.member_ids.push_back(std::to_string(cm.child_id));
-
-                    cf::Edge ed{};
-                    ed.from_node = parent_node;
-                    ed.to_node   = child_node;
-                    ed.pos       = static_cast<uint16_t>(cm.mismatch_pos + k5u);
-                    ed.from_base = cm.parent_base;
-                    ed.to_base   = cm.alt_base;
-                    ed.n_reads   = static_cast<uint32_t>(
-                        cm.child_id < fqcl_parent_chain_.size() ? 1u : 1u);
-                    ed.score     = cm.lr_score;
-                    rec.edges.push_back(ed);
-
-                    // H=2: emit a second edit hanging off the same child node.
-                    if (cm.hamming == 2) {
-                        uint32_t aux_node = static_cast<uint32_t>(node_of.size());
-                        cf::Edge ed2{};
-                        ed2.from_node = child_node;
-                        ed2.to_node   = aux_node;
-                        ed2.pos       = static_cast<uint16_t>(cm.mismatch_pos2 + k5u);
-                        ed2.from_base = cm.parent_base2;
-                        ed2.to_base   = cm.alt_base2;
-                        ed2.n_reads   = 1u;
-                        rec.edges.push_back(ed2);
-                        // aux_node has no real seq_id — leave it out of node_of.
+            rec.member_ids.push_back(representative_id(fqcl_reps_.at(r)));
+            if (children.find(r) != children.end()) {
+                tree.clear();
+                tree.push_back({r, 0, 0, fqcl_weights_.at(r), 0, false});
+                for (size_t p = 0; p < tree.size(); ++p) {
+                    auto it = children.find(tree[p].id);
+                    if (it == children.end()) continue;
+                    for (size_t idx : it->second) {
+                        const auto& cm = fqcl_mismatches_[idx];
+                        const bool rc = tree[p].rc != cm.child_rc;
+                        tree.push_back({cm.child_id, p, idx, fqcl_weights_.at(cm.child_id), 0, rc});
                     }
                 }
+                // Children follow parents, so reverse order sums full subtrees.
+                for (size_t i = tree.size() - 1; i > 0; --i) {
+                    auto& mass = tree[tree[i].parent].mass;
+                    mass = IndexEntry::narrow(uint64_t(mass) + tree[i].mass);
+                }
+                if (tree.front().mass != rec.n_members)
+                    throw std::runtime_error("FQCL: inconsistent cluster mass");
+                rec.n_after_damage = IndexEntry::narrow(tree.size());
+                for (size_t i = 1; i < tree.size(); ++i) {
+                    auto& child = tree[i];
+                    const auto& parent = tree[child.parent];
+                    const auto& cm = fqcl_mismatches_[child.mismatch];
+                    child.terminal = write_edits(rec, cm, parent.terminal, parent.rc,
+                                                 child.rc, child.mass);
+                    if (cm.child_rc) rec.flags |= cf::kFlagRevcompUsed;
+                    rec.member_ids.push_back(std::to_string(child.id) + "@" +
+                                             std::to_string(child.terminal));
+                }
             }
+            visited += rec.n_after_damage;
 
             writer.write_cluster(rec);
         }
 
+        if (visited != N)
+            throw std::runtime_error("FQCL: orphaned or cyclic correction history");
         writer.close();
         log_info("Cluster-format file written: " + fqcl_path_ +
                  " (" + std::to_string(writer.n_clusters()) + " clusters; "
@@ -762,6 +1041,8 @@ private:
         // Free temporaries.
         std::vector<ChildMismatch>().swap(fqcl_mismatches_);
         std::vector<uint32_t>().swap(fqcl_parent_chain_);
+        std::vector<XXH128_hash_t>().swap(fqcl_reps_);
+        std::vector<uint32_t>().swap(fqcl_weights_);
     }
 
     void pass2(const std::string& in_path,
@@ -822,18 +1103,8 @@ private:
             }
         }
 
-        // 24 B, was 40 B. Pass 2 reserves index_.size() of these -- capacity is one per
-        // UNIQUE READ, not per surviving read (error reads are filtered on push_back, so
-        // size() ends up smaller than capacity). The width is therefore multiplied by
-        // ~3e8 on a production library: 12.0 GB -> 7.2 GB of reserved capacity. That is
-        // an allocation-size saving; it bounds, but does not by itself prove, the change
-        // in process peak RSS.
-        // Only these four values are consumed: the two hash halves for the cluster TSV,
-        // record_index to match the stream, and count. SequenceFingerprint::seq_len was
-        // carried but never read — the TSV prints rec.seq.size(), re-read from the record.
-        // record_index and count are uint32 in IndexEntry (commit 00288f8) and are copied
-        // from it, so narrowing here stores the same values; IndexEntry::kMaxRecords makes
-        // an over-range input a loud error rather than a wrap.
+        // Only the count report needs the 128-bit hash. With FASTQ-only
+        // output, collect and sort just the physical input row numbers.
         struct WriteEntry {
             uint64_t hash_lo;
             uint64_t hash_hi;
@@ -843,10 +1114,13 @@ private:
         static_assert(sizeof(WriteEntry) == 24, "WriteEntry must stay 24 B: it is "
                                                 "reserved once per unique read");
         std::vector<WriteEntry> records_to_write;
-        records_to_write.reserve(index_.size());
+        std::vector<uint32_t> selected;
+        if (write_clusters_) records_to_write.reserve(index_.size());
+        else selected.reserve(index_.size());
         index_.for_each([&](const SequenceFingerprint& fingerprint,
                             const IndexEntry& entry) {
             if (!is_error_.empty() && is_error_[entry.seq_id]) return;
+            if (!write_clusters_) { selected.push_back(entry.record_index); return; }
             records_to_write.push_back({fingerprint.hash_lo, fingerprint.hash_hi,
                                         entry.record_index, entry.count});
         });
@@ -854,7 +1128,8 @@ private:
                   [](const WriteEntry& a, const WriteEntry& b) {
                       return a.record_index < b.record_index;
                   });
-        const size_t n_to_write = records_to_write.size();
+        std::sort(selected.begin(), selected.end());
+        const size_t n_to_write = write_clusters_ ? records_to_write.size() : selected.size();
         n_unique_clusters_ = n_to_write;
 
         // Free index_ and is_error_ — no longer needed; records_to_write has everything.
@@ -880,9 +1155,13 @@ private:
         size_t next_write = 0;
 
         while (reader->read(rec)) {
+            validate_read(rec);
+            if (evidence_ && rec.seq.size() >= size_t(min_length_) &&
+                (!max_length_ || rec.seq.size() <= size_t(max_length_)))
+                evidence_->observe(rec.seq, rec.qual);
             if (next_write < n_to_write &&
-                records_to_write[next_write].record_index == record_idx) {
-                const WriteEntry& entry = records_to_write[next_write];
+                (write_clusters_ ? records_to_write[next_write].record_index
+                                 : selected[next_write]) == record_idx) {
                 writer.write(rec);
                 if (do_split) {
                     float llr = split_model_.score(rec.seq);
@@ -894,6 +1173,7 @@ private:
                 }
 
                 if (cluster_gz) {
+                    const auto& entry = records_to_write[next_write];
                     if (gzprintf(cluster_gz, "%016lx%016lx\t%lu\t%lu\n",
                                  static_cast<unsigned long>(entry.hash_hi),
                                  static_cast<unsigned long>(entry.hash_lo),
@@ -904,6 +1184,7 @@ private:
                 }
 #ifdef HAVE_BGZF
                 else if (cluster_bgz) {
+                    const auto& entry = records_to_write[next_write];
                     char buf[80];
                     int n = std::snprintf(buf, sizeof(buf), "%016lx%016lx\t%lu\t%lu\n",
                                           static_cast<unsigned long>(entry.hash_hi),
@@ -925,6 +1206,12 @@ private:
             record_idx++;
         }
 
+        writer.close();
+        if (writer_dam) writer_dam->close();
+        if (writer_und) writer_und->close();
+        if (written != n_to_write ||
+            record_idx != total_reads_ + n_below_min_length_ + n_above_max_length_)
+            throw std::runtime_error("Incomplete derep replay, input or representative count changed");
         if (cluster_gz && gzclose(cluster_gz) != Z_OK)
             throw std::runtime_error("gzclose failed writing cluster file");
 #ifdef HAVE_BGZF
@@ -932,6 +1219,7 @@ private:
             throw std::runtime_error("bgzf_close failed writing cluster file");
 #endif
         std::cerr << "\r";
+        if (evidence_) evidence_->finish();
         log_info("Pass 2 complete: " + std::to_string(written) + " unique reads written");
     }
 
@@ -947,7 +1235,12 @@ private:
 
         if (errcor_.enabled) {
             size_t output = n_unique_clusters_;
-            log_info("PCR error sequences removed: " + std::to_string(errcor_absorbed_) +
+            if (errcor_.oriented_families)
+                log_info("Oriented bins absorbed: " + std::to_string(errcor_absorbed_));
+            else if (errcor_.quality_families)
+                log_info("Quality family sequences removed: " + std::to_string(errcor_absorbed_));
+            else
+                log_info("PCR error sequences removed: " + std::to_string(errcor_absorbed_) +
                      " (snp_threshold=" + std::to_string(errcor_.snp_threshold) +
                      ", snp_min_count=" + std::to_string(errcor_.snp_min_count) + ")");
             log_info("Output sequences: " + std::to_string(output));
@@ -979,13 +1272,19 @@ private:
     std::string library_type_resolved_;
     std::vector<ChildMismatch> fqcl_mismatches_;
     std::vector<uint32_t>      fqcl_parent_chain_;
+    std::vector<XXH128_hash_t> fqcl_reps_;
+    std::vector<uint32_t>      fqcl_weights_;  // group mass before correction
+    std::string                rep_scratch_;
 
     fqdup::derep_detail::ShardedIndex<SequenceFingerprint, IndexEntry,
                                       SequenceFingerprintHash> index_;
 
     // Phase 3 error correction state (populated only when errcor_.enabled)
     SeqArena          arena_;
+    std::unique_ptr<MateGuard> mate_guard_;
+    std::vector<uint64_t> capture_support_;
     QualArena         qual_arena_;
+    std::unique_ptr<capture_evidence::Report> evidence_;
     std::vector<bool> is_error_;
 
     // Reusable scratch buffers for allocation-free damage masking/hashing.
@@ -1010,7 +1309,8 @@ private:
         if (group_counts_.empty()) return;
         entry.count = IndexEntry::narrow(uint64_t(entry.count) + group_counts_.at(row) - 1);
     }
-    ska::flat_hash_map<uint64_t, uint32_t> prior_counts_;
+    using PriorCounts = ska::flat_hash_map<SequenceFingerprint, uint32_t, SequenceFingerprintHash>;
+    PriorCounts prior_counts_;
 
     // Optional split outputs: damaged / undamaged reads (LLR threshold = 0).
     std::string out_damaged_path_;
@@ -1073,7 +1373,8 @@ private:
         // run that OOMed anyway, which is the one thing this guard exists to prevent.
         const bool rescue = errcor_.rescue_indels && !errcor_.legacy_veto &&
                             errcor_.empirical;
-        const uint64_t per_read = 32ull + (rescue ? 8ull : 0ull);
+        const uint64_t per_read = evidence_ ? 256ull : mate_guard_ ? 104ull : errcor_.capture_families ? 128ull :
+                                  errcor_.quality_families ? 96ull : 32ull + (rescue ? 8ull : 0ull);
         const double rss_gb = static_cast<double>(rss_kb) * 1024.0 / kGiB;
         const double hwm_gb = static_cast<double>(hwm_kb) * 1024.0 / kGiB;
         const double p3_gb  = rss_gb + static_cast<double>(N * per_read) / kGiB;
@@ -1098,6 +1399,9 @@ private:
     }
 
 public:
+    void set_evidence(const std::string& path) {
+        if (!path.empty()) evidence_ = std::make_unique<capture_evidence::Report>(path);
+    }
     void set_max_mem(double gb) { max_mem_gb_ = gb; }
     void set_group_counts(std::vector<uint32_t> counts) { group_counts_ = std::move(counts); }
 
@@ -1124,7 +1428,63 @@ private:
 // Phase3Runner needs the complete DerepEngine type; include after the class,
 // then define the thin wrapper. Body remains byte-identical (baseline af3ac4e1).
 #include "derep_detail/phase3_runner.hpp"
-void DerepEngine::phase3_error_correct() { Phase3Runner(*this).run(); }
+void DerepEngine::phase3_error_correct() {
+    if (!errcor_.quality_families) {
+        Phase3Runner(*this).run();
+        return;
+    }
+    if (profile_.enabled || arena_.size() > UINT32_MAX)
+        throw std::runtime_error("Automatic families require unmasked reads and 32-bit group IDs");
+    const auto n = arena_.size();
+    std::vector<IndexEntry*> entries(n, nullptr);
+    index_.for_each([&](const SequenceFingerprint&, IndexEntry& e) {
+        entries.at(e.seq_id) = &e;
+    });
+    is_error_.assign(n, false);
+    std::vector<quality_families::Link> links(n);
+    if (errcor_.oriented_families)
+        oriented::resolve(arena_, entries, errcor_.threads, links);
+    else
+        quality_families::resolve(arena_, qual_arena_, entries, use_revcomp_, errcor_.threads, links,
+                              errcor_.capture_families ? &capture_support_ : nullptr);
+    if (mate_guard_) {
+        auto kept = mate_guard_->refine(arena_, entries, links);
+        log_info("Mate-supported bins retained: " + std::to_string(kept));
+        mate_guard_.reset();
+    }
+    std::vector<uint64_t>().swap(capture_support_);
+    for (uint32_t i = 0; i < n; ++i) {
+        const auto& edge = links[i];
+        if (!edge.distance) continue;
+        auto& root = *entries.at(edge.parent);
+        if ((!errcor_.oriented_families && (entries[i]->count != 1 || root.count < 2)) ||
+            links[edge.parent].distance || edge.parent == i)
+            throw std::runtime_error("Invalid automatic family graph");
+        root.count = IndexEntry::narrow(uint64_t(root.count) + entries[i]->count);
+        is_error_[i] = true;
+        ++errcor_absorbed_;
+        if (!fqcl_path_.empty()) {
+            ChildMismatch cm{};
+            cm.parent_id = edge.parent;
+            cm.child_id = i;
+            cm.child_rc = edge.reverse;
+            cm.hamming = edge.distance;
+            cm.lr_score = edge.log_bf;
+            fqcl_mismatches_.push_back(cm);
+        }
+    }
+    if (errcor_.oriented_families)
+        log_info("Oriented families: " + std::to_string(errcor_absorbed_) + " exact bins assigned");
+    else log_info("Automatic families: " + std::to_string(errcor_absorbed_) + " singletons assigned to repeated templates");
+    if (!fqcl_path_.empty()) write_fqcl_(entries);
+    if (evidence_) {
+        std::vector<quality_families::Link>().swap(links);
+        std::vector<IndexEntry*>().swap(entries);
+        auto conflicts = evidence_->prepare(arena_, is_error_, use_revcomp_);
+        log_info("Capture evidence: excluded " + std::to_string(conflicts) +
+                 " exact groups with inconsistent strand assignments");
+    }
+}
 
 }  // anonymous namespace
 
@@ -1152,6 +1512,7 @@ int derep_main(int argc, char** argv) try {
     errcor.enabled = true;
     bool bucket_cap_explicit  = false;   // default on: aDNA primary use case
 
+    std::string family_model, incompatible_model_flag, evidence_path;
     bool   damage_auto    = false;  // default off: damage-aware hashing distorts
                                     // downstream damage analysis (e.g. deamination fit) when
                                     // run on fqdup output. Use --damage-auto explicitly.
@@ -1165,6 +1526,11 @@ int derep_main(int argc, char** argv) try {
     DamageClipPolicy damage_clip_policy = DamageClipPolicy::ReportOnly;
     taph::SampleDamageProfile::LibraryType forced_library_type =
         taph::SampleDamageProfile::LibraryType::UNKNOWN;  // auto-detect by default
+    auto amplitude = [](const std::string& value) {
+        const double x = profile_cli::number(value);
+        if (x < 0 || x > 1) throw std::invalid_argument("--damage-dmax must be in [0,1]");
+        return x;
+    };
     double damage_dmax5   = -1.0;
     double damage_dmax3   = -1.0;
     double damage_lambda5 = 0.5;
@@ -1178,6 +1544,11 @@ int derep_main(int argc, char** argv) try {
 
     for (int i = 1; i < argc; ++i) {
         std::string arg(argv[i]);
+        if (arg.rfind("--errcor-", 0) == 0 || arg.rfind("--b1-", 0) == 0 ||
+            arg.rfind("--b3-", 0) == 0 || arg.rfind("--pcr-", 0) == 0 ||
+            arg == "--no-b1-damage-adjust" || arg == "--protect-transversions" ||
+            arg == "--no-error-correct")
+            incompatible_model_flag = arg;
         if (arg == "-h" || arg == "--help") {
             fqdup::command_help(std::cout, "derep", false);
             return 0;
@@ -1198,13 +1569,13 @@ int derep_main(int argc, char** argv) try {
         } else if (arg == "--out-undamaged" && i + 1 < argc) {
             out_undamaged_path = argv[++i];
         } else if (arg == "--split-threshold" && i + 1 < argc) {
-            split_threshold = std::stof(argv[++i]);
+            split_threshold = profile_cli::number(argv[++i]);
         } else if (arg == "--min-length" && i + 1 < argc) {
-            min_length = std::stoi(argv[++i]);
+            min_length = profile_cli::integer(argv[++i]);
         } else if (arg == "--max-length" && i + 1 < argc) {
-            max_length = std::stoi(argv[++i]);
+            max_length = profile_cli::integer(argv[++i]);
         } else if (arg == "--max-mem" && i + 1 < argc) {
-            max_mem_gb = std::stod(argv[++i]);
+            max_mem_gb = profile_cli::number(argv[++i]);
         } else if (arg == "--split-model" && i + 1 < argc) {
             std::string m(argv[++i]);
             if      (m == "auto")     split_model_mode = SplitModelMode::Auto;
@@ -1219,6 +1590,27 @@ int derep_main(int argc, char** argv) try {
             fqcl_path = argv[++i];
         } else if (arg == "--no-revcomp") {
             use_revcomp = false;
+        } else if (arg == "--capture-evidence") {
+            if (!evidence_path.empty() || ++i >= argc || !argv[i][0] || argv[i][0] == '-')
+                throw std::invalid_argument("Provide --capture-evidence once with a TSV file path");
+            evidence_path = argv[i];
+            if (output_wants_gzip(evidence_path))
+                throw std::invalid_argument("--capture-evidence writes plain TSV, use an uncompressed file path");
+        } else if (arg == "--evidence") {
+            if (!errcor.mate_evidence.empty() || ++i >= argc || !argv[i][0] || argv[i][0] == '-')
+                throw std::invalid_argument("Provide --evidence once with the evidence.bin file from merge");
+            errcor.mate_evidence = argv[i];
+        } else if (arg == "--mate1" || arg == "--mate2") {
+            auto& path = arg == "--mate1" ? errcor.mate1 : errcor.mate2;
+            if (!path.empty() || ++i >= argc || !argv[i][0] || argv[i][0] == '-')
+                throw std::invalid_argument("Provide " + arg + " once with a FASTQ path");
+            path = argv[i];
+        } else if (arg == "--family-model") {
+            if (!family_model.empty() || ++i >= argc)
+                throw std::invalid_argument("Provide --family-model once with standard, auto, capture, oriented or guarded");
+            family_model = argv[i];
+            if (family_model != "standard" && family_model != "auto" && family_model != "capture" && family_model != "oriented" && family_model != "guarded")
+                throw std::invalid_argument("--family-model must be standard, auto, capture, oriented or guarded");
         } else if (arg == "--error-correct") {
             errcor.enabled = true;
         } else if (arg == "--no-error-correct") {
@@ -1226,39 +1618,39 @@ int derep_main(int argc, char** argv) try {
         } else if (arg == "--no-b1-damage-adjust") {
             errcor.b1_damage_adjust = false;
         } else if (arg == "--b1-kappa-min" && i + 1 < argc) {
-            errcor.b1_kappa_min = std::stod(argv[++i]);
+            errcor.b1_kappa_min = profile_cli::number(argv[++i]);
             if (errcor.b1_kappa_min < 0.0) {
                 std::cerr << "Error: --b1-kappa-min must be >= 0, got " << errcor.b1_kappa_min << "\n";
                 return 1;
             }
         } else if (arg == "--b1-cs-min-total" && i + 1 < argc) {
-            long v = std::stol(argv[++i]);
+            long v = profile_cli::integer(argv[++i], 0, UINT32_MAX);
             if (v < 1) {
                 std::cerr << "Error: --b1-cs-min-total must be >= 1, got " << v << "\n";
                 return 1;
             }
             errcor.b1_cs_min_total = static_cast<uint32_t>(v);
         } else if (arg == "--errcor-snp-threshold" && i + 1 < argc) {
-            errcor.snp_threshold = std::stod(argv[++i]);
+            errcor.snp_threshold = profile_cli::number(argv[++i]);
         } else if (arg == "--errcor-snp-min-count" && i + 1 < argc) {
-            long v = std::stol(argv[++i]);
+            long v = profile_cli::integer(argv[++i], 0, UINT32_MAX);
             if (v < 0) { std::cerr << "Error: --errcor-snp-min-count must be >= 0, got " << v << "\n"; return 1; }
             errcor.snp_min_count = static_cast<uint32_t>(v);
         } else if (arg == "--errcor-bucket-cap" && i + 1 < argc) {
-            long v = std::stol(argv[++i]);
+            long v = profile_cli::integer(argv[++i], 0, UINT32_MAX);
             if (v < 0) { std::cerr << "Error: --errcor-bucket-cap must be >= 0 (0 = unlimited), got " << v << "\n"; return 1; }
             errcor.bucket_cap = static_cast<uint32_t>(v);
             bucket_cap_explicit = true;
         } else if (arg == "--errcor-bucket-cap-lowcomplexity") {
             errcor.bucket_cap_lowcomplexity_only = true;
         } else if (arg == "--errcor-bucket-cap-complexity-frac" && i + 1 < argc) {
-            errcor.bucket_cap_complexity_frac = std::stod(argv[++i]);
+            errcor.bucket_cap_complexity_frac = profile_cli::number(argv[++i]);
         } else if (arg == "--errcor-snp-cutoff" && i + 1 < argc) {
-            long v = std::stol(argv[++i]);
+            long v = profile_cli::integer(argv[++i], 0, UINT32_MAX);
             if (v < 1) { std::cerr << "Error: --errcor-snp-cutoff must be >= 1, got " << v << "\n"; return 1; }
             errcor.snp_low_cov_cutoff = static_cast<uint32_t>(v);
         } else if (arg == "--errcor-snp-factor" && i + 1 < argc) {
-            errcor.snp_low_cov_factor = std::stod(argv[++i]);
+            errcor.snp_low_cov_factor = profile_cli::number(argv[++i]);
         } else if (arg == "--errcor-empirical") {
             errcor.empirical   = true;
             errcor.legacy_veto = false;
@@ -1271,37 +1663,37 @@ int derep_main(int argc, char** argv) try {
         } else if (arg == "--errcor-rescue-indels") {
             errcor.rescue_indels = true;
         } else if (arg == "--rescue-min-hits" && i + 1 < argc) {
-            int v = std::stoi(argv[++i]);
+            int v = profile_cli::integer(argv[++i]);
             if (v < 1) { std::cerr << "Error: --rescue-min-hits must be >= 1, got " << v << "\n"; return 1; }
             errcor.rescue_min_hits = v;
         } else if (arg == "--rescue-topk" && i + 1 < argc) {
-            int v = std::stoi(argv[++i]);
+            int v = profile_cli::integer(argv[++i]);
             if (v < 1) { std::cerr << "Error: --rescue-topk must be >= 1, got " << v << "\n"; return 1; }
             errcor.rescue_topk = static_cast<uint32_t>(v);
         } else if (arg == "--rescue-bundle-hot" && i + 1 < argc) {
-            int v = std::stoi(argv[++i]);
+            int v = profile_cli::integer(argv[++i]);
             if (v < 2) { std::cerr << "Error: --rescue-bundle-hot must be >= 2, got " << v << "\n"; return 1; }
             errcor.rescue_bundle_hot = static_cast<uint32_t>(v);
         } else if (arg == "--rescue-hash-hot" && i + 1 < argc) {
-            int v = std::stoi(argv[++i]);
+            int v = profile_cli::integer(argv[++i]);
             if (v < 1) { std::cerr << "Error: --rescue-hash-hot must be >= 1, got " << v << "\n"; return 1; }
             errcor.rescue_hash_hot = static_cast<uint32_t>(v);
         } else if (arg == "--rescue-alpha-ins" && i + 1 < argc) {
-            errcor.rescue_alpha_ins = std::stod(argv[++i]);
+            errcor.rescue_alpha_ins = profile_cli::number(argv[++i]);
         } else if (arg == "--rescue-alpha-del" && i + 1 < argc) {
-            errcor.rescue_alpha_del = std::stod(argv[++i]);
+            errcor.rescue_alpha_del = profile_cli::number(argv[++i]);
         } else if (arg == "--rescue-mask-bonus" && i + 1 < argc) {
-            errcor.rescue_mask_bonus = std::stod(argv[++i]);
+            errcor.rescue_mask_bonus = profile_cli::number(argv[++i]);
         } else if (arg == "--b3-disable") {
             errcor.b3_enabled = false;
         } else if (arg == "--b3-min-n-elig" && i + 1 < argc) {
-            errcor.b3_min_n_elig = std::stoi(argv[++i]);
+            errcor.b3_min_n_elig = profile_cli::integer(argv[++i]);
         } else if (arg == "--b3-min-mass" && i + 1 < argc) {
-            errcor.b3_min_mass = static_cast<float>(std::stod(argv[++i]));
+            errcor.b3_min_mass = static_cast<float>(profile_cli::number(argv[++i]));
         } else if (arg == "--b3-deam-threshold" && i + 1 < argc) {
-            errcor.b3_deam_threshold = static_cast<float>(std::stod(argv[++i]));
+            errcor.b3_deam_threshold = static_cast<float>(profile_cli::number(argv[++i]));
         } else if (arg == "--b3-max-hamming" && i + 1 < argc) {
-            int v = std::stoi(argv[++i]);
+            int v = profile_cli::integer(argv[++i]);
             if (v < 3 || v > fqdup::b3::kMaxDiffs) {
                 std::cerr << "Error: --b3-max-hamming must be 3.." << fqdup::b3::kMaxDiffs
                           << ", got " << v << "\n";
@@ -1309,9 +1701,9 @@ int derep_main(int argc, char** argv) try {
             }
             errcor.b3_max_hamming = v;
         } else if (arg == "--b3-count-ratio" && i + 1 < argc) {
-            errcor.b3_count_ratio = std::stod(argv[++i]);
+            errcor.b3_count_ratio = profile_cli::number(argv[++i]);
         } else if ((arg == "-p" || arg == "--threads") && i + 1 < argc) {
-            int v = std::stoi(argv[++i]);
+            int v = profile_cli::integer(argv[++i]);
             if (v < 0) { std::cerr << "Error: " << arg << " must be >= 0 (0 = auto), got " << v << "\n"; return 1; }
             errcor.threads = static_cast<unsigned>(v);
         } else if (arg == "--library-type" && i + 1 < argc) {
@@ -1333,33 +1725,33 @@ int derep_main(int argc, char** argv) try {
             std::string v = argv[++i];
             auto comma = v.find(',');
             if (comma != std::string::npos) {
-                damage_dmax5 = std::stod(v.substr(0, comma));
-                damage_dmax3 = std::stod(v.substr(comma + 1));
+                damage_dmax5 = amplitude(v.substr(0, comma));
+                damage_dmax3 = amplitude(v.substr(comma + 1));
             } else {
-                damage_dmax5 = damage_dmax3 = std::stod(v);
+                damage_dmax5 = damage_dmax3 = amplitude(v);
             }
         } else if (arg == "--damage-dmax5" && i + 1 < argc) {
-            damage_dmax5 = std::stod(argv[++i]);
+            damage_dmax5 = amplitude(argv[++i]);
         } else if (arg == "--damage-dmax3" && i + 1 < argc) {
-            damage_dmax3 = std::stod(argv[++i]);
+            damage_dmax3 = amplitude(argv[++i]);
         } else if (arg == "--damage-lambda" && i + 1 < argc) {
-            damage_lambda5 = damage_lambda3 = std::stod(argv[++i]);
+            damage_lambda5 = damage_lambda3 = profile_cli::number(argv[++i]);
         } else if (arg == "--damage-lambda5" && i + 1 < argc) {
-            damage_lambda5 = std::stod(argv[++i]);
+            damage_lambda5 = profile_cli::number(argv[++i]);
         } else if (arg == "--damage-lambda3" && i + 1 < argc) {
-            damage_lambda3 = std::stod(argv[++i]);
+            damage_lambda3 = profile_cli::number(argv[++i]);
         } else if (arg == "--damage-bg" && i + 1 < argc) {
-            damage_bg = std::stod(argv[++i]);
+            damage_bg = profile_cli::number(argv[++i]);
         } else if (arg == "--mask-threshold" && i + 1 < argc) {
-            mask_threshold = std::stod(argv[++i]);
+            mask_threshold = profile_cli::number(argv[++i]);
         } else if (arg == "--pcr-cycles" && i + 1 < argc) {
-            pcr_cycles = std::stoi(argv[++i]);
+            pcr_cycles = profile_cli::integer(argv[++i]);
         } else if (arg == "--pcr-efficiency" && i + 1 < argc) {
-            pcr_efficiency = std::stod(argv[++i]);
+            pcr_efficiency = profile_cli::number(argv[++i]);
         } else if (arg == "--pcr-error-rate" && i + 1 < argc) {
-            pcr_phi = std::stod(argv[++i]);
+            pcr_phi = profile_cli::number(argv[++i]);
         } else if (arg == "--damage-deam-sample" && i + 1 < argc) {
-            long long v = std::stoll(argv[++i]);
+            long long v = profile_cli::integer(argv[++i], 0, INT64_MAX);
             if (v < 0) {
                 std::cerr << "Error: --damage-deam-sample must be >= 0 (0 = scan all), got "
                           << v << "\n";
@@ -1367,7 +1759,7 @@ int derep_main(int argc, char** argv) try {
             }
             damage_deam_max_reads = static_cast<int64_t>(v);
         } else if (arg == "--damage-scan" && i + 1 < argc) {
-            long long v = std::stoll(argv[++i]);
+            long long v = profile_cli::integer(argv[++i], 0, INT64_MAX);
             if (v < 0) {
                 std::cerr << "Error: --damage-scan must be >= 0 (0 = scan all), got "
                           << v << "\n";
@@ -1392,22 +1784,11 @@ int derep_main(int argc, char** argv) try {
         }
     }
 
-    if (build_extensions || !extensions.empty()) {
-        // Grouping replaces in_path with a temporary file. Protect the original
-        // inputs before that substitution, including symlinks and hard links.
-        for (const auto* output : {&out_path, &cluster_path, &fqcl_path,
-                                   &out_damaged_path, &out_undamaged_path}) {
-            if (output->empty() || !std::filesystem::exists(*output)) continue;
-            if (std::filesystem::equivalent(*output, in_path) ||
-                (!extensions.empty() && std::filesystem::equivalent(*output, extensions)))
-                throw std::invalid_argument("Output would overwrite an input file: " + *output);
-        }
-    }
     if (build_extensions && !extensions.empty())
         throw std::invalid_argument("Choose either --extend or --extended FILE");
     if ((build_extensions || !extensions.empty()) && !prior_fqcl_path.empty())
         throw std::invalid_argument("Extension groups already provide counts. Use --prior-fqcl only with plain derep.");
-    if (out_path.empty() && out_damaged_path.empty() && out_undamaged_path.empty())
+    if (out_path.empty() && (!out_damaged_path.empty() || !out_undamaged_path.empty()))
         out_path = "/dev/null";  // allow omitting -o when only split outputs wanted
     if (in_path.empty() || out_path.empty()) {
         std::cerr << "Error: Missing required arguments (-i and -o)\n\n";
@@ -1467,27 +1848,70 @@ int derep_main(int argc, char** argv) try {
                   << errcor.snp_threshold << "\n";
         return 1;
     }
-    // damage_dmax sentinel is -1.0 (not set); only validate explicitly-set values (> -0.5)
-    if (damage_dmax5 > -0.5 && (damage_dmax5 < 0.0 || damage_dmax5 > 1.0)) {
-        std::cerr << "Error: --damage-dmax5 must be in [0, 1], got " << damage_dmax5 << "\n";
-        return 1;
-    }
-    if (damage_dmax3 > -0.5 && (damage_dmax3 < 0.0 || damage_dmax3 > 1.0)) {
-        std::cerr << "Error: --damage-dmax3 must be in [0, 1], got " << damage_dmax3 << "\n";
-        return 1;
-    }
-    if (damage_dmax5 > 1.0 || damage_dmax3 > 1.0) {
-        std::cerr << "Error: --damage-dmax values must be <= 1.0\n";
-        return 1;
-    }
+    const bool manual_damage = damage_dmax5 >= 0 || damage_dmax3 >= 0;
+    if (manual_damage && !damage_auto)
+        throw std::invalid_argument("--damage-dmax overrides require --damage collapse");
+    if (max_mem_gb < 0 || damage_bg < 0 || damage_bg > 1)
+        throw std::invalid_argument("Require --max-mem >= 0 and --damage-bg in [0,1]");
     if (damage_lambda5 <= 0.0 || damage_lambda3 <= 0.0) {
         std::cerr << "Error: --damage-lambda values must be > 0\n";
         return 1;
     }
 
+    if (errcor.rescue_min_hits > UINT16_MAX || errcor.rescue_alpha_ins < 0 ||
+        errcor.rescue_alpha_del < 0 || errcor.b3_deam_threshold < 0 ||
+        errcor.b3_deam_threshold > 1 || errcor.b3_min_mass < 0 || errcor.b3_count_ratio <= 0)
+        throw std::invalid_argument("Invalid indel rescue or B3 parameter");
+    const bool saved_mates = !errcor.mate_evidence.empty();
+    if (saved_mates && (!errcor.mate1.empty() || !errcor.mate2.empty()))
+        throw std::invalid_argument("Choose --evidence or --mate1 and --mate2");
+    if (family_model.empty())
+        family_model = !saved_mates && errcor.mate1.empty() && errcor.mate2.empty() ? "standard" : "guarded";
+    errcor.quality_families = family_model != "standard";
+    errcor.capture_families = family_model == "capture";
+    errcor.oriented_families = family_model == "oriented" || family_model == "guarded";
+    if (errcor.oriented_families) use_revcomp = false;
+    if (saved_mates) {
+        if (family_model != "guarded" || !errcor.enabled)
+            throw std::invalid_argument("--evidence requires guarded families and error correction");
+        if (std::filesystem::equivalent(in_path, errcor.mate_evidence))
+            throw std::invalid_argument("Merged FASTQ and mate evidence must be different files");
+    } else if (family_model == "guarded") {
+        if (!errcor.enabled || errcor.mate1.empty() || errcor.mate2.empty())
+            throw std::invalid_argument("guarded requires distinct --mate1 and --mate2 files and error correction");
+        if (std::filesystem::equivalent(in_path, errcor.mate1) ||
+            std::filesystem::equivalent(in_path, errcor.mate2) ||
+            std::filesystem::equivalent(errcor.mate1, errcor.mate2))
+            throw std::invalid_argument("Merged input and raw mates must be three distinct files");
+    } else if (!errcor.mate1.empty() || !errcor.mate2.empty())
+        throw std::invalid_argument("Raw mates are only compatible with --family-model guarded");
+    if (!evidence_path.empty() && (!errcor.capture_families || !errcor.enabled))
+        throw std::invalid_argument("--capture-evidence requires --family-model capture");
+    if (errcor.quality_families) {
+        if (!incompatible_model_flag.empty())
+            throw std::invalid_argument("--family-model " + family_model + " conflicts with " + incompatible_model_flag);
+        if (damage_auto || build_extensions || !extensions.empty() || !prior_fqcl_path.empty())
+            throw std::invalid_argument("--family-model " + family_model + " requires original unmasked FASTQ, without extensions or prior counts");
+    }
+    if (!fqcl_path.empty() && (!errcor.enabled || errcor.adj_len_probe || errcor.rescue_indels))
+        throw std::invalid_argument("--cluster-format requires substitution-only PCR correction");
+
+    // Include the implicit log before opening it. Multiple null sinks can
+    // safely discard independent streams, but no regular file may alias.
+    std::vector<std::string> outputs{"fqdup-derep.log"};
+    for (const auto* path : {&out_path, &cluster_path, &fqcl_path, &evidence_path,
+                             &out_damaged_path, &out_undamaged_path})
+        if (*path != "/dev/null") outputs.push_back(*path);
+    profile_cli::check_paths({in_path, extensions, prior_fqcl_path, subst_in_path, errcor.mate1, errcor.mate2,
+                              errcor.mate_evidence}, outputs);
+    const InputSnapshot source(in_path);
+    const InputSnapshot extra(extensions.empty() ? in_path : extensions);
+    profile_cli::PendingOutput reads(out_path), counts(cluster_path), history(fqcl_path),
+                               evidence(evidence_path),
+                               damaged(out_damaged_path), undamaged(out_undamaged_path);
     init_logger("fqdup-derep.log");
     log_info("=== fqdup derep: Single-file two-pass deduplication ===");
-    log_info("Input (sorted): " + in_path);
+    log_info("Input: " + in_path);
     log_info("Output: " + out_path);
     if (!cluster_path.empty())
         log_info("Cluster output: " + cluster_path);
@@ -1495,8 +1919,12 @@ int derep_main(int argc, char** argv) try {
     log_info(std::string("Damage mode: ") +
              (damage_auto ? "collapse" :
               (damage_qc_enabled ? "report" : "off")) +
-             (damage_dmax5 >= 0.0 ? " (manual d_max override)" : ""));
-    log_info("PCR error correction: " + std::string(errcor.enabled ? "enabled (default)" : "disabled (--no-error-correct)"));
+             (manual_damage ? " (manual d_max override)" : ""));
+    log_info("PCR error correction: " + std::string(family_model == "guarded" ? "mate-guarded families" :
+             errcor.oriented_families ? "oriented families (experimental)" :
+             errcor.capture_families ? "capture families (experimental)" :
+             errcor.quality_families ? "automatic families (experimental)" :
+             errcor.enabled ? "enabled (default)" : "disabled (--no-error-correct)"));
 
     // Thread polymerase error rate into Phase 3 adaptive threshold.
     // When --pcr-cycles is given, D_eff is known and pcr_rate is set directly.
@@ -1517,7 +1945,6 @@ int derep_main(int argc, char** argv) try {
     profile.mask_threshold = mask_threshold;
     profile.pcr_error_rate = pcr_total_rate;
     DamageQcReport qc_report;
-    LengthStratifiedDamageProfile lsd_data;
 
     try {
         const std::string source_path = in_path;
@@ -1527,10 +1954,17 @@ int derep_main(int argc, char** argv) try {
             grouped->prepare(in_path, extensions, use_revcomp, errcor.threads, forced_library_type);
             in_path = grouped->representatives();
         }
-        // Always fit deamination + run QC so the .fqcl header reports full damage
-        // stats (d_max, BIC, library evidence, adapter/hexamer QC) for
-        // downstream consumers. Only gate the *use* of damage in clustering
-        // on --damage collapse via profile.enabled below.
+        // The QC slots and the index workers must share a single thread count.
+        if (errcor.threads == 0)
+            errcor.threads = std::max(1u, std::thread::hardware_concurrency());
+        const InputSnapshot replay(in_path);
+        std::unique_ptr<DamageReportSample> sample;
+        auto install_fit = [&](DamageEstimate est) {
+            profile = est.profile;
+            profile.pcr_error_rate = pcr_total_rate;
+            if (!damage_auto) profile.enabled = false;
+            qc_report = std::move(est.qc);
+        };
         if (damage_auto || damage_qc_enabled) {
             DamageEstimateOptions opts;
             opts.mask_threshold     = mask_threshold;
@@ -1541,69 +1975,32 @@ int derep_main(int argc, char** argv) try {
                                                         : DamageClipPolicy::Off;
             opts.skip_deam_fit      = false;
             opts.max_reads          = damage_deam_max_reads;
-            // Forward the derep thread count to the taph deamination+QC pass;
-            // it defaulted to 1 (single-threaded), making Pass 0 ~2x slower than
-            // the standalone `profile -p N` path doing identical work. Match
-            // derep's 0->hardware_concurrency convention (see lines 688-689).
-            opts.threads            = errcor.threads ? errcor.threads
-                                                     : std::max(1u, std::thread::hardware_concurrency());
+            opts.threads            = errcor.threads;
             if (damage_deam_max_reads > 0)
                 log_info("Damage deamination fit: sampling first " +
                          std::to_string(damage_deam_max_reads) +
                          " reads (--damage-deam-sample 0 to scan all)");
-            auto t_taph_begin = std::chrono::steady_clock::now();
-            DamageEstimate est = estimate_damage_with_qc(in_path, opts);
-            {
-                double s = std::chrono::duration<double>(
-                    std::chrono::steady_clock::now() - t_taph_begin).count();
-                char b[64];
-                std::snprintf(b, sizeof(b), "%.1f s", s);
-                log_info("Phase timer: taph (deamination+QC) = " + std::string(b));
+            if (!damage_auto && !manual_damage && opts.clip_policy != DamageClipPolicy::Refit) {
+                sample = std::make_unique<DamageReportSample>(opts);
+            } else {
+                const auto start = std::chrono::steady_clock::now();
+                install_fit(estimate_damage_with_qc(in_path, opts));
+                log_info("Phase timer: taph (deamination+QC) = " +
+                         DerepEngine::fmt_secs(std::chrono::steady_clock::now() - start));
             }
-            profile = est.profile;
-            profile.pcr_error_rate = pcr_total_rate;
-            // profile.enabled controls whether derep CONSUMES damage for
-            // clustering decisions. Default off — preserve damage signal.
-            if (!damage_auto) profile.enabled = false;
-            qc_report = est.qc;
-
-            // Build per-bin empirical split model when split output is requested.
-            // auto  = empirical if damage detected (d_max>0.01), else bulk fallback.
-            // bulk  = skip extra pass entirely.
-            // empirical = always run the extra pass.
-            const bool want_split = !out_damaged_path.empty() || !out_undamaged_path.empty();
-            const bool run_empirical =
-                want_split &&
-                split_model_mode != SplitModelMode::Bulk &&
-                (split_model_mode == SplitModelMode::Empirical ||
-                 // max(d5,d3): 3'-only DS damage was gated out of the empirical model (see split.cpp).
-                 std::max(est.profile.d_max_5prime, est.profile.d_max_3prime) > 0.01);
-            if (run_empirical) {
-                const std::vector<uint64_t>* hist_ptr =
-                    est.lsd_hist.empty() ? nullptr : &est.lsd_hist;
-                auto t_lsd = std::chrono::steady_clock::now();
-                lsd_data = estimate_damage_split_model(
-                    in_path, est.profile, hist_ptr);
-                double s = std::chrono::duration<double>(
-                    std::chrono::steady_clock::now() - t_lsd).count();
-                char tb[64];
-                std::snprintf(tb, sizeof(tb), "%.1f s", s);
-                log_info("Phase timer: length-stratified LLR model = " +
-                         std::string(tb) + " (" +
-                         std::to_string(lsd_data.bins.size()) + " bins)");
-            } else if (want_split) {
-                log_info("Split model: bulk exponential (--split-model bulk or no damage detected)");
-            }
+            if (split_model_mode == SplitModelMode::Empirical &&
+                (!out_damaged_path.empty() || !out_undamaged_path.empty()))
+                log_warn("--split-model empirical uses the same sample LLR as auto and bulk");
         }
-        if (damage_dmax5 >= 0.0) {
-            profile.d_max_5prime  = damage_dmax5;
+        if (manual_damage) {
+            profile.d_max_5prime  = std::max(0.0, damage_dmax5);
             profile.d_max_3prime  = (damage_dmax3 >= 0.0) ? damage_dmax3 : damage_dmax5;
             profile.lambda_5prime = damage_lambda5;
             profile.lambda_3prime = damage_lambda3;
             profile.background    = damage_bg;
             profile.mask_threshold = mask_threshold;
             profile.pcr_error_rate = pcr_total_rate;
-            profile.enabled       = (damage_dmax5 > 0.0);
+            profile.enabled       = (damage_dmax5 > 0.0 || damage_dmax3 > 0.0);
             profile.ss_mode       = (forced_library_type ==
                                      taph::SampleDamageProfile::LibraryType::SINGLE_STRANDED);
             profile.populate_mask_from_model();
@@ -1615,12 +2012,22 @@ int derep_main(int argc, char** argv) try {
                      "Use --no-error-correct to disable.");
         }
 
-        if (!fqcl_path.empty() && !errcor.enabled) {
-            log_warn("--cluster-format requires PCR error correction; ignoring (run without --no-error-correct).");
-            fqcl_path.clear();
+        // In report mode the index can be built before the damage fit is available.
+        if (!prior_fqcl_path.empty()) log_info("Prior fqcl: " + prior_fqcl_path);
+        DerepEngine engine(use_revcomp, !cluster_path.empty(), profile, errcor,
+                           false, bucket_cap_explicit, history.path(), source_path, prior_fqcl_path);
+        if (grouped) engine.set_group_counts(std::move(grouped->counts));
+        engine.set_length_filter(min_length, max_length);
+        engine.set_evidence(evidence.path());
+        engine.set_max_mem(max_mem_gb);
+        engine.build_index(in_path, sample.get());
+        if (sample) {
+            const auto start = std::chrono::steady_clock::now();
+            install_fit(sample->finish(in_path));
+            log_info("Phase timer: QC finalization = " +
+                     DerepEngine::fmt_secs(std::chrono::steady_clock::now() - start));
         }
 
-        // Build QC JSON object string (opaque payload for cluster_format).
         std::string qc_json;
         if (qc_report.enabled) {
             std::ostringstream q;
@@ -1668,11 +2075,6 @@ int derep_main(int argc, char** argv) try {
             library_type_str = profile.ss_mode ? "ss" : "ds";
         }
 
-        if (!prior_fqcl_path.empty())
-            log_info("Prior fqcl: " + prior_fqcl_path);
-        DerepEngine engine(use_revcomp, !cluster_path.empty(), profile, errcor,
-                           false, bucket_cap_explicit, fqcl_path, source_path,
-                           std::move(qc_json), library_type_str, prior_fqcl_path);
         float effective_split_threshold = split_threshold;
         if (!out_damaged_path.empty() || !out_undamaged_path.empty()) {
             if (profile.d_max_5prime > 0.01f) {
@@ -1689,13 +2091,17 @@ int derep_main(int argc, char** argv) try {
                     log_info("Posterior-adjusted split threshold: " + std::string(b));
                 }
             }
-            engine.set_split_paths(out_damaged_path, out_undamaged_path, effective_split_threshold);
+            engine.set_split_paths(damaged.path(), undamaged.path(), effective_split_threshold);
         }
-        engine.set_split_model(DamageSplitModel::build(lsd_data, profile));
-        if (grouped) engine.set_group_counts(std::move(grouped->counts));
-        engine.set_length_filter(min_length, max_length);
-        engine.set_max_mem(max_mem_gb);
-        engine.process(in_path, out_path, cluster_path);
+        engine.set_split_model(DamageSplitModel::build({}, profile));
+        engine.resolve_and_write(in_path, reads.path(), counts.path(), profile,
+                                 std::move(qc_json), std::move(library_type_str));
+        replay.verify(in_path);
+        source.verify(source_path);
+        if (!extensions.empty()) extra.verify(extensions);
+        publish_outputs({{&evidence, evidence_path}, {&history, fqcl_path}, {&counts, cluster_path},
+                         {&damaged, out_damaged_path}, {&undamaged, out_undamaged_path},
+                         {&reads, out_path}});
         log_info("=== Deduplication complete ===");
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << "\n";

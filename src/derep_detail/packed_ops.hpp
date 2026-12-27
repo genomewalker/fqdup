@@ -31,7 +31,7 @@ inline int packed_hamming(const uint8_t* pa, const uint8_t* pb,
 }
 
 // Returns true if the substitution a→b (or b→a) is damage-consistent
-// using 2-bit encoded values. C↔T (xr=2) and G↔A/C↔A/G↔T (xr=1) are the
+// using 2-bit encoded values.
 // xr==1: A↔C / G↔T (Channel F, 8-oxoG); xr==2: A↔G / C↔T (deamination).
 // xr==3: A↔T / C↔G (Channels H/G, transversions). Always protected for xr 1-2;
 // xr==3 protected only when protect_transversions is set.
@@ -231,15 +231,21 @@ inline MismatchInfo2 packed_find_mismatches2(const uint8_t* pa, const uint8_t* p
 struct ChildMismatch {
     uint32_t parent_id;
     uint32_t child_id;
+    // Positions and both alleles are in the tested parent's interior frame.
     uint16_t mismatch_pos;
     uint8_t  alt_base;
     uint8_t  parent_base;
     uint16_t mismatch_pos2;
     uint8_t  alt_base2;
     uint8_t  parent_base2;
-    uint8_t  hamming;
-    uint8_t  _pad[3];
+    uint16_t hamming;  // A component representative may be many substitutions away.
+    bool     child_rc = false;  // child interior compared reverse-complemented
+    bool     tied = false;  // B2 proposals with equal best evidence
     float    lr_score = std::numeric_limits<float>::quiet_NaN();
+
+    uint16_t child_pos(uint16_t pos, int k5, int ilen) const {
+        return static_cast<uint16_t>(k5 + (child_rc ? ilen - 1 - pos : pos));
+    }
 };
 static_assert(sizeof(ChildMismatch) == 24, "ChildMismatch must be 24 bytes");
 

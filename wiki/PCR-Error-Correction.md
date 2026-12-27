@@ -1,98 +1,48 @@
 # PCR error correction (Phase 3)
 
-This page covers the second of two sources of false unique clusters in ancient
-DNA deduplication: PCR copying errors. Post-mortem deamination is covered in
-[[Damage-Aware-Deduplication]]. The two are complementary, damage masking
-handles terminal variation, Phase 3 handles interior variation. See [[Home]]
-for the full picture.
+`fqdup derep` groups identical reads and optionally masks damage-prone ends
+before looking for likely copying errors. A rare sequence one base away
+from an abundant sequence could be a copying error or an independent
+variant. Phase 3 uses abundance, quality and recurrence to decide which
+groups to combine. Read [[Damage-Aware-Deduplication]] for the masking
+step and [[Derep]] for command options.
 
-`derep` can be run directly on sorted merged reads or after extension grouping in
-the full paired pipeline. When following extension grouping, most PCR duplicates
-have already been removed; Phase 3 targets the residual errors that survived
-because they produced divergent extensions (and were therefore treated as
-distinct pairs by extension grouping). When run directly, Phase 3 operates on the
-complete amplification depth.
+## Standard family model
 
----
+For the additional checks using either saved or raw mate evidence, see
+[guarded deduplication](Derep.md#protecting-rare-changes-with-the-original-reads).
 
-## Background
+Phase 3 starts with sequence groups from Pass 1. A proposed parent must
+have strictly more support than its child. Equal-count neighbors stay
+separate. `--no-revcomp` restricts both grouping and correction to the
+forward orientation.
 
-PCR amplification introduces substitution errors at a rate that depends on the
-polymerase used. High-fidelity polymerases such as Q5 make roughly
-5.3×10⁻⁷ substitutions per base per doubling; Taq makes roughly
-1.5×10⁻⁴ (Potapov & Ong 2017). Most errors occur in early cycles, when the
-pool of template molecules is small, and therefore propagate into a modest
-cluster of copies carrying the wrong base. After deduplication, these clusters
-appear as genuine unique sequences, count 2 or 3 rather than count 1, which
-is enough to survive any simple singleton filter.
+The ordinary substitution search requires at least 20 bases after excluding
+masked ends. It considers one mismatch, or two mismatches when the child
+has at most two copies. Each mismatch must be A↔T or C↔G. The flag
+`--protect-transversions` protects these pairs as well. A more damaged
+terminal sequence can win within a masked group, but absorbing a PCR
+child never replaces the accepted parent's sequence with the child.
 
-The distinguishing feature of a PCR error cluster is the count ratio: the
-correct sequence has been amplified from the original molecule and has a high
-read count, while the erroneous copy's cluster is a small fraction of that.
-A single interior substitution separating a count=2 cluster from a count=500
-cluster is almost never a distinct biological molecule.
-
----
-
-## Approach
-
-Phase 3 runs entirely in memory on the deduplication index built during Pass 1
-— no additional file I/O. It classifies clusters as **parents** (count above
-`--errcor-min-parent`, default 3) and **children** (count at or below that
-threshold). For each child, Phase 3 finds all neighbours within Hamming
-distance ≤ 2 among parents and absorbs them unless the **SNP veto** fires.
-
-Two absorption paths:
-
-- **H=1**: any single non-damage interior substitution. Applies to all children
-  regardless of count.
-- **H=2**: two non-damage interior substitutions. Only applies to children
-  with count ≤ `--errcor-max-h2-count`
-  (default 2). This catches double-error reads from chimera formation, nick
-  translation, or clustered oxidative damage that escape H=1 detection.
-
-The SNP veto protects a child when the mismatch appears recurrently across
-multiple reads at the same position in the same parent:
-
-```
-snp_veto = (sig_count ≥ --errcor-snp-min-count)
-        AND (sig_count / parent_count ≥ --errcor-snp-threshold)
-```
-
-`sig_count` is the weighted count of all child clusters carrying the same
-`(position, alt_base)` mismatch relative to this parent. For H=2 children the
-SNP veto is applied independently to both mismatch positions — the child is
-protected if either position has population support above the threshold.
-
----
+A separate multi-site rule considers deamination-compatible differences
+when a damage model is active. The optional gap searches accept pure gaps
+only. A gap does not provide a substituted base or a base quality for a
+deletion. The gap score uses the existing insertion and deletion penalties
+and a mask adjustment at the coordinate of the extra base.
 
 ## Damage-zone handling
 
-Phase 3 includes a special case for C↔T and G↔A mismatches at positions
-immediately adjacent to the damage zone (`--mask-threshold` edge). These
-positions are not masked (their excess deamination rate is below the threshold)
-but they still carry real ancient DNA signal. When `--damage collapse` is active,
-such mismatches bypass the SNP veto and are always absorbed — they are treated
-as residual deamination artefacts rather than true SNPs.
+In `--damage collapse` mode, reads with compatible terminal changes can
+already belong to the same group before the correction search. The
+ordinary H=1 and H=2 searches exclude the masked ends and protect
+C↔T, G↔A, G↔T and C↔A substitutions throughout the remaining interior.
+An unmasked transition next to a masked end does not imply absorption.
 
-This bypass applies only to C↔T and G↔A at the damage-zone edge.
+## PCR error model
 
-G↔T and C↔A mismatches (consistent with 8-oxoG oxidative damage) are also
-unconditionally protected from absorption — they are never treated as PCR errors
-regardless of position, count, or whether `--damage collapse` is active.
-A↔T (Channel H) and C↔G (Channel G) transversions are eligible for absorption
-by default. Pass `--protect-transversions` to protect them as well — recommended
-for high-oxidative-damage libraries where these substitutions are genuine ancient
-damage rather than PCR errors.
-
----
-
-## PCR error model (logging only)
-
-Phase 3 does not use the PCR error rate to gate absorption decisions; the SNP
-veto threshold alone determines whether a child is kept. The PCR model is used
-only to compute an expected error rate that is printed in the log, providing
-context for interpreting the number of absorptions.
+The expected PCR error rate in the log provides context for the number
+of absorptions. The default score below uses child quality, group support
+and measured recurrence.
 
 ### Error rate formula
 
@@ -142,138 +92,118 @@ All values from Table 3, Potapov & Ong (2017), DOI: 10.1371/journal.pone.0169774
 A separate, polymerase-independent source of C→T changes during PCR is
 heat-induced cytosine deamination. Potapov & Ong (2017) measured approximately
 2.3×10⁻⁵ C→T events per base over 16 cycles (~1.4×10⁻⁶ per base per cycle,
-~97% C→T transitions). These are biologically indistinguishable from ancient
-deamination; the damage-zone bypass (see above) handles them at the terminal
-positions where they concentrate.
+~97% C→T transitions). Terminal substitutions alone cannot identify which process caused them.
 
 ---
 
-## The 4-way pigeonhole algorithm
+## Finding parents without losing eligible matches
 
-Finding all pairs of sequences that differ by at most two substitutions is
-O(n²) with naive pairwise comparison. Phase 3 uses a pigeonhole argument to
-reduce this to effectively O(n).
+The search indexes the unmasked interior of potential parent groups.
+With the default unlimited buckets, it omits the least abundant groups
+at each interior length from the parent index. If the minimum count is
+$m$, every child has count at least $m$ and a parent must have strictly
+more copies. A group of count $m$ can still be a child. When a bucket
+cap is configured, all groups enter the index before capping so that
+the cap sees the same candidates in the same order.
 
-### Principle
+### Default search
 
-Divide the interior region into four equal parts. If two sequences of the same
-length differ by **at most two** substitutions, at most two parts contain
-mismatches, so at least two parts are identical. Index all C(4,2) = 6 pair
-combinations of parts — one of the six pair-keys must fire:
+Encode A, C, G and T by 00, 01, 10 and 11. For each interior base compute
 
+$$
+w(b)=b_0\oplus b_1.
+$$
+
+A and T have value zero. C and G have value one. An eligible
+substitution flips both bits, preserving their XOR. Consequently **every
+eligible pair agrees at every position of the projected sequence**.
+The search hashes this whole pattern once per parent and probes it in
+each allowed orientation. A hash hit is only a reason to compare the
+original bases. The search makes no decision about shared ancestry.
+
+For classes with more than 16 IDs, compute a lower bound before fetching
+a parent sequence. Keep the low bit of each base and combine positions
+64 bases apart by exclusive OR. Write $F(s)$ for the resulting 64-bit
+word. Each substitution flips at most one bit, so
+
+$$
+\operatorname{popcount}(F(x)\oplus F(y)) \leq d_H(x,y).
+$$
+
+A value above two rules out both one- and two-substitution matches. Two
+changes at positions 64 apart can cancel in the word. The original
+sequence comparison still decides whether the pair qualifies. The limit
+of 16 IDs corresponds to 64 bytes of postings and affects only when this
+extra check is used.
+
+### Explicitly capped search
+
+With a nonzero `--errcor-bucket-cap`, retain the four-part search because
+a different index could change which parents survive the cap. The six
+keys each combine two of four nearly equal contiguous parts. At most two
+substitutions leave at least two parts intact. Their pair retrieves the
+parent unless the cap removes it.
+
+### Two mismatches
+
+The 20-base interior below has four five-base parts. Positions are zero-based.
+
+```text
+Parent   ACGAA CGAAC GAATG CTAGC
+Child    ACGAA CGTAC GAATG CTTGC
 ```
-interior: [─ part 0 ─ | ─ part 1 ─ | ─ part 2 ─ | ─ part 3 ─]
 
-H=1: mismatch in part k → the other 3 parts all match → 3 pair-keys fire
-H=2: mismatches in parts j,k → the other 2 parts match → index (j̄,k̄) fires
-H=0: all 6 pair-keys fire
-```
-
-The 6 indexes cover all pairs: (0,1), (0,2), (0,3), (1,2), (1,3), (2,3).
-
-### Worked example — H=2
-
-Interior (20 bp):
-
-```
-Position:  0  1  2  3  4 | 5  6  7  8  9 | 10 11 12 13 14 | 15 16 17 18 19
-Parent:    A  C  G  A  A | C  G  A  A  C |  G  A  A  T  G |  C  T  A  G  C
-Child:     A  C  G  A  A | C  G  T  A  C |  G  A  A  T  G |  C  T  A  G  C
-                                   ^ pos 7 (A→T)     part 2 and 3 identical
-```
-
-Wait — one mismatch, so H=1 path fires via any of the 3 pair-keys that
-exclude part 1. For a true H=2 example:
-
-```
-Child2:    A  C  G  A  A | C  G  T  A  C |  G  A  A  T  G |  C  T  G  G  C
-                                   ^ pos 7 (A→T)              ^ pos 17 (A→G)
-           part 0 same      part 1 differs   part 2 same       part 3 differs
-```
-
-Parts 0 and 2 are identical → pair-key index (0,2) fires → candidate retrieved
-→ Hamming check finds 2 mismatches → both are A↔T / A↔G (xr=3 transversions,
-non-damage) → child2 count ≤ max_h2_count → absorbed.
+Both strings have the same A/T and C/G pattern. In the capped search,
+parts 0 and 2 also match. At positions
+7 and 17 the child has T where the parent has A. Both changes are eligible
+for the two-mismatch rule if the child has at most two copies, transversion
+protection is off and the parent has more copies. The score and quality
+checks still determine whether the groups collapse.
 
 ### Complexity
 
-Building the 6 indexes is O(n_parents). Each child queries 12 buckets (6 pair
-combinations × 2 orientations) — O(1) per bucket. The exact Hamming check runs
-only on the small candidate set. In practice Phase 3 completes in 1–3 seconds
-for 5 M sequences.
+For $n$ indexed parents in one length class, the default search stores
+$n$ IDs and sorts $n$ keys. If any bucket is crowded it also allocates
+one 64-bit word per posting in that length class. The default uses one
+lookup per orientation, compared with six for explicitly capped lists.
+Scanning a large bucket can still take quadratic work across all queries.
+The H2 veto count in the log counts examined orientations only. Protected
+pairs eliminated by the index never reach that counter.
 
----
+## Decision score
 
-## Parameters
+The default substitution rule combines empirical recurrence, quality and
+abundance. Its score is a heuristic in natural-log units. It has no
+calibrated interpretation as a probability of a PCR error.
 
-`--errcor-min-parent INT` (default 3) — sequences with count above this are
-indexed as parents and treated as potential absorption targets. Sequences with
-count at or below this are children (candidate PCR errors). Raise this if your
-library contains genuine low-count molecules (e.g. single-cell, UMI-tagged).
+Let $D$ count the distinct candidate bundles and $b_j$ the number observed
+in bin $j$. For a fitted bin the baseline frequency is
 
-`--errcor-snp-threshold FLOAT` (default 0.20) — SNP veto ratio: if the
-weighted count of reads carrying the same `(position, alt_base)` mismatch
-relative to the parent is at least this fraction of the parent count, the child
-is protected as a potential true SNP. Lower values absorb more aggressively;
-raise to 0.30–0.50 for libraries with genuine heterozygosity or rare variants.
+$$
+p_j = \operatorname{clamp}\left(
+\frac{b_j+1}{D+1+\max(9999,100D)},10^{-6},1-10^{-6}
+\right).
+$$
 
-`--errcor-snp-min-count INT` (default 1) — minimum absolute `sig_count`
-required for the SNP veto to fire. Raise to 3–5 for libraries where genuine
-rare variants are expected at low absolute count.
+For an ordinary candidate with $m$ mismatches, parent and child support
+$P,C$, and child qualities $Q_j$ clamped to 1 through 60, the fitted score
+takes the form
 
-`--errcor-max-h2-count INT` (default 2) — H=2 absorption (double-error reads)
-is only attempted for children with read count ≤ this value. The expected count
-of a genuine double-PCR-error is ~φ² × D_eff² × parent_count, which is
-astronomically small; a read appearing 3+ times at H=2 from a parent is almost
-certainly a real variant, chimera at elevated frequency, or genuine molecule.
+$$
+S=3+\sum_{j=1}^m \log\left(\frac{10^{-Q_j/10}}{3p_j}\right)
++m\log\left(\frac{P+1}{C+1}\right)+J.
+$$
 
-`--errcor-empirical` (default: on) — use the empirical posterior-odds model
-(T5.8) instead of the legacy count-ratio threshold. Absorb iff S > 0 where S is
-the log posterior-odds ratio; see [Empirical model](#empirical-posterior-odds-model)
-below. Disable with `--errcor-legacy-veto` to revert to the pre-T5.8 behaviour.
+The fitted intercept is fixed at 3 in each occupancy bin. The abundance
+term enters twice for two mismatches. $J$ is the joint dispersion adjustment.
+The general scoring routine can replace $p_j$ by $p_j+d_j(1-p_j)$ for
+damage-compatible evidence. Ordinary protected substitutions are filtered
+before scoring. A positive score is necessary and the vetoes below still apply.
 
-`--errcor-singleton-qual-min INT` (default 25) — block absorption of any H=1 or
-H=2 child that carries a non-damage mismatch base with Phred quality ≥ this
-value, regardless of the empirical score. A single high-quality non-damage base
-is direct sequence-divergence evidence.
-
-`--errcor-bucket-cap INT` (default 0 = unlimited) — prevents low-complexity regions
-(poly-A, microsatellites) from producing enormous bucket collisions in the
-pair-hash index.
-
-`--pcr-error-rate FLOAT` (default Q5: 5.3e-7), `--pcr-cycles INT`,
-`--pcr-efficiency FLOAT` — parameterise the PCR error model used for the
-logged D_eff estimate. These values do not affect absorption decisions.
-
----
-
-## Empirical posterior-odds model
-
-Since `fb8195c` (T5.8), absorption decisions use a data-driven posterior-odds
-model rather than a fixed count-ratio threshold. For each candidate edge the
-model computes:
-
-```
-S = log π(occ_bin) + Σ_i [ log p_err(qual_i) − log p_real(s_i, t_i, occ, dmg_i) ]
-```
-
-where:
-- `π(occ_bin)` — per-occupancy prior log-odds (PCR-error vs real), fit
-  empirically from the fraction of singleton vs recurring edges per bundle-size bin
-- `p_err(qual)` — sequencing error probability from the Phred score
-- `p_real(s,t,occ,dmg)` — probability that a mismatch of substitution class `s`
-  at terminal-distance bin `t`, bundle-occupancy bin `occ`, and damage-channel
-  flag `dmg` is a real variant, estimated from **cross-bundle recurrence**: a
-  signature that appears in many independent bundles (PCR families) is flagged as
-  systematic; one confined to a single bundle stays near the sequencing error
-  prior (~10⁻⁴)
-
-The edge is absorbed iff `S > 0`. A count-asymmetry term
-`log((parent_count+1)/(child_count+1))` and a `joint_dispersion_adj` (see below)
-are added before the threshold.
-
-Six substitution classes are tracked: C>T/G>A (class 0, deamination channel),
-A>G/T>C, C>A/G>T, A>C/T>G, C>G/G>C, A>T/T>A.
+For a reverse-complement match, recurrence and genealogy use parent
+coordinates. Quality is read at the corresponding reversed child coordinate.
+The optional `--errcor-legacy-veto` uses a count-based decision instead
+of the empirical score.
 
 ### Singleton high-quality clamp
 
@@ -282,9 +212,6 @@ After the empirical score, any H=1 or H=2 edge is vetoed if:
   25) **and** the mismatch is not in the terminal damage zone, **or**
 - the co-occurrence count `sig` for the same `(pos, alt)` across the parent's
   bundle reaches `max(snp_min_count, 2)`
-
-Terminal damage-channel positions are exempt from the singleton clamp (residual
-deamination at the ends should still be absorbed).
 
 ### Joint dispersion adjustment
 
@@ -295,16 +222,31 @@ diversity); three or more evenly-spread positions give a small positive push
 (consistent with a PCR error cloud). This term is logged as
 `Joint adj fired: neg=X pos=Y (of N parents)`.
 
-### H=3 shadow
+### Multi-site damage
 
-Near-boundary H=2 edges (|S| < 1.0 nat) are counted separately as
-`h3_shadow_absorbed_near_boundary` / `h3_shadow_protected_near_boundary` in the
-Phase 3 log. These are diagnostic only — H=3 direct absorption is not yet
-implemented.
+The B3 rule requires matching endpoint keys as well as a matching
+damage-normalized interior key. The endpoint key includes the length
+and up to 12 bases from each end. For example, a change within the
+first 12 bases can prevent a match even if both reads have the same
+damage-normalized interior. Candidates undergo a separate check of the
+bases, change directions and fitted damage probabilities.
 
----
+By default a candidate must have three to five compatible differences
+and parent support at least five times child support. For $m$ differences
+and parent and child counts $P,C$, the count statistic must satisfy
 
-## Benchmarks
+$$
+P\log\frac{1-f_0}{1-f_1} + (C+m-1)\log\frac{f_0}{f_1} > \log T,
+$$
+
+with $f_0=0.1$, $f_1=0.5$ and $T=10$. Each additional difference
+reduces the score by $\log 5$. This statistic is a decision rule.
+The recurrence veto can still block absorption if a child base at the
+same absolute position occurs in two eligible endpoint groups. The
+check can include unrelated sequences. An H=2 near-boundary counter
+is diagnostic only.
+
+## Historical benchmarks
 
 ### Single library
 
@@ -364,13 +306,7 @@ original PCR amplification depth, hence values are much lower than the true libr
 (after damage filter). **Unique (P1)** = after damage-aware deduplication but
 before Phase 3; **Unique (final)** = output sequence count.
 
-Across all 31 libraries, error correction fires only when D_eff ≥ ~0.6.
-The cutoff is not a hard threshold, it reflects the adaptive ceiling formula:
-at low D_eff, E[count_child] < 1 for all realistic parent counts, so the
-static `--errcor-max-count 5` ceiling dominates and no child qualifies for
-absorption. At D_eff ≈ 0.7 and above, the ceiling rises above the static
-floor for high-count parents, allowing the algorithm to absorb genuine errors
-while ignoring singletons from low-count parents.
+In this historical panel, absorptions were observed only above an estimated 0.6 doublings. This observation does not define a decision threshold.
 
 ---
 

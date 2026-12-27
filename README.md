@@ -1,7 +1,9 @@
 # fqdup
 
-Merge paired-end ancient DNA reads, profile terminal damage and deduplicate
-fragments with damage-aware hashing and PCR error correction.
+fqdup merges paired-end reads from shotgun and capture libraries, profiles
+ancient DNA damage and removes PCR duplicates before alignment.
+
+[Installation](#installation) · [Merge](wiki/Merge.md) · [Deduplication](wiki/Derep.md) · [Wiki](https://github.com/genomewalker/fqdup/wiki)
 
 ## Merge a paired library
 
@@ -15,8 +17,19 @@ Use `new_library/merged.fq` for reconstructed fragments. Keep `r1.fq`,
 `r2.fq` and `orphan.fq` if longer fragments matter to your analysis.
 Selecting only merged reads favors molecules short enough to overlap.
 
-[Installation](#installation) · [Merge guide](wiki/Merge.md) ·
-[Algorithm](wiki/Merge-algorithm.md) · [Merge benchmarks](https://github.com/genomewalker/fqdup/wiki/Merge-benchmarks)
+### Deduplicate with mate support
+
+To keep track of which bases the original mates support, use this workflow
+instead of the merge command above.
+
+```bash
+fqdup merge -1 library_R1.fastq.gz -2 library_R2.fastq.gz -o paired --derep-evidence
+fqdup derep -i paired/merged.fq -o dedup.fq.gz --evidence paired/evidence.bin
+```
+
+Use the two files from the same run. Do not sort, trim or filter the merged
+reads between commands. `derep` checks the pairing and uses mate support
+when deciding whether to group fragments that differ at a base.
 
 ## How it works
 
@@ -32,8 +45,8 @@ The final adjustment keeps more paired sequence across the library or
 falls back to the original endpoints. The [method](wiki/Merge-algorithm.md)
 explains the overlap odds, the trimming score and the shared error budget.
 
-**After merging.** Sort the reconstructed fragments by ID before
-deduplication. `merge` keeps duplicate observations as separate records.
+**After merging.** `merge` keeps duplicate observations separate. Sort by ID
+before standard deduplication. Skip sorting when using `--evidence`.
 
 **0. `fqdup profile` (optional diagnostic)**: standalone multi-threaded damage
 profiler. Scans the input reads and reports d_max, lambda, background rate, and
@@ -70,8 +83,8 @@ Three mechanisms:
   or two interior substitutions (H≤2). An empirical posterior-odds model scores
   each candidate edge using cross-bundle recurrence; reads are absorbed only when
   the evidence favours PCR error over a real variant.
-  C↔T and G↔A mismatches are never absorbed; they are indistinguishable from
-  damage signal and are always kept.
+  The standard substitution search tests A↔T and C↔G differences.
+  See [PCR error correction](wiki/PCR-Error-Correction.md) for the decision rule.
 
 - **Damage variant collapsing (default: off).** When enabled with `--damage collapse`,
   terminal positions where the observed C→T or G→A rate exceeds a threshold are
@@ -217,6 +230,7 @@ for standard or shortened R2.
 | `-o`, `--output`, `--output-dir` | New directory for four uncompressed FASTQs |
 | `--adapter2 DNA` | Supply a known R2 adapter in read orientation |
 | `--scratch-dir DIR` | Use an existing local directory for temporary storage |
+| `--derep-evidence` | Save mate support in `evidence.bin` for guarded deduplication |
 | `--debug` | Add `outcomes.jsonl` and stage timings without changing the FASTQs |
 
 `merged.fq` contains one record per accepted join. `r1.fq` and `r2.fq`
@@ -475,7 +489,7 @@ fqdup sort -i INPUT -o OUTPUT --max-memory SIZE [options]
 
 ### `fqdup derep`
 
-Pick one of three modes for a library sorted by read ID.
+For standard deduplication, sort a single library by read ID and choose one of three modes.
 
 ```bash
 fqdup derep -i sorted.fq.gz -o plain.fq.gz
@@ -498,23 +512,38 @@ system temporary directory. Allow space for the original representatives and,
 in automatic mode, the uncompressed extensions. Only plain mode accepts
 `--prior-fqcl`.
 
+For plain merged reads, `--evidence` selects
+[guarded deduplication](wiki/Derep.md#protecting-rare-changes-with-the-original-reads)
+in merge output order. Alternatively, supply sorted `--mate1` and `--mate2`
+with sorted full-length, ungapped inserts. Both mates can confirm a base on a
+fragment. They cannot distinguish an inherited PCR error from a true allele.
+
+Without mate evidence, the default family model is `standard`. The experimental
+[family models](wiki/Derep.md#other-family-models) require a single library
+without extensions or prior counts.
+
 ```
 fqdup derep -i INPUT -o OUTPUT [options]
 
 Required:
-  -i FILE      Sorted input FASTQ
+  -i FILE      FASTQ sorted by ID, or original merged.fq with --evidence
   -o FILE      Output FASTQ
 
 Optional:
+  --family-model MODE  standard, guarded, auto, capture or oriented
+  --mate1 FILE --mate2 FILE  Raw mates for guarded families (plain mode only)
+  --evidence FILE     Mate support saved by merge (plain mode only)
+  --capture-evidence FILE  Report local base support in plain TSV (capture only)
   --min-length N   Minimum read length (default 16, 0 disables)
   --max-length N       Drop reads longer than N bp at ingestion (0 = off; must be >= --min-length)
   -c FILE              Cluster statistics (gzipped TSV)
   --no-revcomp         Disable reverse-complement collapsing (default: enabled)
 ```
 
-PCR error correction is **on by default**. Damage variant collapsing is **off by
-default**, use `--damage collapse` only when downstream tools do not
-run damage analysis on the fqdup output.
+PCR error correction is **on by default**. The default `--damage report`
+estimates damage without using it to group reads. Use `--damage collapse`
+only if you do not need to measure damage in the output. Guarded
+deduplication does not support damage masking.
 
 #### Damage variant collapsing (default: off)
 
@@ -703,13 +732,15 @@ damage-zone handling and per-cluster QC flags). Not runnable in this build:
 
 ### `.fqcl` cluster genealogy format (wire format v3)
 
-`fqdup derep --cluster-format` with PCR correction enabled can emit a binary
-`.fqcl` file recording the full cluster genealogy. Each cluster stores:
+With PCR correction enabled, use `--cluster-format` to save cluster counts.
+A subsequent plain run can reuse those counts with `--prior-fqcl`. Each
+representative must match a fingerprint in the [cluster file](wiki/cluster-format.md).
+Preserve the order to keep tie-breaking reproducible.
 
-- **nodes** — the root (parent) and all absorbed reads in BFS order
-- **edges** — one entry per absorption with `{from, to, pos, ref, alt, n_reads,
-  damage_like, score, score_evaluated}`, where `score` is the log-odds LR from the
-  empirical model (NaN when not evaluated)
+```bash
+fqdup derep -i sorted.fq.gz -o first.fq.gz --cluster-format clusters.fqcl
+fqdup derep -i first.fq.gz -o second.fq.gz --prior-fqcl clusters.fqcl
+```
 
 View a `.fqcl` file with:
 

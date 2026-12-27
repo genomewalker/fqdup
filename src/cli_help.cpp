@@ -121,7 +121,7 @@ static void advanced_help(std::ostream& out, std::string_view cmd) {
         out << "  Choose at most one extension mode. Both keep the longest original in each group\n"
                "  and carry group counts into PCR correction. The temporary directory\n"
                "  defaults to the system location. Set TMPDIR to choose another disk.\n";
-        h.row("    --prior-fqcl FILE", "Use existing counts with plain derep only");
+        h.row("    --prior-fqcl FILE", "Replay counts from the matching derep FASTQ and .fqcl");
         h.row("    --no-revcomp", "Disable reverse-complement matching");
         h.row("    --no-error-correct", "Skip PCR error correction and cluster history");
         h.row("    --max-mem GB", "Limit estimated memory for error correction (0 disables)");
@@ -132,9 +132,9 @@ static void advanced_help(std::ostream& out, std::string_view cmd) {
         h.row("    --damage-deam-sample N", "Sample reads to fit damage (default: 5000000, 0 for all)");
         h.row("    --out-damaged FILE", "Legacy log-odds split, damaged output");
         h.row("    --out-undamaged FILE", "Legacy log-odds split, undamaged output");
-        h.row("    --split-model MODE", "auto (default), bulk or empirical");
+        h.row("    --split-model MODE", "Sample LLR (auto, bulk and empirical use the same score)");
         h.row("    --split-threshold F", "Legacy log-odds threshold (default: 0)");
-        h.row("    --errcor-rescue-indels", "Attempt single-base indel recovery");
+        h.row("    --errcor-rescue-indels", "Recover pure gaps only, incompatible with --cluster-format");
         h.section("Error correction");
         h.row("    --errcor-empirical", "Use empirical posterior odds (default)");
         h.row("    --errcor-legacy-veto", "Use the earlier SNP protection rule");
@@ -165,7 +165,7 @@ static void advanced_help(std::ostream& out, std::string_view cmd) {
         h.row("    --rescue-alpha-del F", "Log-odds penalty per deletion");
         h.row("    --rescue-mask-bonus F", "Bonus for an indel in a damage mask");
         h.section("Damage model and PCR");
-        h.row("    --damage-dmax F", "Terminal deamination amplitude");
+        h.row("    --damage-dmax F", "Terminal amplitude with --damage collapse");
         h.row("    --damage-dmax5 F", "Override the 5' amplitude");
         h.row("    --damage-dmax3 F", "Override the 3' amplitude");
         h.row("    --damage-lambda F", "Decay rate for both ends");
@@ -283,7 +283,11 @@ void command_help(std::ostream& out, std::string_view cmd, bool advanced) {
         h.row("    --min-length N", "Minimum read length in bases (default: 16)");
         h.row("    --max-length N", "Maximum read length (default: no limit)");
         h.row("-c, --cluster-stats FILE", "Write cluster counts as compressed TSV");
-        h.row("    --cluster-format FILE", "Write a .fqcl file for view");
+        h.row("    --family-model MODE", "standard (default without mates), guarded (with mates), auto, capture or oriented");
+        h.row("    --evidence FILE", "Use evidence.bin from merge --derep-evidence with its original merged.fq");
+        h.row("    --mate1 FILE --mate2 FILE", "Raw mates for full ungapped inserts, all three files sorted by ID");
+        h.row("    --capture-evidence FILE", "Report local allele support as TSV (capture only)");
+        h.row("    --cluster-format FILE", "Write substitution genealogy and counts for replay");
     } else if (view) {
         h.row("    --cluster N", "Show the tree for one cluster");
         h.row("    --top-members N", "Show the largest N clusters by member count");

@@ -22,6 +22,7 @@ Input and output
       --output-dir DIR  Alias for --output
 
 Options
+      --derep-evidence  Save original mate support in evidence.bin
       --debug           Also write per-pair decisions and print stage timings
       --adapter2 DNA    Override second-mate adapter detection
   -h, --help            Show help and an example
@@ -59,7 +60,7 @@ case $1 in
         problem 'Package integrity check failed'
     grep -qm1 -w avx2 /proc/cpuinfo && grep -qm1 -w popcnt /proc/cpuinfo ||
         problem 'This build requires AVX2 and POPCNT'
-    for tool in native consensus consumer exception cached apply trim mate guard; do
+    for tool in native consensus consumer exception cached apply trim mate guard evidence; do
       [[ -x $lib/$tool ]] || problem "Missing executable libexec/$tool"
     done
     printf 'fqdup %s package checks passed. See README.md for the merge command.\n' "$(sha256sum SHA256SUMS|cut -c1-16)"
@@ -67,10 +68,11 @@ case $1 in
   merge) shift;;
   *) hint "Expected merge, got $1";;
 esac
-r1=;r2=;out=;a=;debug=0
+r1=;r2=;out=;a=;debug=0;evidence=0
 while (($#)); do
   case $1 in
     --help|-h) usage;exit 0;;
+    --derep-evidence) ((evidence==0)) || hint 'Duplicate --derep-evidence'; evidence=1;shift;;
     --debug) ((debug==0)) || hint 'The debug option was given twice'; debug=1;shift;;
     -1|--read1|-2|--read2|-o|--output|--output-dir|--adapter2)
       if (($#<2)) || [[ -z $2 || $2 == -* ]]; then hint "Missing value for $1";fi
@@ -100,7 +102,7 @@ parent=$(dirname -- "$out")
 [[ -d $parent && -w $parent && -x $parent ]] || problem "Choose an existing, writable parent directory instead of $parent"
 out=$(realpath -m -- "$out")
 [[ ! -e $out && ! -L $out ]] || problem "Output already exists at $out"
-for name in native consensus consumer exception cached apply trim mate guard; do
+for name in native consensus consumer exception cached apply trim mate guard evidence; do
   [[ -x $lib/$name ]] || problem "The package is missing libexec/$name"
 done
 for name in detect.pl filter.pl;do [[ -r $lib/$name ]] || problem "Package missing libexec/$name";done
@@ -240,13 +242,17 @@ mark copy_start
 "${run[@]}" "$lib/guard" "$dir" "$r1" "$r2" "$pairs" 2>&7
 mark copy_end
 fqdup_join mates
+merged="$dir/out/merged.fq"
+if [[ -f $dir/trim/merged.fq ]];then merged="$dir/trim/merged.fq";fi
+if ((evidence));then
+  mark evidence
+  "${run[@]}" "$lib/evidence" "$r1" "$r2" "$merged" "$dir/out/anchors.packed.ranges" "$dir/trim/insert.bin" >"$dir/final/evidence.bin" 2>&7
+fi
 
 if ((gzip_mask & 1));then rm -- "$dir/read1.fastq" & release1=$!;fi
 if ((gzip_mask & 2));then rm -- "$dir/read2.fastq" & release2=$!;fi
 if [[ -n $release1 ]];then fqdup_join release1;fi
 if [[ -n $release2 ]];then fqdup_join release2;fi
-merged="$dir/out/merged.fq"
-if [[ -f $dir/trim/merged.fq ]];then merged="$dir/trim/merged.fq";fi
 mark final
 
 if ((debug));then grep -E "^output_once |^stream_owner |^stream_profile |^trim_render |^trim_json |^trim_stages |^consensus_crew=|^consensus_members=" "$dir/diagnostics" >&7 || true;fi

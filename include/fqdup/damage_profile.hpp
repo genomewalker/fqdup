@@ -4,6 +4,8 @@
 // library profiler that fits them. fqdup's derep/extend/split use them through these
 // aliases; the estimators below are fqdup's own.
 
+#include <memory>
+#include <string_view>
 #include "fqdup/logger.hpp"
 #include "taph/damage_profile.hpp"
 
@@ -81,6 +83,20 @@ struct DamageEstimate {
     // when the cap bound the scan -> more reads exist; < max_reads means EOF was reached.
     // Used to decide full-depth escalation without being fooled by short-read filtering.
     int64_t reads_seen = 0;
+};
+
+// Report mode can share an existing read stream. Call observe in raw
+// input order, then accumulate each sampled sequence once before RC.
+// Each worker owns a distinct slot across batches. Finish after joining.
+class DamageReportSample {
+    struct State;
+    std::unique_ptr<State> state_;
+public:
+    explicit DamageReportSample(const DamageEstimateOptions& opts);
+    ~DamageReportSample();
+    bool observe(const std::string& seq);
+    void accumulate(std::string_view seq, size_t worker);
+    DamageEstimate finish(const std::string& path);
 };
 
 DamageEstimate estimate_damage_with_qc(const std::string& path,

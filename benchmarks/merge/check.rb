@@ -98,4 +98,12 @@ if File.file?(page)
   compact, errors, status = Open3.capture3(RbConfig.ruby, command, '--summary')
   check(status.success? && compact.rstrip == block, "Wiki development table out of date: #{errors}")
   puts 'Wiki development table and leaderboard agree.'
+  block = File.read(page)[/<!-- begin retest -->\n(.*?)\n<!-- end retest -->/m, 1]
+  retest, errors, status = Open3.capture3(RbConfig.ruby, File.join(__dir__, 'retest', 'report.rb'))
+  check(status.success? && retest.rstrip == block, "Wiki retest out of date: #{errors}")
+  puts 'Wiki retest agrees with the development scores and large-input timings.'
+  block = File.read(page)[/<!-- begin writer -->\n(.*?)\n<!-- end writer -->/m, 1]
+  writer, errors, status = Open3.capture3(RbConfig.ruby, File.join(__dir__, 'retest', 'writer', 'report.rb'))
+  check(status.success? && writer.rstrip == block, "Wiki evidence timings out of date: #{errors}")
+  puts 'Wiki evidence timings agree with the writer comparison.'
 end

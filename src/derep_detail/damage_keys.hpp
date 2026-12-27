@@ -1,4 +1,5 @@
 #pragma once
+#include <string_view>
 // Damage-aware canonical hashing helpers used by derep.cpp.
 // All routines are heap-free — caller provides scratch buffers.
 
@@ -47,7 +48,7 @@ inline constexpr auto kCompUpper = make_comp_upper();
 
 // Replace damage-prone terminal bases with neutral bytes before hashing.
 // scratch must point to a buffer of at least seq.size() bytes.
-inline void apply_damage_mask_inplace(const std::string& seq,
+inline void apply_damage_mask_inplace(std::string_view seq,
                                       const DamageProfile& prof,
                                       char* scratch) {
     int L = static_cast<int>(seq.size());

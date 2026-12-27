@@ -82,6 +82,10 @@ Raw get(File& f,size_t off){
  auto h=buf.find('\n'),e=buf.find('\n',h==buf.npos?h:h+1),p=buf.find('\n',e==buf.npos?e:e+1),q=buf.find('\n',p==buf.npos?p:p+1);
  if(q!=buf.npos){require(buf.front()=='@'&&buf[e+1]=='+'&&q-p==e-h);auto name=buf.substr(1,h-1);return {name.substr(0,name.find_first_of(" \t")),buf.substr(h+1,e-h-1),buf.substr(p+1,q-p-1)};}require(!backing::coded({f.win.at(off,1),1}) && n==span && n<f.win.bytes-off);}
 }
+string_view pair_id(string_view name){
+ if(name.ends_with("/1")||name.ends_with("/2")) name.remove_suffix(2);
+ return name;
+}
 struct Q{string id;unsigned j;char old;int code;bool done=false;};
 struct Hash{using is_transparent=void;size_t operator()(string_view s)const{return hash<string_view>{}(s);}};
 #include "range.hpp"

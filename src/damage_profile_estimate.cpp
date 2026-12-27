@@ -14,6 +14,8 @@
 // taph/sample_damage_profile.hpp is included transitively via damage_profile.hpp
 
 #include <algorithm>
+#include <algorithm>
+#include <exception>
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
@@ -39,57 +41,48 @@ struct SamplePassState {
     std::array<uint64_t, LSD_HIST_BINS> lsd_hist{};
 };
 
-// Per-record accumulation, shared by the serial and parallel paths. Touches only the count state
-// (commutative), so summing thread-local states via merge_sample_profiles reproduces the serial
-// result bit-for-bit. record_pos / max_reads gating is the caller's job. `buf` is a scratch reused
-// across calls to avoid per-record allocation under clipping.
-static inline void accumulate_record(SamplePassState& s, const std::string& seq,
-                                     const std::vector<std::string>& clip_stubs5,
-                                     const std::vector<std::string>& clip_stubs3,
-                                     int64_t adapter_scan_reads, std::string& buf)
+static void observe_adapter(SamplePassState& s, const std::string& seq, int64_t adapter_scan_reads)
 {
-    const std::string* seq_p = &seq;
-    if (!clip_stubs5.empty() || !clip_stubs3.empty()) {
-        buf = seq;
-        if (!clip_stubs5.empty() && (int)buf.size() >= 6) {
-            for (const auto& stub : clip_stubs5)
-                if (buf.compare(0, 6, stub) == 0) { buf.erase(0, 6); break; }
-        }
-        if (!clip_stubs3.empty()) {
-            bool trimmed;
-            do {
-                trimmed = false;
-                int L = static_cast<int>(buf.size());
-                if (L < 12) break;
-                for (const auto& stub : clip_stubs3) {
-                    if (buf.compare(L - 6, 6, stub) == 0) {
-                        buf.erase(L - 6, 6);
-                        trimmed = true;
-                        break;
-                    }
-                }
-            } while (trimmed);
-        }
-        seq_p = &buf;
+    if (seq.size() >= 30 && (!adapter_scan_reads || s.adapter_reads_scanned < adapter_scan_reads)) {
+        const int code = taph::encode_hex_at(seq, seq.size() - 6);
+        if (code >= 0) { ++s.hex3_terminal[code]; ++s.hex3_count; }
+        ++s.adapter_reads_scanned;
     }
+}
 
-    int L = static_cast<int>(seq_p->size());
+static void prepare_sample(SamplePassState& s, std::string& seq,
+                           const std::vector<std::string>& stubs5,
+                           const std::vector<std::string>& stubs3,
+                           int64_t adapter_scan_reads)
+{
+    // Private sample copy. Apply clipping once, before deciding whether
+    // this row belongs to the first N eligible reads for the adapter scan.
+    if (seq.size() >= 6) {
+        for (const auto& stub : stubs5)
+            if (seq.compare(0, 6, stub) == 0) { seq.erase(0, 6); break; }
+    }
+    while (!stubs3.empty() && seq.size() >= 12) {
+        const size_t start = seq.size() - 6;
+        if (std::none_of(stubs3.begin(), stubs3.end(), [&](const auto& stub) {
+                return seq.compare(start, 6, stub) == 0;
+            })) break;
+        seq.resize(start);
+    }
+    observe_adapter(s, seq, adapter_scan_reads);
+}
+
+static void accumulate_record(SamplePassState& s, std::string_view seq)
+{
+    const int L = static_cast<int>(seq.size());
+
     if (L < 30) {
         if (L > 0) s.short_reads++;
         return;
     }
     s.len_sum += L;
     ++s.lsd_hist[lsd_hist_bin(L)];
-    taph::FrameSelector::update_sample_profile(s.deam_profile, *seq_p);
-    s.reads_scanned++;
-
-    if (adapter_scan_reads == 0 || s.adapter_reads_scanned < adapter_scan_reads) {
-        if (L >= 12) {
-            int code = taph::encode_hex_at(*seq_p, L - 6);
-            if (code >= 0) { ++s.hex3_terminal[code]; ++s.hex3_count; }
-        }
-        ++s.adapter_reads_scanned;
-    }
+    taph::FrameSelector::update_sample_profile(s.deam_profile, seq);
+    ++s.reads_scanned;
 }
 
 static void merge_pass_state(SamplePassState& dst, SamplePassState& src)
@@ -98,9 +91,6 @@ static void merge_pass_state(SamplePassState& dst, SamplePassState& src)
     dst.reads_scanned         += src.reads_scanned;
     dst.short_reads           += src.short_reads;
     dst.len_sum               += src.len_sum;
-    dst.adapter_reads_scanned += src.adapter_reads_scanned;
-    dst.hex3_count            += src.hex3_count;
-    for (size_t i = 0; i < dst.hex3_terminal.size(); ++i) dst.hex3_terminal[i] += src.hex3_terminal[i];
     for (size_t i = 0; i < dst.lsd_hist.size();      ++i) dst.lsd_hist[i]      += src.lsd_hist[i];
 }
 
@@ -117,11 +107,11 @@ static void run_sample_pass(FastqReaderBase& reader,
 
     if (threads <= 1) {
         FastqRecord rec;
-        std::string buf;
         while (reader.read(rec)) {
             s.record_pos++;
             if (max_reads > 0 && s.record_pos > max_reads) break;
-            accumulate_record(s, rec.seq, clip_stubs5, clip_stubs3, adapter_scan_reads, buf);
+            prepare_sample(s, rec.seq, clip_stubs5, clip_stubs3, adapter_scan_reads);
+            accumulate_record(s, rec.seq);
         }
         return;
     }
@@ -142,88 +132,70 @@ static void run_sample_pass(FastqReaderBase& reader,
 
     std::vector<SamplePassState> wstate(n);
     for (auto& w : wstate) w.deam_profile.forced_library_type = forced_lib;
-    // Split the adapter-scan budget across workers so the aggregate stays ~adapter_scan_reads
-    // (0 = scan every read, as in the serial path).
-    const int64_t per_worker_adapter =
-        adapter_scan_reads > 0 ? (adapter_scan_reads + n - 1) / n : 0;
-
     std::vector<std::thread> workers;
     workers.reserve(n);
-    for (int t = 0; t < n; ++t) {
-        workers.emplace_back([&, t] {
-            std::vector<std::string> batch;
-            std::string buf;
-            for (;;) {
-                {
-                    std::unique_lock<std::mutex> lk(queue.mtx);
-                    queue.cv_fill.wait(lk, [&] { return !queue.q.empty() || queue.done; });
-                    if (queue.q.empty()) break;
-                    batch = std::move(queue.q.back());
-                    queue.q.pop_back();
-                    queue.cv_drain.notify_one();
-                }
-                for (auto& seq : batch)
-                    accumulate_record(wstate[t], seq, clip_stubs5, clip_stubs3,
-                                      per_worker_adapter, buf);
-            }
-        });
-    }
-
+    std::exception_ptr failure;
+    auto stop = [&](std::exception_ptr error = {}) {
+        std::lock_guard<std::mutex> lk(queue.mtx);
+        if (!failure) failure = error;
+        queue.done = true;
+        queue.cv_drain.notify_all();
+        queue.cv_fill.notify_all();
+    };
     int64_t total = 0;
-    FastqRecord rec;
-    std::vector<std::string> batch;
-    batch.reserve(BATCH);
-    while (reader.read(rec)) {
-        total++;
-        if (max_reads > 0 && total > max_reads) break;  // matches serial: cap-th+1 record dropped
-        batch.push_back(std::move(rec.seq));
-        if (static_cast<int>(batch.size()) == BATCH) {
+    try {
+        for (int t = 0; t < n; ++t) {
+            workers.emplace_back([&, t] {
+                try {
+                    for (;;) {
+                        std::vector<std::string> batch;
+                        {
+                            std::unique_lock<std::mutex> lk(queue.mtx);
+                            queue.cv_fill.wait(lk, [&] { return !queue.q.empty() || queue.done; });
+                            if (failure || queue.q.empty()) break;
+                            batch = std::move(queue.q.back());
+                            queue.q.pop_back();
+                            queue.cv_drain.notify_one();
+                        }
+                        for (const auto& seq : batch) accumulate_record(wstate[t], seq);
+                    }
+                } catch (...) { stop(std::current_exception()); }
+            });
+        }
+        FastqRecord rec;
+        bool more = true;
+        while (more) {
+            std::vector<std::string> batch;
+            batch.reserve(BATCH);
+            size_t bytes = 0;
+            while (batch.size() < BATCH && bytes < (1u << 20)) {
+                if (!reader.read(rec) || (++total > max_reads && max_reads > 0)) {
+                    more = false;
+                    break;
+                }
+                prepare_sample(s, rec.seq, clip_stubs5, clip_stubs3, adapter_scan_reads);
+                bytes += rec.seq.size();
+                batch.push_back(std::move(rec.seq));
+            }
+            if (batch.empty()) break;
             std::unique_lock<std::mutex> lk(queue.mtx);
-            queue.cv_drain.wait(lk, [&] { return static_cast<int>(queue.q.size()) < queue.cap; });
+            queue.cv_drain.wait(lk, [&] { return queue.done || static_cast<int>(queue.q.size()) < queue.cap; });
+            if (queue.done) break;
             queue.q.push_back(std::move(batch));
             queue.cv_fill.notify_one();
-            batch.clear();
-            batch.reserve(BATCH);
         }
-    }
-    if (!batch.empty()) {
-        std::unique_lock<std::mutex> lk(queue.mtx);
-        queue.cv_drain.wait(lk, [&] { return static_cast<int>(queue.q.size()) < queue.cap; });
-        queue.q.push_back(std::move(batch));
-        queue.cv_fill.notify_one();
-    }
-    {
-        std::unique_lock<std::mutex> lk(queue.mtx);
-        queue.done = true;
-        queue.cv_fill.notify_all();
-    }
-    for (auto& w : workers) w.join();
-
+        stop();
+    } catch (...) { stop(std::current_exception()); }
+    for (auto& worker : workers) worker.join();
+    if (failure) std::rethrow_exception(failure);
     s.record_pos = total;
+
     for (auto& w : wstate) merge_pass_state(s, w);
 }
 
-static DamageProfile estimate_damage_impl(
-    FastqReaderBase& reader,
-    const std::string& path,
-    double mask_threshold,
-    taph::SampleDamageProfile::LibraryType forced_lib,
-    int64_t max_reads,
-    SamplePassState* out_state = nullptr,
-    int64_t adapter_scan_reads = 0,
-    const std::vector<std::string>* clip_stubs5 = nullptr,
-    const std::vector<std::string>* clip_stubs3 = nullptr,
-    size_t threads = 1)
+static DamageProfile finalize_profile(SamplePassState& s, const std::string& path,
+                                      double mask_threshold, int64_t max_reads)
 {
-    std::unique_ptr<SamplePassState> local_owner;
-    if (!out_state) local_owner = std::make_unique<SamplePassState>();
-    SamplePassState& s = out_state ? *out_state : *local_owner;
-    static const std::vector<std::string> kEmptyStubs;
-    run_sample_pass(reader, forced_lib, max_reads, adapter_scan_reads,
-                    clip_stubs5 ? *clip_stubs5 : kEmptyStubs,
-                    clip_stubs3 ? *clip_stubs3 : kEmptyStubs,
-                    s, threads);
-
     int      typical_len   = 0;
     int64_t& reads_scanned = s.reads_scanned;
     int64_t& record_pos    = s.record_pos;
@@ -353,6 +325,30 @@ static DamageProfile estimate_damage_impl(
     return profile;
 }
 
+static DamageProfile estimate_damage_impl(
+    FastqReaderBase& reader,
+    const std::string& path,
+    double mask_threshold,
+    taph::SampleDamageProfile::LibraryType forced_lib,
+    int64_t max_reads,
+    SamplePassState* out_state = nullptr,
+    int64_t adapter_scan_reads = 0,
+    const std::vector<std::string>* clip_stubs5 = nullptr,
+    const std::vector<std::string>* clip_stubs3 = nullptr,
+    size_t threads = 1)
+{
+    std::unique_ptr<SamplePassState> local_owner;
+    if (!out_state) local_owner = std::make_unique<SamplePassState>();
+    SamplePassState& s = out_state ? *out_state : *local_owner;
+    static const std::vector<std::string> kEmptyStubs;
+    run_sample_pass(reader, forced_lib, max_reads, adapter_scan_reads,
+                    clip_stubs5 ? *clip_stubs5 : kEmptyStubs,
+                    clip_stubs3 ? *clip_stubs3 : kEmptyStubs,
+                    s, threads);
+
+    return finalize_profile(s, path, mask_threshold, max_reads);
+}
+
 DamageProfile estimate_damage(
     const std::string& path,
     double mask_threshold,
@@ -368,22 +364,12 @@ DamageProfile estimate_damage(
     return estimate_damage_with_qc(path, o).profile;
 }
 
-DamageEstimate estimate_damage_with_qc(const std::string& path,
-                                       const DamageEstimateOptions& opts)
+static DamageEstimate finish_estimate(const std::string& path,
+                                      const DamageEstimateOptions& opts,
+                                      SamplePassState& state, DamageProfile profile)
 {
     DamageEstimate out;
-
-    SamplePassState state;
-    {
-        auto reader = make_fastq_reader(path, opts.threads);
-        out.profile = estimate_damage_impl(*reader, path,
-                                           opts.mask_threshold,
-                                           opts.forced_lib,
-                                           opts.max_reads,
-                                           &state,
-                                           opts.qc_enabled ? opts.adapter_scan_reads : 0,
-                                           nullptr, nullptr, opts.threads);
-    }
+    out.profile = std::move(profile);
     out.lsd_hist.assign(state.lsd_hist.begin(), state.lsd_hist.end());
     out.reads_seen = state.record_pos;
 
@@ -511,3 +497,60 @@ DamageEstimate estimate_damage_with_qc(const std::string& path,
     return out;
 }
 
+
+DamageEstimate estimate_damage_with_qc(const std::string& path,
+                                       const DamageEstimateOptions& opts)
+{
+    SamplePassState state;
+    DamageProfile profile;
+    {
+        auto reader = make_fastq_reader(path, opts.threads);
+        profile = estimate_damage_impl(*reader, path, opts.mask_threshold, opts.forced_lib,
+                                       opts.max_reads, &state,
+                                       opts.qc_enabled ? opts.adapter_scan_reads : 0,
+                                       nullptr, nullptr, opts.threads);
+    }
+    return finish_estimate(path, opts, state, std::move(profile));
+}
+
+struct DamageReportSample::State {
+    DamageEstimateOptions opts;
+    SamplePassState total;
+    std::vector<SamplePassState> workers;
+
+    explicit State(const DamageEstimateOptions& options)
+        : opts(options), workers(std::max<size_t>(1, opts.threads)) {
+        total.deam_profile.forced_library_type = opts.forced_lib;
+        for (auto& w : workers) w.deam_profile.forced_library_type = opts.forced_lib;
+    }
+};
+
+DamageReportSample::DamageReportSample(const DamageEstimateOptions& opts)
+    : state_(std::make_unique<State>(opts)) {}
+
+DamageReportSample::~DamageReportSample() = default;
+
+bool DamageReportSample::observe(const std::string& seq) {
+    auto& s = state_->total;
+    const auto& opts = state_->opts;
+    // The standalone estimator reads one record past a finite prefix.
+    if (opts.max_reads && s.record_pos >= opts.max_reads) {
+        if (s.record_pos == opts.max_reads && s.record_pos < INT64_MAX) ++s.record_pos;
+        return false;
+    }
+    ++s.record_pos;
+    observe_adapter(s, seq, opts.adapter_scan_reads);
+    return true;
+}
+
+void DamageReportSample::accumulate(std::string_view seq, size_t worker) {
+    accumulate_record(state_->workers[worker], seq);
+}
+
+DamageEstimate DamageReportSample::finish(const std::string& path) {
+    auto state = std::move(state_);
+    for (auto& w : state->workers) merge_pass_state(state->total, w);
+    const auto& opts = state->opts;
+    auto profile = finalize_profile(state->total, path, opts.mask_threshold, opts.max_reads);
+    return finish_estimate(path, opts, state->total, std::move(profile));
+}

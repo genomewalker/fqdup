@@ -37,7 +37,7 @@ namespace fqdup::derep_detail {
 // Element blocks are fixed-count; the byte arena below is fixed-size. Neither
 // type offers reserve(): growth never copies, so an undersized estimate costs
 // nothing and there is no capacity left to overshoot.
-template <typename T, unsigned Shift = 22>  // 4 Mi elements per block
+template <typename T, unsigned Shift = 18>  // 256 Ki elements per block
 class ChunkedVec {
   public:
     static constexpr size_t kPerBlock = size_t{1} << Shift;
@@ -78,13 +78,11 @@ class ChunkedVec {
 // A record that will not fit in the current block's remainder skips to the next
 // block; at ~100 bp reads the abandoned tail averages well under a kilobyte.
 //
-// Block size trades granularity waste (the partly-filled last block is resident
-// in full) against the length of blocks_. 64 MiB keeps waste negligible at both
-// ends: a 6 M-read subset overshoots by <64 MiB rather than by a whole GiB, and
-// a 355 M-read library needs only ~560 blocks for its ~35 GB of quality bytes.
+// Four MiB bounds the unused tail of each arena. The longest supported
+// record and its trailing pad fit in one block.
 class BlockBytes {
   public:
-    static constexpr unsigned kShift = 26;  // 64 MiB blocks
+    static constexpr unsigned kShift = 22;  // 4 MiB blocks
     static constexpr uint64_t kBlock = uint64_t{1} << kShift;
     static constexpr uint64_t kMask  = kBlock - 1;
     static constexpr uint64_t kSlack = 8;
@@ -121,6 +119,10 @@ class BlockBytes {
 };
 
 struct ErrCorParams {
+    bool     quality_families   = false;
+    bool     capture_families   = false;
+    std::string mate1, mate2, mate_evidence;
+    bool     oriented_families  = false;
     bool     enabled            = false;
     double   snp_threshold      = 0.20;
     uint32_t snp_min_count      = 1;
@@ -310,8 +312,8 @@ struct Phase3Stats {
         log_info("  B3 H>2 merge       : " + f(b3_wall_ms)        + "  [serial]");
         log_info("Phase 3 timing (SAMPLED 1/64, extrapolated, summed over threads -> CPU-ms,"
                  " NOT wall; divide by thread count before comparing to the wall figures above):");
-        log_info("  Parent decode+hash : " + f(decode_hash_parent_ms));
-        log_info("  Parent insert      : " + f(insert_ms));
+        log_info("  Parent primary key : " + f(decode_hash_parent_ms));
+        log_info("  Parent index build : " + f(insert_ms));
         log_info("  Child decode+hash  : " + f(decode_hash_child_ms));
         log_info("  Child query        : " + f(query_ms));
         log_info("  Candidate check    : " + f(check_ms));
@@ -630,6 +632,20 @@ class QualArena {
         return v >= 33 ? static_cast<uint8_t>(v - 33) : kNoQual;
     }
 
+    // Use one positional read for a full quality vector. Length bins may
+    // be processed concurrently, so the file offset must remain private.
+    void read_sequence(uint32_t id, std::string& out) const {
+        out.resize(lengths[id]);
+        size_t done = 0;
+        while (done < out.size()) {
+            const ssize_t n = ::pread(fd_, out.data() + done, out.size() - done,
+                                      static_cast<off_t>(offsets[id] + done));
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) throw std::runtime_error("Incomplete derep quality spill");
+            done += static_cast<size_t>(n);
+        }
+    }
+
     // Prefetch the raw spill bytes for a set of (id,pos) accesses into a resident
     // cache, read ONCE in ascending file-offset order. Replaces the millions of
     // scattered cold single-byte preads Phase 3 would otherwise issue (each a
@@ -758,7 +774,7 @@ struct FlatPairIndex {
     std::vector<uint32_t> ids;
 
     // Open-addressing directory over `keys`, indexed by key (keys are already
-    // splitmix64-mixed by pair_key, so the low bits are uniform — no re-hash).
+    // mixed by the projection hash or pair_key, so the low bits are uniform — no re-hash).
     // Each slot stores the key INLINE alongside idx_plus1 (ki+1 into
     // keys/offsets; 0 = empty). Built once after the CSR is filled, read-only
     // during parallel B1. Inlining the key means a probe reads a single cache
@@ -792,21 +808,22 @@ struct FlatPairIndex {
         }
     }
 
-    template <typename F>
-    void query(uint64_t key, F&& fn) const {
+    // A hit returns the two adjacent CSR offsets. The directory is immutable
+    // for the lifetime of a length shard, including during parallel queries.
+    const uint32_t* range(uint64_t key) const {
         const uint32_t fp = static_cast<uint32_t>(key >> 32);
         for (size_t h = key & slot_mask;; h = (h + 1) & slot_mask) {
             const Slot& sl = dir[h];
-            if (!sl.idx_plus1) return;
-            if (sl.fp == fp) {
-                uint32_t idx = sl.idx_plus1 - 1;
-                if (keys[idx] == key) {
-                    for (uint32_t i = offsets[idx]; i < offsets[idx + 1]; ++i)
-                        fn(ids[i]);
-                    return;
-                }
-            }
+            if (!sl.idx_plus1) return nullptr;
+            if (sl.fp == fp && keys[sl.idx_plus1 - 1] == key)
+                return offsets.data() + sl.idx_plus1 - 1;
         }
+    }
+
+    template <typename F>
+    void query(uint64_t key, F&& fn) const {
+        if (const auto* r = range(key))
+            for (uint32_t i = r[0]; i < r[1]; ++i) fn(ids[i]);
     }
 };
 

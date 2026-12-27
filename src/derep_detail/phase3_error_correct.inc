@@ -1,16 +1,17 @@
         if (errcor_.adj_len_probe && errcor_.legacy_veto)
-            log_warn("--errcor-adj-len: requires the empirical posterior-odds rule (legacy SNP veto has no indel notion); probe disabled.");
-        if (errcor_.adj_len_probe && !errcor_.legacy_veto && !fqcl_path_.empty())
-            log_warn("--errcor-adj-len + --cluster-format: indel-edge absorptions are NOT recorded in the .fqcl genealogy "
-                     "(ChildMismatch encodes substitutions only). Dedup output is correct, but the genealogy will under-report "
-                     "edges. Disable --errcor-adj-len if exact edge accounting is required.");
+            log_warn("--errcor-adj-len: requires the empirical scoring rule (legacy SNP veto has no indel notion); probe disabled.");
+        if ((errcor_.adj_len_probe || errcor_.rescue_indels) && !errcor_.legacy_veto && !fqcl_path_.empty())
+            log_warn("Indel absorptions cannot be recorded in .fqcl substitution genealogy.");
         log_info(errcor_.legacy_veto
                  ? "Phase 3 decision rule: legacy SNP veto"
-                 : "Phase 3 decision rule: empirical posterior odds (S > 0)");
+                 : "Phase 3 decision rule: empirical heuristic score (S > 0)");
         if (arena_.size() > static_cast<size_t>(std::numeric_limits<uint32_t>::max()))
             throw std::runtime_error("Phase 3: arena size exceeds uint32_t range");
         const uint32_t N = static_cast<uint32_t>(arena_.size());
-        if (N == 0) return;
+        if (N == 0) {
+            if (!fqcl_path_.empty()) write_fqcl_({});
+            return;
+        }
 
         // The trailing pad byte extract_packed_part needs is now structural:
         // BlockBytes keeps kSlack readable bytes at the end of every block
@@ -121,7 +122,7 @@
 
         std::vector<uint32_t> id_count(N, 0);
         std::vector<uint32_t> id_fwd_count(N, 0);
-        // Reverse map: seq_id → IndexEntry* for representative propagation during absorption.
+        // Reverse map for genealogy. PCR absorption always keeps the winning template.
         std::vector<IndexEntry*> seq_entry(N, nullptr);
         index_.for_each([&](const SequenceFingerprint&, IndexEntry& entry) {
             id_count[entry.seq_id] = entry.count;
@@ -129,37 +130,20 @@
             seq_entry[entry.seq_id] = &entry;
         });
 
-        // Accumulated mass per cluster: starts as Pass-1 count, grows as children
-        // are absorbed.  Used for B3 boundary check only — the SNP veto still uses
-        // id_count (original Pass-1 count) so the ratio threshold remains calibrated.
+        // Track accumulated mass separately from the original support used by the SNP veto.
         std::vector<uint32_t> acc_count(id_count);
 
         // Scratch for packed interior hashing
         std::vector<uint8_t> scratch;
         scratch.reserve(65535);
 
-        // Number of interior positions from each end considered "near-damage zone".
-        // Positions just beyond the mask boundary retain residual deamination damage
-        // (exponential tail, typically 5-10% at the first unmasked position).
-        // C↔T / G↔A mismatches (xr=2) at these positions are treated as damage
-        // variants and bypass the SNP veto, rather than being protected as SNPs.
+        // Interior margin for the terminal damage audit. B1 protects all transitions.
         constexpr int kDamageEdgeMargin = 5;
-        // Minimum interior length for a meaningful 3-way pigeonhole split.
-        // Below this, splits degenerate (parts of 0-4 bp) and the hash keys
-        // become unreliable, risking false absorptions.
+        // Short interiors keep their Pass 1 grouping. With little sequence
+        // evidence a close neighbour can be an unrelated molecule. This is
+        // the existing correction policy, independent of the index layout.
         constexpr int kMinInteriorLen = 20;
         uint64_t short_interior_skipped = 0;
-        // Short-read policy (unconditional): reads whose masked interior is shorter
-        // than kMinInteriorLen skip Phase-3 1-mismatch error-correction and pass
-        // through as their own representative. Phase 1 (XXH128 full-seq fingerprint)
-        // already exact-dedups them, so no duplicate survives. Below ilen 20 the
-        // 4-way pigeonhole split degenerates (parts of 0-4 bp -> unreliable keys) and
-        // the only alternative -- an O(bucket^2) same-length brute-force scan -- both
-        // avalanches on the huge short-read buckets AND over-merges distinct short
-        // molecules (the H=1 neighbour graph saturates). The threshold 20 = max of
-        // pigeonhole viability (4 parts x ~5 bp) and chance-neighbour discriminability
-        // (d(l,B) = (B-1).l.(3/4).(1/4)^(l-1) < 1 needs l >= 13-15 at KapK bucket
-        // sizes). Keeping short reads as-is is O(n) and lossless in the safe direction.
 
         struct InteriorLayout {
             int  k5 = 0, ilen = 0;
@@ -188,13 +172,7 @@
             return lay;
         };
 
-        // Single EC-eligibility predicate: a read may take part in ANY Phase-3
-        // error-correction path only if its damage-masked interior is >=
-        // kMinInteriorLen. Below that the pigeonhole split degenerates and the
-        // key is unreliable, so the read stays its own representative. The main
-        // H=1/H=2 loop guards on lay.ilen inline; this same gate is applied to
-        // the adj-len and rescue-indels bundle builds (which key on is_eligible
-        // alone) so no correction path can silently absorb a short-interior read.
+        // Match the H1/H2 length policy in adjacent-length and indel rescue.
         auto ec_eligible = [&](uint32_t id) -> bool {
             return get_layout(static_cast<int>(arena_.length(id))).ilen >= kMinInteriorLen;
         };
@@ -202,14 +180,20 @@
         Phase3Stats stats;
         using clk = std::chrono::steady_clock;
 
-        // ── Phase A: index every sequence as a potential parent ────────────
+        // Only capped searches retain the original six posting lists. Changing
+        // their populations would change which parents survive truncation.
+        const bool projected = errcor_.bucket_cap == 0;
+        uint64_t refined_parents = 0, largest_class = 0;
         struct BuildEntry { uint64_t key; uint32_t id; };
         // Tags 0-5: pair-hash for all C(4,2)=6 combinations of 4 parts.
         // 4-way pigeonhole: if H(child,parent)≤2, at least 2 of 4 parts match →
         // one of the 6 pair-keys fires.  Covers both H=1 and H=2.
         static constexpr int kPairA[6] = {0, 0, 0, 1, 1, 2};
         static constexpr int kPairB[6] = {1, 2, 3, 2, 3, 3};
-        struct LenShard { std::array<FlatPairIndex, 6> pi; };
+        struct LenShard {
+            std::array<FlatPairIndex, 6> pi;
+            std::vector<uint64_t> folds;  // indexed by posting, only read for crowded classes
+        };
 
         // Group eligible ids by interior length so each ilen owns a contiguous
         // window in `order`. Sorted by (ilen, id) ascending, so an ilen's window
@@ -217,7 +201,7 @@
         // which is what lets build_shard() fill that ilen's postings just-in-time
         // and still produce bit-identical FlatPairIndex buckets.
         std::vector<uint32_t> order;
-        struct IlenSeg { int ilen; uint32_t lo, hi; };
+        struct IlenSeg { int ilen; uint32_t lo, hi, min_count, parents; };
         std::vector<IlenSeg> ilen_segs;
         // Serial, single-threaded, ~350 M elements, and until now untimed. One second
         // saved here is one second of wall; one second saved inside b1_worker costs
@@ -241,11 +225,23 @@
             for (size_t i = 0; i < tmp.size();) {
                 int il = tmp[i].first;
                 uint32_t lo = static_cast<uint32_t>(order.size());
+                // Every B1 parent must strictly outweigh its child in the
+                // same interior-length shard, using original counts. Keep
+                // minimum-weight groups as children only. For capped buckets
+                // preserve the full population, sort order and overflow counts.
+                uint32_t floor = UINT32_MAX, at_floor = 0;
                 while (i < tmp.size() && tmp[i].first == il) {
-                    order.push_back(tmp[i].second);
-                    ++i;
+                    const uint32_t id = tmp[i++].second;
+                    order.push_back(id);
+                    if (id_count[id] < floor) {
+                        floor = id_count[id];
+                        at_floor = 0;
+                    }
+                    if (id_count[id] == floor) ++at_floor;
                 }
-                ilen_segs.push_back({il, lo, static_cast<uint32_t>(order.size())});
+                const uint32_t hi = static_cast<uint32_t>(order.size());
+                const uint32_t excluded = errcor_.bucket_cap ? 0u : at_floor;
+                ilen_segs.push_back({il, lo, hi, floor, hi - lo - excluded});
             }
         }
         const double order_wall_ms =
@@ -253,10 +249,10 @@
 
         uint64_t n_parents = 0;
         for (const auto& seg : ilen_segs)
-            if (seg.ilen >= kMinInteriorLen) n_parents += seg.hi - seg.lo;
+            if (seg.ilen >= kMinInteriorLen) n_parents += seg.parents;
         stats.parents_indexed = n_parents;
         log_info("Phase 3: indexed " + std::to_string(n_parents) +
-                 " sequences (directed monotone ascent, all eligible)");
+                 " possible parents (directed monotone ascent)");
 
         // Streaming Phase-3: instead of building every length-shard up front and
         // holding them all resident (the ~33GB FlatPairIndex peak), the B1 driver
@@ -311,9 +307,8 @@
         uint64_t post_peak_b = 0;
         uint64_t slab_peak_b = 0;
 
-        // Interior slab, streamed per ilen alongside the shard. rank_of[id] is id's
-        // 0-based position inside its own ilen's window in `order`; entries for other
-        // ilens are stale and never read (see interior_ptr below).
+        // Interior slab, streamed per ilen alongside the shard. Only indexed parents
+        // have a valid rank in this shard. Children have separate scratch.
         std::vector<uint32_t> rank_of(N, 0);
         std::vector<uint8_t>  seg_slab;
         int                   seg_nb = 0;
@@ -337,76 +332,75 @@
             // therefore the stride `seg_nb`. If ilen ever becomes content-dependent,
             // this becomes silent memory corruption — hence the assert.
             seg_nb = (ilen + 3) / 4;
-            seg_slab.assign(static_cast<size_t>(seg.hi - seg.lo) *
+            auto index_parent = [&](uint32_t id) {
+                return errcor_.bucket_cap || id_count[id] > seg.min_count;
+            };
+            uint32_t rank = 0;
+            seg_slab.assign(static_cast<size_t>(seg.parents) *
                                 static_cast<size_t>(seg_nb), 0);
             for (uint32_t oi = seg.lo; oi < seg.hi; ++oi) {
                 const uint32_t id  = order[oi];
+                if (!index_parent(id)) continue;
                 const auto&    lay = get_layout(arena_.length(id));
                 assert(lay.ilen == ilen);
-                rank_of[id] = oi - seg.lo;
+                rank_of[id] = rank;
                 extract_packed_part(arena_.data(id), lay.k5, lay.ilen,
                                     seg_slab.data() +
-                                        static_cast<uint64_t>(oi - seg.lo) * seg_nb);
+                                        static_cast<uint64_t>(rank) * seg_nb);
+                ++rank;
             }
+            assert(rank == seg.parents);
             slab_peak_b = std::max(slab_peak_b,
                                    static_cast<uint64_t>(seg_slab.capacity()));
 
-            // Postings for THIS ilen only, built just-in-time from the ilen's window
-            // in `order`. Materialising every ilen's postings up front cost
-            // 6 x sizeof(BuildEntry)(16 B) x n_parents(350,534,710) = 33.65 GB before
-            // std::vector growth slack -- the largest single term in the run, and
-            // invisible to the mem breakdown because it was fully drained by the time
-            // that logger fires. Peak collapses to the largest single ilen.
             std::array<std::vector<BuildEntry>, 6> tag_entries;
             {
-                // Exact final size is known: one entry per id in the window, per tag.
-                // Without this each of the 6 vectors doubles its way up and carries
-                // 1.17-1.25x growth slack at the moment of peak.
-                for (auto& ev : tag_entries) ev.reserve(seg.hi - seg.lo);
-
-                std::vector<uint8_t> scratch;
+                const auto t_keys = clk::now();
+                const int lists = projected ? 1 : 6;
+                for (int t = 0; t < lists; ++t) tag_entries[t].reserve(seg.parents);
+                std::vector<uint8_t> scratch(seg_nb);
                 for (uint32_t oi = seg.lo; oi < seg.hi; ++oi) {
                     const uint32_t id  = order[oi];
+                    if (!index_parent(id)) continue;
                     const auto&    lay = get_layout(arena_.length(id));
 
-                    auto t0 = clk::now();
-                    if (scratch.size() < static_cast<size_t>(lay.nbytes))
-                        scratch.resize(lay.nbytes);
-                    const uint8_t* psrc = arena_.data(id);
-                    int starts[4] = {lay.k5,
-                                     lay.k5 + lay.s0,
-                                     lay.k5 + lay.s0 + lay.s1,
-                                     lay.k5 + lay.s0 + lay.s1 + lay.s2};
-                    int sizes[4]  = {lay.s0, lay.s1, lay.s2, lay.s3};
-                    int nbs[4]    = {lay.nb0, lay.nb1, lay.nb2, lay.nb3};
-                    uint8_t* parts[4] = {scratch.data(),
-                                         scratch.data() + lay.nb0,
-                                         scratch.data() + lay.nb0 + lay.nb1,
-                                         scratch.data() + lay.nb0 + lay.nb1 + lay.nb2};
-                    for (int p = 0; p < 4; ++p)
-                        extract_packed_part(psrc, starts[p], sizes[p], parts[p]);
-                    uint64_t h[4];
-                    for (int p = 0; p < 4; ++p)
-                        h[p] = XXH3_64bits(parts[p], nbs[p]);
-                    auto t1 = clk::now();
-
-                    for (int t = 0; t < 6; ++t)
-                        tag_entries[t].push_back(
-                            {pair_key(h[kPairA[t]], h[kPairB[t]], t, lay.ilen), id});
-                    auto t2 = clk::now();
-
-                    stats.decode_hash_parent_ms +=
-                        std::chrono::duration<double, std::milli>(t1 - t0).count();
-                    stats.insert_ms +=
-                        std::chrono::duration<double, std::milli>(t2 - t1).count();
+                    if (projected) {
+                        auto* packed = seg_slab.data() + size_t(rank_of[id]) * seg_nb;
+                        tag_entries[0].push_back({substitution_class(packed, seg_nb, scratch.data()), id});
+                    } else {
+                        if (scratch.size() < static_cast<size_t>(lay.nbytes))
+                            scratch.resize(lay.nbytes);
+                        const uint8_t* psrc = arena_.data(id);
+                        int starts[4] = {lay.k5,
+                                         lay.k5 + lay.s0,
+                                         lay.k5 + lay.s0 + lay.s1,
+                                         lay.k5 + lay.s0 + lay.s1 + lay.s2};
+                        int sizes[4]  = {lay.s0, lay.s1, lay.s2, lay.s3};
+                        int nbs[4]    = {lay.nb0, lay.nb1, lay.nb2, lay.nb3};
+                        uint8_t* parts[4] = {scratch.data(),
+                                             scratch.data() + lay.nb0,
+                                             scratch.data() + lay.nb0 + lay.nb1,
+                                             scratch.data() + lay.nb0 + lay.nb1 + lay.nb2};
+                        for (int p = 0; p < 4; ++p)
+                            extract_packed_part(psrc, starts[p], sizes[p], parts[p]);
+                        uint64_t h[4];
+                        for (int p = 0; p < 4; ++p)
+                            h[p] = XXH3_64bits(parts[p], nbs[p]);
+                        for (int t = 0; t < 6; ++t)
+                            tag_entries[t].push_back(
+                                {pair_key(h[kPairA[t]], h[kPairB[t]], t, lay.ilen), id});
+                    }
                 }
+                stats.decode_hash_parent_ms +=
+                    std::chrono::duration<double, std::milli>(clk::now() - t_keys).count();
                 uint64_t pb = 0;
                 for (const auto& ev : tag_entries)
                     pb += static_cast<uint64_t>(ev.capacity()) * sizeof(BuildEntry);
                 post_peak_b = std::max(post_peak_b, pb);
             }
 
-            for (int t = 0; t < 6; ++t) {
+            const auto t_index = clk::now();
+            for (int t = 0; t < (projected ? 1 : 6); ++t) {
                 auto& ev = tag_entries[t];
                 std::sort(ev.begin(), ev.end(),
                           [](const BuildEntry& a, const BuildEntry& b){ return a.key < b.key; });
@@ -446,11 +440,25 @@
                     uint32_t blen = pi.offsets.back() - pi.offsets[pi.offsets.size() - 2];
                     unsigned b = blen == 0 ? 0 : 31 - __builtin_clz(blen);
                     bhist[std::min(b, 7u)]++;
+                    if (projected) {
+                        largest_class = std::max<uint64_t>(largest_class, blen);
+                        const auto* r = pi.offsets.data() + pi.offsets.size() - 2;
+                        if (refine_class(r)) {
+                            if (sh.folds.empty()) sh.folds.resize(seg.parents);
+                            refined_parents += blen;
+                            for (auto k = r[0]; k < r[1]; ++k) {
+                                const auto* packed = seg_slab.data() + size_t(rank_of[pi.ids[k]]) * seg_nb;
+                                sh.folds[k] = folded_alleles(packed, seg_nb);
+                            }
+                        }
+                    }
                 }
                 pi.build_directory();  // O(1) key lookup, replaces per-probe lower_bound
                 ev.clear();
                 ev.shrink_to_fit();    // drop this tag's postings as soon as it is indexed
             }
+            stats.insert_ms +=
+                std::chrono::duration<double, std::milli>(clk::now() - t_index).count();
             return sh;
         };
 
@@ -504,10 +512,7 @@
             std::vector<uint8_t>  scratch;
             scratch.reserve(65535);
             std::vector<uint32_t> cand_storage;
-            if (errcor_.bucket_cap > 0)
-                cand_storage.resize(12u * errcor_.bucket_cap);
-            else
-                cand_storage.reserve(256);
+            cand_storage.reserve(256);
 
             while (true) {
                 uint32_t chunk = next_chunk.fetch_add(1, std::memory_order_relaxed);
@@ -534,7 +539,7 @@
                     const auto& lay = get_layout(L);
                     if (lay.ilen < kMinInteriorLen) {
                         // Unconditional short-read skip: Phase 1 already exact-deduped
-                        // this read; below ilen 20 the pigeonhole index is unreliable,
+                        // this read; below ilen 20 the interior is too short,
                         // so it passes through as its own representative. See the
                         // policy note at the Phase-A index build.
                         ls.short_interior_skipped++;
@@ -561,36 +566,39 @@
             uint8_t* crc_parts = crc_full  + nf;
 
             const uint8_t* psrc_c = arena_.data(cid);
-            int starts[4] = {lay.k5,
-                             lay.k5 + lay.s0,
-                             lay.k5 + lay.s0 + lay.s1,
-                             lay.k5 + lay.s0 + lay.s1 + lay.s2};
-            int sizes[4]  = {lay.s0, lay.s1, lay.s2, lay.s3};
-            int nbs[4]    = {lay.nb0, lay.nb1, lay.nb2, lay.nb3};
-            uint8_t* ci_p[4] = {ci_parts,
-                                ci_parts + lay.nb0,
-                                ci_parts + lay.nb0 + lay.nb1,
-                                ci_parts + lay.nb0 + lay.nb1 + lay.nb2};
-            for (int p = 0; p < 4; ++p)
-                extract_packed_part(psrc_c, starts[p], sizes[p], ci_p[p]);
-            uint64_t h[4], rh[4];
-            for (int p = 0; p < 4; ++p) h[p] = XXH3_64bits(ci_p[p], nbs[p]);
-
             extract_packed_part(psrc_c, lay.k5, lay.ilen, ci_full);
+            if (use_revcomp_) compute_interior_rc(ci_full, lay.ilen, crc_full);
+            uint64_t h[4], rh[4];
+            if (projected) {
+                // Both part buffers have room for a full normalized interior.
+                h[0] = substitution_class(ci_full, nf, ci_parts);
+                if (use_revcomp_) rh[0] = substitution_class(crc_full, nf, crc_parts);
+            } else {
+                int starts[4] = {lay.k5,
+                                 lay.k5 + lay.s0,
+                                 lay.k5 + lay.s0 + lay.s1,
+                                 lay.k5 + lay.s0 + lay.s1 + lay.s2};
+                int sizes[4]  = {lay.s0, lay.s1, lay.s2, lay.s3};
+                int nbs[4]    = {lay.nb0, lay.nb1, lay.nb2, lay.nb3};
+                uint8_t* ci_p[4] = {ci_parts,
+                                    ci_parts + lay.nb0,
+                                    ci_parts + lay.nb0 + lay.nb1,
+                                    ci_parts + lay.nb0 + lay.nb1 + lay.nb2};
+                for (int p = 0; p < 4; ++p)
+                    extract_packed_part(psrc_c, starts[p], sizes[p], ci_p[p]);
+                for (int p = 0; p < 4; ++p) h[p] = XXH3_64bits(ci_p[p], nbs[p]);
 
-            // RC of full interior for orientation-aware comparison and RC hash keys.
-            // A 1-base change can flip which orientation produces the smaller canonical hash,
-            // so parent and child may be stored in opposite orientations in the arena.
-            compute_interior_rc(ci_full, lay.ilen, crc_full);
-
-            int rc_starts[4] = {0, lay.s0, lay.s0+lay.s1, lay.s0+lay.s1+lay.s2};
-            uint8_t* crc_p[4] = {crc_parts,
-                                 crc_parts + lay.nb0,
-                                 crc_parts + lay.nb0 + lay.nb1,
-                                 crc_parts + lay.nb0 + lay.nb1 + lay.nb2};
-            for (int p = 0; p < 4; ++p)
-                extract_packed_part(crc_full, rc_starts[p], sizes[p], crc_p[p]);
-            for (int p = 0; p < 4; ++p) rh[p] = XXH3_64bits(crc_p[p], nbs[p]);
+                if (use_revcomp_) {
+                    int rc_starts[4] = {0, lay.s0, lay.s0+lay.s1, lay.s0+lay.s1+lay.s2};
+                    uint8_t* crc_p[4] = {crc_parts,
+                                         crc_parts + lay.nb0,
+                                         crc_parts + lay.nb0 + lay.nb1,
+                                         crc_parts + lay.nb0 + lay.nb1 + lay.nb2};
+                    for (int p = 0; p < 4; ++p)
+                        extract_packed_part(crc_full, rc_starts[p], sizes[p], crc_p[p]);
+                    for (int p = 0; p < 4; ++p) rh[p] = XXH3_64bits(crc_p[p], nbs[p]);
+                }
+            }
             if (do_time) {
                 auto t1 = clk::now();
                 ls.decode_hash_child_ms +=
@@ -599,40 +607,35 @@
 
             ls.children_scanned++;
 
-            // Collect unique parent candidates — query both canonical and RC hash keys.
-            // With bucket_cap=0 (default), the storage grows; with bucket_cap>0 it is
-            // pre-sized and any overflow is counted (paired with bucket_overflow_drops).
-            //
-            // Tried and reverted: dedup-on-insert (linear scan before append), reasoning
-            // that avg candidates/child measured at 1.23 on a real 5M-read run meant
-            // std::sort+std::unique's overhead should dominate actual work. Measured
-            // result was the opposite: 98.3s -> 112.7s wall clock, cache-miss rate
-            // 10.17% -> 11.41%, LLC misses +29% (perf stat, same dataset, byte-identical
-            // correctness both ways). Likely cause: introsort's small-N fast path
-            // (insertion sort below its threshold) is already a fast, cache-friendly
-            // single sequential pass; the interleaved linear-scan-per-insert during the
-            // 12 hash lookups appears to hurt cache behavior more than the sort/unique
-            // pass it replaced. Kept as sort+unique -- a small average candidate count
-            // does not by itself justify removing a well-optimized generic algorithm.
-            uint32_t n_cands = 0;
-            // Entropy-aware mode leaves high-complexity buckets uncapped, so a query can
-            // legitimately return more than 12*bucket_cap postings — grow on demand there.
-            const bool unbounded = (errcor_.bucket_cap == 0) || errcor_.bucket_cap_lowcomplexity_only;
-            auto collect = [&](uint32_t pid) {
-                if (unbounded) {
-                    if (n_cands >= cand_storage.size()) cand_storage.resize(n_cands + 1);
-                    cand_storage[n_cands++] = pid;
-                } else if (n_cands < static_cast<uint32_t>(cand_storage.size())) {
-                    cand_storage[n_cands++] = pid;
-                }
-            };
-            uint32_t* cand_buf = cand_storage.data();
-
+            // The builder has already capped each list where requested.
+            // One parent can be emitted several times before deduplication.
+            // Track actual postings in size_t without multiplying a user cap.
+            cand_storage.clear();
+            auto collect = [&](uint32_t pid) { cand_storage.push_back(pid); };
             auto tq0 = do_time ? clk::now() : clk::time_point{};
             auto& sh = shard_it->second;
-            for (int t = 0; t < 6; ++t) {
-                sh.pi[t].query(pair_key(h[kPairA[t]],  h[kPairB[t]],  t, lay.ilen), collect);
-                sh.pi[t].query(pair_key(rh[kPairA[t]], rh[kPairB[t]], t, lay.ilen), collect);
+            if (projected) {
+                auto probe = [&](uint64_t key, const uint8_t* packed) {
+                    const auto& base = sh.pi[0];
+                    const auto* r = base.range(key);
+                    if (!r) return;
+                    if (!refine_class(r)) {
+                        for (auto k = r[0]; k < r[1]; ++k) collect(base.ids[k]);
+                        return;
+                    }
+                    const uint64_t bits = folded_alleles(packed, nf);
+                    for (auto k = r[0]; k < r[1]; ++k)
+                        if (__builtin_popcountll(bits ^ sh.folds[k]) <= 2)
+                            collect(base.ids[k]);
+                };
+                probe(h[0], ci_full);
+                if (use_revcomp_) probe(rh[0], crc_full);
+            } else {
+                for (int t = 0; t < 6; ++t) {
+                    sh.pi[t].query(pair_key(h[kPairA[t]],  h[kPairB[t]],  t, lay.ilen), collect);
+                    if (use_revcomp_)
+                        sh.pi[t].query(pair_key(rh[kPairA[t]], rh[kPairB[t]], t, lay.ilen), collect);
+                }
             }
             if (do_time) {
                 auto tq1 = clk::now();
@@ -640,11 +643,11 @@
                     std::chrono::duration<double, std::milli>(tq1 - tq0).count() * kTimingStride;
             }
 
-            // Refresh: collect() may have reallocated cand_storage in unbounded mode.
-            cand_buf = cand_storage.data();
-            std::sort(cand_buf, cand_buf + n_cands);
-            n_cands = static_cast<uint32_t>(
-                std::unique(cand_buf, cand_buf + n_cands) - cand_buf);
+            if (cand_storage.empty()) continue;
+            uint32_t* cand_buf = cand_storage.data();
+            auto* last = cand_buf + cand_storage.size();
+            std::sort(cand_buf, last);
+            const size_t n_cands = std::unique(cand_buf, last) - cand_buf;
             ls.total_candidates += n_cands;
 
             auto tc0 = do_time ? clk::now() : clk::time_point{};
@@ -658,26 +661,20 @@
             // neutral: survivors are compacted into cand_buf in candidate order
             // (n_surv <= ci, no clobber of unread entries) and the compare body
             // is unchanged, so the recorded edges are byte-identical.
-            uint32_t n_surv = 0;
-            for (uint32_t ci = 0; ci < n_cands; ++ci) {
+            size_t n_surv = 0;
+            for (size_t ci = 0; ci < n_cands; ++ci) {
                 uint32_t pid = cand_buf[ci];
                 if (is_error_[pid]) continue;
                 if (!arena_.is_eligible(pid)) continue;
                 if (arena_.length(pid) != static_cast<uint16_t>(L)) continue;
                 if (pid == cid) continue;
-                // Directed edge condition: absorb into higher-count sequences, OR into
-                // equal-count sequences using seq_id as tiebreak (lower id = parent).
-                // The tiebreak makes the equal-count DAG acyclic (edges always flow toward
-                // lower seq_id) while still allowing singleton→singleton chains, which
-                // enables H=2 absorption via intermediates: A(1)→B(1)→T(30).
-                // Equal-count true SNP variants are still protected by the SNP veto
-                // (both halves of the pair share the same mismatch → sig/parent = 100%).
-                if (id_count[pid] < id_count[cid]) continue;
-                if (id_count[pid] == id_count[cid] && pid >= cid) continue;
+                // Equal support gives no reliable correction direction. Keep both
+                // templates instead of letting input order decide which quality wins.
+                if (id_count[pid] <= id_count[cid]) continue;
                 __builtin_prefetch(interior_ptr(pid), 0, 0);
                 cand_buf[n_surv++] = pid;
             }
-            for (uint32_t si = 0; si < n_surv; ++si) {
+            for (size_t si = 0; si < n_surv; ++si) {
                 uint32_t pid = cand_buf[si];
                 // Parent's full interior: read from the per-id slab (extracted
                 // once). pid has length == L here (checked in Pass A), so its
@@ -688,79 +685,44 @@
                 MismatchInfo mm = packed_find_mismatch(pi_buf, ci_full, 0, lay.ilen, errcor_.protect_transversions);
                 if (mm.found) {
                     local_mm.push_back({pid, cid, mm.position, mm.base_b, mm.base_a,
-                                          0, 0, 0, 1, {}});
+                                        0, 0, 0, 1, false});
                     ls.children_found++;
                     continue;
                 }
-                // Try RC comparison (H=1)
-                mm = packed_find_mismatch(pi_buf, crc_full, 0, lay.ilen, errcor_.protect_transversions);
-                if (mm.found) {
-                    uint16_t cpos = static_cast<uint16_t>(lay.ilen - 1 - mm.position);
-                    local_mm.push_back({pid, cid, cpos,
-                                          static_cast<uint8_t>(mm.base_b ^ 0x3u),
-                                          static_cast<uint8_t>(mm.base_a ^ 0x3u),
-                                          0, 0, 0, 1, {}});
-                    ls.children_found++;
-                    continue;
-                }
-                // H=2 path: only for reads with count ≤ max_h2_count.
-                // With b1_damage_adjust=true (default): terminal damage mismatches
-                // (C→T at 5', G→A at 3' for DS; both channels at both ends for SS)
-                // are not counted toward H_adj. h_adj=2 → record both; h_adj=1 →
-                // record only the non-damage mismatch as H=1; h_adj=0 → skip (both
-                // terminal damage, handled by Phase 2 tag-folding).
-                // With b1_damage_adjust=false: reverts to old transversion-only rule.
-                if (id_count[cid] <= errcor_.max_h2_count) {
-                    auto admit_h2 = [&](MismatchInfo2 mm2, bool rc) -> bool {
-                        if (mm2.count != 2) return false;
-                        // Transversion guard: A↔T / C↔G (xr==3) protected regardless
-                        // of b1_damage_adjust when --protect-transversions is active.
-                        if (errcor_.protect_transversions) {
-                            if ((mm2.base_a[0] ^ mm2.base_b[0]) == 3u) return false;
-                            if ((mm2.base_a[1] ^ mm2.base_b[1]) == 3u) return false;
-                        }
-                        // Deamination is a pre-amplification lesion on the template, so true
-                        // PCR duplicates of one molecule carry identical damage. Two reads
-                        // differing at a terminal deamination are different molecules —
-                        // absorbing one deletes a real damage observation. Veto, never merge.
-                        // This mirrors the H=1 veto (packed_ops.hpp:176) so both paths agree.
-                        bool dmg0, dmg1;
-                        if (errcor_.b1_damage_adjust) {
-                            // Minimal veto: terminal zone only, ss/ds-aware.
-                            dmg0 = is_terminal_damage_mismatch(
-                                       mm2.base_a[0], mm2.base_b[0],
-                                       mm2.pos[0], lay.ilen, profile_.ss_mode);
-                            dmg1 = is_terminal_damage_mismatch(
-                                       mm2.base_a[1], mm2.base_b[1],
-                                       mm2.pos[1], lay.ilen, profile_.ss_mode);
-                        } else {
-                            // Legacy broad veto: any transition anywhere in the read. Also
-                            // blocks interior transitions (ordinary SNPs) — kept as an escape
-                            // hatch, not the default: it costs absorption for no damage gain.
-                            dmg0 = is_damage_sub_packed(mm2.base_a[0], mm2.base_b[0], errcor_.protect_transversions);
-                            dmg1 = is_damage_sub_packed(mm2.base_a[1], mm2.base_b[1], errcor_.protect_transversions);
-                        }
-                        if (dmg0 || dmg1) { ++ls.h2_dmg_veto; return false; }
-                        auto cvt = [&](int i, uint16_t p, uint8_t ab, uint8_t pb) {
-                            if (rc) {
-                                p  = static_cast<uint16_t>(lay.ilen - 1 - p);
-                                ab = static_cast<uint8_t>(ab ^ 0x3u);
-                                pb = static_cast<uint8_t>(pb ^ 0x3u);
-                            }
-                            return std::make_tuple(p, ab, pb);
-                        };
-                        {
-                            auto [p0, ab0, pb0] = cvt(0, mm2.pos[0], mm2.base_b[0], mm2.base_a[0]);
-                            auto [p1, ab1, pb1] = cvt(1, mm2.pos[1], mm2.base_b[1], mm2.base_a[1]);
-                            local_mm.push_back({pid, cid, p0, ab0, pb0, p1, ab1, pb1, 2, {}});
-                        }
+                // Keep the comparison in the parent frame. Only quality access
+                // needs to undo the reverse-complement of the child interior.
+                if (use_revcomp_) {
+                    mm = packed_find_mismatch(pi_buf, crc_full, 0, lay.ilen, errcor_.protect_transversions);
+                    if (mm.found) {
+                        local_mm.push_back({pid, cid, mm.position, mm.base_b, mm.base_a,
+                                            0, 0, 0, 1, true});
                         ls.children_found++;
+                        continue;
+                    }
+                }
+
+                // Both H=2 events must pass the same protection rule as H=1.
+                // B3 is a separate, profile-gated deamination model.
+                if (id_count[cid] <= errcor_.max_h2_count) {
+                    auto admit_h2 = [&](const MismatchInfo2& mm2, bool rc) {
+                        if (mm2.count != 2) return false;
+                        for (int i = 0; i < 2; ++i) {
+                            if (is_damage_sub_packed(mm2.base_a[i], mm2.base_b[i],
+                                                     errcor_.protect_transversions)) {
+                                ++ls.h2_dmg_veto;
+                                return false;
+                            }
+                        }
+                        local_mm.push_back({pid, cid,
+                                            mm2.pos[0], mm2.base_b[0], mm2.base_a[0],
+                                            mm2.pos[1], mm2.base_b[1], mm2.base_a[1], 2, rc});
+                        ++ls.children_found;
                         return true;
                     };
-                    MismatchInfo2 mm2 = packed_find_mismatches2(pi_buf, ci_full, 0, lay.ilen);
-                    if (admit_h2(mm2, false)) continue;
-                    mm2 = packed_find_mismatches2(pi_buf, crc_full, 0, lay.ilen);
-                    if (admit_h2(mm2, true)) { /* admitted */ }
+                    if (admit_h2(packed_find_mismatches2(pi_buf, ci_full, 0, lay.ilen), false))
+                        continue;
+                    if (use_revcomp_)
+                        admit_h2(packed_find_mismatches2(pi_buf, crc_full, 0, lay.ilen), true);
                 }
             }
             if (do_time) {
@@ -794,7 +756,7 @@
             auto t_bs0 = clk::now();
             if (has_shard) {
                 const LenShard& ls_mem = build_shard(seg);
-                uint64_t b = 0;
+                uint64_t b = ls_mem.folds.capacity() * sizeof(uint64_t);
                 for (const auto& pi : ls_mem.pi)
                     b += static_cast<uint64_t>(pi.keys.capacity())    * sizeof(*pi.keys.data()) +
                          static_cast<uint64_t>(pi.offsets.capacity()) * sizeof(*pi.offsets.data()) +
@@ -820,11 +782,20 @@
             if (has_shard) shards.erase(seg.ilen);
         }
 
+        if (projected)
+            log_info("Phase 3 substitution classes: largest=" + std::to_string(largest_class)
+                     + " refined_parents=" + std::to_string(refined_parents));
         if (errcor_.bucket_cap && errcor_.bucket_cap_lowcomplexity_only)
             log_info("Phase 3 entropy-cap: oversized buckets=" + std::to_string(ent_oversized)
                      + " capped(low-complexity)=" + std::to_string(ent_capped)
                      + " spared(high-complexity)=" + std::to_string(ent_spared)
                      + " postings_dropped=" + std::to_string(stats.bucket_overflow_drops));
+
+        // The last length shard has been queried. Release the rank and
+        // packed slab before merging worker results and resolving parents.
+        const uint64_t rank_bytes = rank_of.capacity() * sizeof(uint32_t);
+        std::vector<uint32_t>().swap(rank_of);
+        std::vector<uint8_t>().swap(seg_slab);
 
         // Merge per-thread state. B2 sorts mismatches deterministically, but
         // we concat in tid order so the same -j N gives byte-identical output.
@@ -860,14 +831,27 @@
                  " directed edges from " + std::to_string(stats.children_scanned) + " sequences scanned");
 
         // ── Phase B2: directed ascent — sort high-count parents first, apply SNP veto ──
-        // Processing highest-count parents first enables chain rerouting: when a parent
-        // is itself absorbed (early PCR error), its children are redirected to the root's
-        // count for the SNP veto.  This handles H=2 transitivity: A→B→C absorbs A even
-        // when A is H=2 from C, because A→B uses B's count and B→C uses C's count.
+        // Process highest-count parents first. Redirect mass to the root while
+        // preserving the actual tested parent on each recorded mismatch.
         std::vector<uint32_t> parent_chain(N, UINT32_MAX);
         auto find_root_chain = [&](uint32_t id) -> uint32_t {
             while (parent_chain[id] != UINT32_MAX) id = parent_chain[id];
             return id;
+        };
+
+        uint64_t ordinary_absorbed = 0;  // denominator for the H1/H2 damage audit
+        // Common to ordinary correction, B3 and both indel paths. Keep the
+        // root's record and damage score consistent with its sequence.
+        auto absorb_into = [&](uint32_t root, uint32_t child) {
+            const uint64_t total = static_cast<uint64_t>(acc_count[root]) + acc_count[child];
+            if (total > UINT32_MAX)
+                throw std::overflow_error("Phase 3: accumulated cluster count exceeds uint32_t");
+            acc_count[root] = static_cast<uint32_t>(total);
+            acc_count[child] = 0;
+            is_error_[child] = true;
+            parent_chain[child] = root;
+            ++stats.absorbed;
+            ++errcor_absorbed_;
         };
 
         auto t_b2sort0 = clk::now();
@@ -883,11 +867,8 @@
         stats.b2_sort_wall_ms =
             std::chrono::duration<double, std::milli>(t_b2model0 - t_b2sort0).count();
 
-        // ── T5.8: empirical posterior-odds model ────────────────────────────
-        // Build EdgeCandidate features for every B1 edge and fit the model
-        // (per-bin P_real from cross-bundle recurrence; per-occ-bin
-        // log(π_pcr/π_real) from singleton-vs-recurring split). The fitted
-        // model replaces lr_threshold + kP_real_uniform + kBundlePrior_alpha.
+        // The empirical score fits recurrence bins from B1 candidates.
+        // The log prior is fixed across occupancy bins after fitting.
         constexpr int kDamageEdgeMargin_T58 = 5;
         // with_qual=false skips the per-mismatch q_at() — a single-byte pread from
         // the disk-spilled quality arena that serializes 8 fit threads on one NFS fd.
@@ -913,7 +894,7 @@
                 e.mm[i].parent_2b  = pb;
                 e.mm[i].alt_2b     = alt;
                 e.mm[i].qual       = with_qual
-                                     ? qual_arena_.q_at(cm.child_id, pos_full)
+                                     ? qual_arena_.q_at(cm.child_id, cm.child_pos(mm_pos, k5, ilen))
                                      : QualArena::kNoQual;
                 e.mm[i].damage_chan = is_terminal_damage_mismatch(
                     alt, pb, mm_pos, ilen, profile_.ss_mode,
@@ -1084,7 +1065,7 @@
                 // Streamed per-ilen like the shard: the resident cost is rank_of plus
                 // the largest single ilen's slab (sampled at build time; the live one
                 // is the last, not the biggest).
-                uint64_t slab_b = vcap(rank_of) + slab_peak_b;
+                uint64_t slab_b = rank_bytes + slab_peak_b;
                 uint64_t db_b   = set_bytes(distinct_bundles);
                 uint64_t bins_b = 0;
                 for (const auto& lbset : local_bundles) bins_b += set_bytes(lbset);
@@ -1151,7 +1132,7 @@
                      " edges, " + std::to_string(distinct_bundles.size()) +
                      " distinct bundles, p_real_global=" + buf);
             std::snprintf(buf, sizeof(buf), "%.3f", emp_model.log_pi_ratio_global);
-            log_info("  log_pi_ratio_global=" + std::string(buf) + " nats; per-occ:");
+            log_info("  log_pi_ratio_global=" + std::string(buf) + " nats (fixed across occupancy bins)");
             for (int o = 0; o < fqdup::errcor_emp::kNumOccBins; ++o) {
                 std::snprintf(buf, sizeof(buf), "%.3f", emp_model.log_pi_ratio_occ[o]);
                 log_info("    occ_bin[" + std::to_string(o) + "] = " + buf);
@@ -1170,12 +1151,10 @@
             std::vector<std::pair<uint32_t, uint32_t>> qa;
             qa.reserve(mismatches.size() + mismatches.size() / 8);
             for (const auto& cm : mismatches) {
-                const int k5 = get_layout(static_cast<int>(arena_.length(cm.child_id))).k5;
-                qa.emplace_back(cm.child_id,
-                                static_cast<uint32_t>(cm.mismatch_pos) + static_cast<uint32_t>(k5));
+                const auto& lay = get_layout(static_cast<int>(arena_.length(cm.child_id)));
+                qa.emplace_back(cm.child_id, cm.child_pos(cm.mismatch_pos, lay.k5, lay.ilen));
                 if (cm.hamming == 2)
-                    qa.emplace_back(cm.child_id,
-                                    static_cast<uint32_t>(cm.mismatch_pos2) + static_cast<uint32_t>(k5));
+                    qa.emplace_back(cm.child_id, cm.child_pos(cm.mismatch_pos2, lay.k5, lay.ilen));
             }
             qual_arena_.prefetch(qa);
         }
@@ -1197,6 +1176,104 @@
                 return -1.5 * (max_frac - 0.10) / (snp_threshold - 0.10);
             if (pac.size() >= 3) return 0.3;
             return 0.0;
+        };
+
+        // Damage audit, log-only: classify an absorbed edge's mismatch. Reads are
+        // stored canonicalised, so a 5' C->T that got RC-folded shows up as a 3'
+        // G->A -- both arms are the same physical channel.
+        //   zone  : deamination-compatible pair in a terminal zone, either direction
+        //   child : ... and the child is the damaged one (parent C -> child T at 5',
+        //           parent G -> child A at 3'), so absorbing it emits the undamaged
+        //           parent and the terminal C->T is lost from the output.
+        // Counts EDGES, not mismatches: an H=2 edge with two damage-compatible
+        // mismatches is one absorbed read, and reads are the unit we care about.
+        auto audit_absorb = [&](const ChildMismatch& m) {
+            const int pid_ilen = get_layout(arena_.length(m.parent_id)).ilen;
+            ++ordinary_absorbed;
+            bool zone = false, child_dmg = false;
+            auto one = [&](uint8_t pb, uint8_t ab, uint16_t p) {
+                const bool at5 = p < kDamageEdgeMargin;
+                const bool at3 = p >= static_cast<uint16_t>(pid_ilen - kDamageEdgeMargin);
+                if (!at5 && !at3) return;
+                const bool ct = ((pb ^ ab) == 2u) && ((pb & ab) == 1u);  // pair {C,T}
+                const bool ga = ((pb ^ ab) == 2u) && ((pb & ab) == 0u);  // pair {G,A}
+                if (profile_.ss_mode) {
+                    if (!ct && !ga) return;
+                    zone = true;
+                    if ((pb == 1u && ab == 3u) || (pb == 2u && ab == 0u)) child_dmg = true;
+                } else {
+                    if (!((at5 && ct) || (at3 && ga))) return;
+                    zone = true;
+                    if ((at5 && pb == 1u && ab == 3u) ||   // C -> T at 5'
+                        (at3 && pb == 2u && ab == 0u))     // G -> A at 3'
+                        child_dmg = true;
+                }
+            };
+            one(m.parent_base, m.alt_base, m.mismatch_pos);
+            if (m.hamming == 2) one(m.parent_base2, m.alt_base2, m.mismatch_pos2);
+            if (zone)      ++stats.absorb_dmg_zone;
+            if (child_dmg) ++stats.absorb_child_dmg;
+        };
+
+        // B1 admits only strictly smaller children. No parent can become
+        // a child within its own support tier, so score the whole tier
+        // against the same roots, then commit its unambiguous winners.
+        // Conditional likelihood relative to a perfect match. Equal-support
+        // parents have equal prior mass. Matching positions cancel, including
+        // after RC. At random-call quality or worse the base is uninformative.
+        // This is a ranking among already passing edges, not a posterior.
+        auto relative_likelihood = [&](const ChildMismatch& cm) {
+            const auto e = build_edge(cm);
+            double odds = 1.0;
+            for (int k = 0; k < e.n_mm; ++k) {
+                const double p = fqdup::lr::phred_to_perr(e.mm[k].qual);
+                if (p < 0.75) odds *= p / (3.0 * (1.0 - p));
+            }
+            return odds;
+        };
+        // One slot per proposed child, compacted into consumed mismatch slots.
+        // Every tier has at least one parent, so at most N - 1 children.
+        // 0 = unseen, 1..N-1 = index+1, UINT32_MAX = held across lower tiers.
+        std::vector<uint32_t> slot(mismatches.empty() ? 0 : N, 0);
+        size_t pending = 0;
+        uint64_t ambiguous = 0;
+        auto propose = [&](ChildMismatch cm, float score) {
+            cm.lr_score = score;
+            auto& at = slot[cm.child_id];
+            if (at == 0) {
+                mismatches[pending++] = cm;
+                at = static_cast<uint32_t>(pending);
+                return;
+            }
+            // Only competing parents need the extra quality lookups. A
+            // strictly better proposal also clears any previous tie.
+            auto& best = mismatches[at - 1];
+            const double a = relative_likelihood(cm), b = relative_likelihood(best);
+            if (a > b) best = cm;
+            else if (a == b) best.tied = true;
+        };
+        auto resolve = [&] {
+            for (size_t j = 0; j < pending; ++j) {
+                const auto& cm = mismatches[j];
+                if (cm.tied) {
+                    slot[cm.child_id] = UINT32_MAX;
+                    ++ambiguous;
+                    continue;
+                }
+                const uint32_t root = find_root_chain(cm.parent_id);
+                absorb_into(root, cm.child_id);
+                audit_absorb(cm);
+                if (errcor_.empirical && !errcor_.legacy_veto) {
+                    ++stats.edge_lr_absorbed;
+                    ++stats.edge_lr_absorbed_by_occ[fqdup::errcor_emp::occ_bin(bundle_occ_of(root))];
+                    if (std::isfinite(cm.lr_score)) {
+                        stats.lr_sum_absorbed += cm.lr_score;
+                        ++stats.lr_n_absorbed;
+                    }
+                } else ++stats.edge_legacy_absorb;
+                if (!fqcl_path_.empty()) fqcl_mismatches_.push_back(cm);
+            }
+            pending = 0;
         };
 
         size_t i = 0;
@@ -1265,42 +1342,9 @@
             // For each child, decide: SNP-protected or absorb
             const int pid_ilen = get_layout(static_cast<int>(arena_.length(pid))).ilen;
 
-            // Damage audit, log-only: classify an absorbed edge's mismatch. Reads are
-            // stored canonicalised, so a 5' C->T that got RC-folded shows up as a 3'
-            // G->A -- both arms are the same physical channel.
-            //   zone  : deamination-compatible pair in a terminal zone, either direction
-            //   child : ... and the child is the damaged one (parent C -> child T at 5',
-            //           parent G -> child A at 3'), so absorbing it emits the undamaged
-            //           parent and the terminal C->T is lost from the output.
-            // Counts EDGES, not mismatches: an H=2 edge with two damage-compatible
-            // mismatches is one absorbed read, and reads are the unit we care about.
-            auto audit_absorb = [&](const ChildMismatch& m) {
-                bool zone = false, child_dmg = false;
-                auto one = [&](uint8_t pb, uint8_t ab, uint16_t p) {
-                    const bool at5 = p < kDamageEdgeMargin;
-                    const bool at3 = p >= static_cast<uint16_t>(pid_ilen - kDamageEdgeMargin);
-                    if (!at5 && !at3) return;
-                    const bool ct = ((pb ^ ab) == 2u) && ((pb & ab) == 1u);  // pair {C,T}
-                    const bool ga = ((pb ^ ab) == 2u) && ((pb & ab) == 0u);  // pair {G,A}
-                    if (profile_.ss_mode) {
-                        if (!ct && !ga) return;
-                        zone = true;
-                        if ((pb == 1u && ab == 3u) || (pb == 2u && ab == 0u)) child_dmg = true;
-                    } else {
-                        if (!((at5 && ct) || (at3 && ga))) return;
-                        zone = true;
-                        if ((at5 && pb == 1u && ab == 3u) ||   // C -> T at 5'
-                            (at3 && pb == 2u && ab == 0u))     // G -> A at 3'
-                            child_dmg = true;
-                    }
-                };
-                one(m.parent_base, m.alt_base, m.mismatch_pos);
-                if (m.hamming == 2) one(m.parent_base2, m.alt_base2, m.mismatch_pos2);
-                if (zone)      ++stats.absorb_dmg_zone;
-                if (child_dmg) ++stats.absorb_child_dmg;
-            };
             for (size_t j = parent_start; j < parent_end; ++j) {
                 const ChildMismatch& cm = mismatches[j];
+                if (is_error_[cm.child_id] || slot[cm.child_id] == UINT32_MAX) continue;
                 uint32_t key = static_cast<uint32_t>(cm.mismatch_pos) * 4u + cm.alt_base;
                 uint64_t sig = find_pac(key);
 
@@ -1312,14 +1356,12 @@
 
                     double eff_snp = errcor_.snp_threshold *
                         (veto_count < errcor_.snp_low_cov_cutoff ? errcor_.snp_low_cov_factor : 1.0);
-                    // On strict-dominance edges relax snp_min_count to 1; keep 2 on equal-count
-                    // edges where singleton-vs-singleton false protection is a real risk.
-                    uint32_t eff_min_count = (parent_count > id_count[cm.child_id]) ? 1u : errcor_.snp_min_count;
+                    constexpr uint32_t eff_min_count = 1u;  // strict count dominance in B1
                     bool snp_veto_h2 = (sig  >= eff_min_count &&
                                         static_cast<double>(sig)  >= eff_snp * static_cast<double>(veto_count)) ||
                                        (sig2 >= eff_min_count &&
                                         static_cast<double>(sig2) >= eff_snp * static_cast<double>(veto_count));
-                    // T5.8: empirical posterior-odds for H=2.
+                    // Empirical H=2 decision score.
                 bool   absorb_h2;
                 float  fqcl_lr_h2 = std::numeric_limits<float>::quiet_NaN();
                 if (errcor_.empirical && !errcor_.legacy_veto) {
@@ -1327,18 +1369,8 @@
                     e.bundle_key = bundle_key_of[eff_pid];
                     e.bundle_occ = bundle_occ_of(eff_pid);
                     double S = emp_model.score(e);
-                    // Count-asymmetry prior: PCR error families have
-                    // parent_count >> child_count (the error is rare per
-                    // amplification, so the descendant lineage is small).
-                    // Real biology has parent_count ~ child_count (two
-                    // independent molecules drawn from the same coverage).
-                    // log((p+1)/(c+1)) shifts the log-odds toward PCR when
-                    // the parent dominates. Scale by n_mm: each independent
-                    // PCR error compounds the parent-vs-child likelihood
-                    // ratio (probability of N errors going the same direction
-                    // is the product), so the H=2 hypothesis needs 2× the
-                    // count-asymmetry support that H=1 needs to overcome the
-                    // 2× per-mismatch penalty.
+                    // Preserve the existing heuristic: H=2 reuses the same
+                    // abundance ratio twice. This is not a calibrated probability.
                     S += static_cast<double>(e.n_mm) *
                          std::log(static_cast<double>(parent_count + 1) /
                                   static_cast<double>(id_count[cm.child_id] + 1));
@@ -1369,46 +1401,26 @@
                                       sig2 >= hard_veto_min_h2 ||
                                       hi_q_singleton_h2))
                         absorb_h2 = false;
-                    if (snp_veto_h2) { stats.lr_sum_protected += S; ++stats.lr_n_protected; }
-                    else             { stats.lr_sum_absorbed  += S; ++stats.lr_n_absorbed;  }
-                    if (absorb_h2) ++stats.edge_lr_absorbed;
-                    else           ++stats.edge_lr_protected;
-                    int ob = fqdup::errcor_emp::occ_bin(e.bundle_occ);
-                    if (absorb_h2) ++stats.edge_lr_absorbed_by_occ[ob];
-                    else           ++stats.edge_lr_protected_by_occ[ob];
+                    if (!absorb_h2) { stats.lr_sum_protected += S; ++stats.lr_n_protected; }
+                    if (!absorb_h2) {
+                        ++stats.edge_lr_protected;
+                        ++stats.edge_lr_protected_by_occ[fqdup::errcor_emp::occ_bin(e.bundle_occ)];
+                    }
                 } else {
                     absorb_h2 = !snp_veto_h2;
                     if (snp_veto_h2) ++stats.edge_legacy_veto;
-                    else             ++stats.edge_legacy_absorb;
                 }
 
-                if (!absorb_h2) {
+                    if (!absorb_h2) {
                         stats.snp_protected++;
                     } else {
-                        if (!is_error_[cm.child_id]) {
-                            is_error_[cm.child_id] = true;
-                            parent_chain[cm.child_id] = eff_pid;
-                            acc_count[eff_pid] += acc_count[cm.child_id];
-                            acc_count[cm.child_id] = 0;
-                            if (seq_entry[cm.child_id] && seq_entry[eff_pid] &&
-                                seq_entry[cm.child_id]->damage_score > seq_entry[eff_pid]->damage_score) {
-                                seq_entry[eff_pid]->record_index = seq_entry[cm.child_id]->record_index;
-                                seq_entry[eff_pid]->damage_score = seq_entry[cm.child_id]->damage_score;
-                            }
-                            stats.absorbed++;
-                            errcor_absorbed_++;
-                            audit_absorb(cm);
-                            if (!fqcl_path_.empty()) {
-                                auto cm_s = cm; cm_s.lr_score = fqcl_lr_h2;
-                                fqcl_mismatches_.push_back(cm_s);
-                            }
-                        }
+                        propose(cm, fqcl_lr_h2);
                     }
                     continue;  // skip the H=1 block below
                 }
 
                 // Damage-aware bypass: residual deamination at terminal positions.
-                // Bases are in STORED (RC-canonicalised) coordinates (derep.cpp:404-411),
+                // Bases are in the stored parent frame,
                 // which is why ss must accept {C,T} OR {G,A} at either end: an original
                 // 5' C→T lands as a stored 3' G→A on the ~half of reads kept revcomp.
                 // is_terminal_damage_mismatch is the single source of truth for that rule.
@@ -1420,22 +1432,18 @@
 
                 double eff_snp_threshold = errcor_.snp_threshold *
                     (veto_count < errcor_.snp_low_cov_cutoff ? errcor_.snp_low_cov_factor : 1.0);
-                // On strict-dominance edges relax snp_min_count to 1.
-                // damage_bypass mismatches are still absorbed unless population support is strong
-                // enough (sig >= 1 AND ratio >= threshold) indicating a real SNP at the margin.
-                uint32_t eff_min_count = (parent_count > id_count[cm.child_id]) ? 1u : errcor_.snp_min_count;
-                bool snp_veto = (sig >= (damage_bypass ? 1u : eff_min_count)) &&
+                constexpr uint32_t eff_min_count = 1u;  // strict count dominance in B1
+                bool snp_veto = (sig >= eff_min_count) &&
                                 (static_cast<double>(sig) >= eff_snp_threshold *
                                                               static_cast<double>(veto_count));
                 if (damage_bypass) ++stats.edge_damage_bypass;
 
-                // Interior transition: C↔T or G↔A at a non-terminal position.
-                // Admitted by b1_damage_adjust but requires calibration-free LRT
-                // (not the empirical model, which was fit on transversion candidates).
+                // B1 protects all transitions. Leave this experimental branch
+                // unreachable until its support population and model are validated.
                 const bool is_interior_trans_h1 =
                     !damage_bypass && ((cm.alt_base ^ cm.parent_base) == 2u) && b1_active;
 
-                // T5.8: empirical posterior-odds for H=1.
+                // Empirical H=1 decision score.
                 bool absorb_h1;
                 float fqcl_lr_h1 = std::numeric_limits<float>::quiet_NaN();
                 if (errcor_.empirical && !errcor_.legacy_veto) {
@@ -1477,7 +1485,6 @@
                         absorb_h1 = (hard_absorb || lrt_absorb)
                                     && !wilson_veto && !cross_bundle_veto
                                     && !cross_strand_veto && !hi_q;
-                        ++stats.edge_lr_absorbed;  // reuse counter for logging
                     } else {
                     double S = emp_model.score(e);
                     // See H=2 site for rationale on the count-asymmetry term.
@@ -1505,46 +1512,29 @@
                     if (absorb_h1 && !damage_bypass &&
                         (sig >= hard_veto_min || hi_q_singleton))
                         absorb_h1 = false;
-                    if (snp_veto) { stats.lr_sum_protected += S; ++stats.lr_n_protected; }
-                    else          { stats.lr_sum_absorbed  += S; ++stats.lr_n_absorbed;  }
-                    if (absorb_h1) ++stats.edge_lr_absorbed;
-                    else           ++stats.edge_lr_protected;
-                    int ob = fqdup::errcor_emp::occ_bin(e.bundle_occ);
-                    if (absorb_h1) ++stats.edge_lr_absorbed_by_occ[ob];
-                    else           ++stats.edge_lr_protected_by_occ[ob];
+                    if (!absorb_h1) { stats.lr_sum_protected += S; ++stats.lr_n_protected; }
+                    if (!absorb_h1) {
+                        ++stats.edge_lr_protected;
+                        ++stats.edge_lr_protected_by_occ[fqdup::errcor_emp::occ_bin(e.bundle_occ)];
+                    }
                     }  // end empirical path (non-interior-transition)
                 } else {
                     absorb_h1 = !snp_veto;
                     if (snp_veto) ++stats.edge_legacy_veto;
-                    else          ++stats.edge_legacy_absorb;
                 }
 
                 if (!absorb_h1) {
                     stats.snp_protected++;
                 } else {
-                    if (!is_error_[cm.child_id]) {
-                        is_error_[cm.child_id] = true;
-                        parent_chain[cm.child_id] = eff_pid;  // track chain for rerouting descendants
-                        acc_count[eff_pid] += acc_count[cm.child_id];  // propagate accumulated mass (incl. child's absorbed descendants)
-                        acc_count[cm.child_id] = 0;  // zero to prevent double-counting if re-traversed
-                        // Propagate representative: adopt child's record if it has stronger damage signal.
-                        if (seq_entry[cm.child_id] && seq_entry[eff_pid] &&
-                            seq_entry[cm.child_id]->damage_score > seq_entry[eff_pid]->damage_score) {
-                            seq_entry[eff_pid]->record_index = seq_entry[cm.child_id]->record_index;
-                            seq_entry[eff_pid]->damage_score = seq_entry[cm.child_id]->damage_score;
-                        }
-                        stats.absorbed++;
-                        errcor_absorbed_++;
-                        audit_absorb(cm);
-                        if (!fqcl_path_.empty()) {
-                            auto cm_s = cm; cm_s.lr_score = fqcl_lr_h1;
-                            fqcl_mismatches_.push_back(cm_s);
-                        }
-                    }
+                    propose(cm, fqcl_lr_h1);
                 }
             }
+            if (i == mismatches.size() || id_count[mismatches[i].parent_id] != veto_count)
+                resolve();
         }
-
+        std::vector<uint32_t>().swap(slot);
+        log_info("Phase 3 B2: retained " + std::to_string(ambiguous) +
+                 " groups with indistinguishable passing parents");
         auto t_b30 = clk::now();
         stats.b2_absorb_wall_ms =
             std::chrono::duration<double, std::milli>(t_b30 - t_b2abs0).count();
@@ -1669,7 +1659,7 @@
                             if (is_error_[cid]) continue;
                             if (arena_.length(cid) != Lp) continue;
                             uint64_t cc = acc_count[cid];
-                            if (cc == 0) continue;
+                            if (cc == 0 || cp <= cc) continue;
                             // Require parent >= b3_count_ratio x child abundance
                             // (a real sequence dominates its deaminated sibling).
                             // The bucket is sorted count-descending so cp >= cc;
@@ -1715,33 +1705,22 @@
                                 continue;
                             }
                             if (!is_error_[cid]) {
-                                is_error_[cid] = true;
-                                parent_chain[cid] = eff_pid;
-                                acc_count[eff_pid] += cc;
-                                acc_count[cid] = 0;
-                                if (seq_entry[cid] && seq_entry[eff_pid] &&
-                                    seq_entry[cid]->damage_score >
-                                    seq_entry[eff_pid]->damage_score) {
-                                    seq_entry[eff_pid]->record_index =
-                                        seq_entry[cid]->record_index;
-                                    seq_entry[eff_pid]->damage_score =
-                                        seq_entry[cid]->damage_score;
-                                }
+                                absorb_into(eff_pid, cid);
                                 ++stats.b3_absorbed;
-                                ++errcor_absorbed_;
                                 if (!fqcl_path_.empty()) {
                                     ChildMismatch cm_b3{};
                                     cm_b3.parent_id  = eff_pid;
                                     cm_b3.child_id   = cid;
+                                    cm_b3.child_rc   = false;  // compared as stored against eff_pid
                                     cm_b3.hamming    = static_cast<uint8_t>(diffs.count);
                                     cm_b3.lr_score   = std::numeric_limits<float>::quiet_NaN();
                                     if (diffs.count >= 1) {
-                                        cm_b3.mismatch_pos = static_cast<uint16_t>(layp.k5 + diffs.pos[0]);
+                                        cm_b3.mismatch_pos = diffs.pos[0];
                                         cm_b3.alt_base     = diffs.base_c[0];
                                         cm_b3.parent_base  = diffs.base_p[0];
                                     }
                                     if (diffs.count >= 2) {
-                                        cm_b3.mismatch_pos2 = static_cast<uint16_t>(layp.k5 + diffs.pos[1]);
+                                        cm_b3.mismatch_pos2 = diffs.pos[1];
                                         cm_b3.alt_base2     = diffs.base_c[1];
                                         cm_b3.parent_base2  = diffs.base_p[1];
                                     }
@@ -1764,7 +1743,7 @@
         // position (damage-truncated reads, polymerase slippage). Restricted to
         // bundle members so candidate-set is locus-bounded — never N² over all
         // sequences. Per-pair cost: O(L) banded check; absorbs only on exact
-        // 1-indel + 0-substitution match. LR rule applies as for H=1.
+        // 1-indel + 0-substitution match. Use the same gap score as rescue.
         if (errcor_.adj_len_probe && !errcor_.legacy_veto) {
             // Build a length-agnostic bundle map so L vs L±1 reads share keys.
             // Only constructed when the probe is enabled — zero overhead off-path.
@@ -1854,7 +1833,8 @@
 
                         // Higher count wins parent role (matches B2 convention).
                         uint32_t parent_id, child_id;
-                        if (id_count[a_id] >= id_count[b_id]) {
+                        if (id_count[a_id] == id_count[b_id]) continue;
+                        if (id_count[a_id] > id_count[b_id]) {
                             parent_id = a_id; child_id = b_id;
                         } else {
                             parent_id = b_id; child_id = a_id;
@@ -1863,49 +1843,29 @@
                         uint32_t eff_pid = parent_id;
                         if (is_error_[eff_pid]) eff_pid = find_root_chain(eff_pid);
 
-                        // T5.8: posterior odds for adj-len indel edge. Treated
-                        // as a single-mismatch edge at the indel position.
-                        if (errcor_.empirical && !errcor_.legacy_veto) {
-                            int L_child = static_cast<int>(arena_.length(child_id));
-                            uint16_t pos16 = static_cast<uint16_t>(std::min(d, L_child - 1));
-                            fqdup::errcor_emp::EdgeCandidate e{};
-                            e.child_id   = child_id;
-                            e.parent_id  = parent_id;
-                            e.bundle_key = bundle_key_of[eff_pid];
-                            e.bundle_occ = members.size();
-                            e.child_len  = static_cast<uint16_t>(L_child);
-                            e.n_mm       = 1;
-                            e.mm[0].pos        = pos16;
-                            e.mm[0].parent_2b  = 0;
-                            e.mm[0].alt_2b     = 1;  // arbitrary non-equal pair: flagged as transversion
-                            e.mm[0].qual       = qual_arena_.q_at(child_id, pos16);
-                            e.mm[0].damage_chan = 0;
-                            e.mm[0].p_damage    = 0.0;
-                            double S = emp_model.score(e);
-                            // Count-asymmetry term (see B2 H=2 site).
-                            S += std::log(static_cast<double>(id_count[parent_id] + 1) /
-                                          static_cast<double>(id_count[child_id]  + 1));
-                            if (S <= 0.0) {
-                                ++stats.adj_len_protected;
-                                continue;
-                            }
-                        }
+                        if (eff_pid == child_id) continue;
 
-                        is_error_[child_id] = true;
-                        parent_chain[child_id] = eff_pid;
-                        acc_count[eff_pid] += acc_count[child_id];
-                        acc_count[child_id] = 0;
-                        if (seq_entry[child_id] && seq_entry[eff_pid] &&
-                            seq_entry[child_id]->damage_score > seq_entry[eff_pid]->damage_score) {
-                            seq_entry[eff_pid]->record_index = seq_entry[child_id]->record_index;
-                            seq_entry[eff_pid]->damage_score = seq_entry[child_id]->damage_score;
+                        // The long read contains the extra base. A deletion
+                        // has no child quality or substitution likelihood.
+                        fqdup::errcor_emp::EdgeCandidate e{};
+                        e.child_id = child_id;
+                        e.parent_id = parent_id;
+                        e.bundle_key = bundle_key_of[parent_id];
+                        e.bundle_occ = members.size();
+                        e.child_len = arena_.length(child_id);
+                        e.n_ins = child_id == b_id;
+                        e.n_del = child_id == a_id;
+                        const auto [left, right] = damage_zone_bounds(Lj, profile_);
+                        e.indel_in_mask = d < left || d >= Lj - right;
+                        const fqdup::errcor_emp::IndelScoreParams penalties{
+                            errcor_.rescue_alpha_ins, errcor_.rescue_alpha_del,
+                            errcor_.rescue_mask_bonus};
+                        if (!(emp_model.score_with_indel(e, penalties) > 0.0)) {
+                            ++stats.adj_len_protected;
+                            continue;
                         }
-                        ++stats.absorbed;
-                        ++errcor_absorbed_;
+                        absorb_into(eff_pid, child_id);
                         ++stats.adj_len_absorbed;
-                        // No fqcl record: ChildMismatch encodes substitutions only.
-                        // The .fqcl genealogy will lack the indel edge but the
-                        // dedup output is correct (is_error_ drops the read).
                     }
                 }
             }
@@ -1917,7 +1877,7 @@
         // scoring preference), so candidate generation iterates bundles
         // directly. For each bundle with ≥2 eligible members:
         //   - direct path (default): pairwise banded-ed over same-bundle
-        //     parents with |Δlen|≤1
+        //     parents with |Δlen|≤2
         //   - syncmer path (only above ~32k directed pairs): bundle-local
         //     ephemeral SyncmerIndex
         // Decisions go to per-thread vectors and are merged in (child_id,
@@ -2124,6 +2084,13 @@
                         ++T.pairs_banded;
                         if (ed < 0) { ++T.banded_reject; return; }
                         if (ed >= 0 && ed < 3) ++T.banded_ed[ed];
+                        // Rescue only pure gaps in one direction. Substitutions,
+                        // mixed scripts and compensating gaps could bypass B1/B2
+                        // protection, quality or recurrence checks.
+                        if (es.n_sub || ed == 0 || es.total() != ed || (es.n_ins && es.n_del)) {
+                            ++T.protected_;
+                            return;
+                        }
 
                         EdgeCandidate e{};
                         e.child_id   = child_id;
@@ -2134,25 +2101,16 @@
                         e.n_mm       = 0;
                         e.n_ins      = static_cast<uint8_t>(es.n_ins);
                         e.n_del      = static_cast<uint8_t>(es.n_del);
-                        e.indel_in_mask = 0;
-                        for (int s = 0; s < 2; ++s) {
-                            if (es.kind[s] != 1 && es.kind[s] != 2) continue;
-                            int p = es.pos[s];
-                            if (p < k5_c || p >= Lc - k3_c) {
-                                e.indel_in_mask = 1; break;
+                        // Use the mask of the read containing the affected base.
+                        // Deletions have only a boundary in the child, never a quality.
+                        const auto [k5_p, k3_p] = damage_zone_bounds(Lp, profile_);
+                        for (int s = 0; s < es.total(); ++s) {
+                            const bool ins = es.kind[s] == 1;
+                            const int p = ins ? es.child_pos[s] : es.pos[s];
+                            if (p < (ins ? k5_c : k5_p) || p >= (ins ? Lc - k3_c : Lp - k3_p)) {
+                                e.indel_in_mask = 1;
+                                break;
                             }
-                        }
-                        for (int s = 0; s < 2 && e.n_mm < 2; ++s) {
-                            if (es.kind[s] != 0) continue;
-                            int p = es.pos[s];
-                            auto& mm = e.mm[e.n_mm];
-                            mm.pos        = static_cast<uint16_t>(p);
-                            mm.parent_2b  = es.ref_base[s];
-                            mm.alt_2b     = es.alt_base[s];
-                            mm.qual       = qual_arena_.q_at(child_id, p);
-                            mm.damage_chan = 0;
-                            mm.p_damage    = 0.0;
-                            ++e.n_mm;
                         }
 
                         double S = emp_model.score_with_indel(e, ip);
@@ -2169,11 +2127,7 @@
                     // id_count gate hoisted out of try_pair (cheap; pre-prunes
                     // banded-ed work).
                     auto id_count_admits = [&](uint32_t child_id, uint32_t parent_id) {
-                        if (parent_id == child_id) return false;
-                        if (id_count[parent_id] < id_count[child_id]) return false;
-                        if (id_count[parent_id] == id_count[child_id] &&
-                            parent_id > child_id) return false;
-                        return true;
+                        return id_count[parent_id] > id_count[child_id];
                     };
 
                     for (size_t ci_local = 0; ci_local < M; ++ci_local) {
@@ -2298,20 +2252,10 @@
                 uint32_t eff_pid = d.parent_id;
                 if (is_error_[eff_pid]) eff_pid = find_root_chain(eff_pid);
                 if (eff_pid == d.child_id) continue;
-                is_error_[d.child_id] = true;
-                parent_chain[d.child_id] = eff_pid;
-                acc_count[eff_pid]      += acc_count[d.child_id];
-                acc_count[d.child_id]    = 0;
-                if (seq_entry[d.child_id] && seq_entry[eff_pid] &&
-                    seq_entry[d.child_id]->damage_score > seq_entry[eff_pid]->damage_score) {
-                    seq_entry[eff_pid]->record_index = seq_entry[d.child_id]->record_index;
-                    seq_entry[eff_pid]->damage_score = seq_entry[d.child_id]->damage_score;
-                }
-                ++stats.absorbed;
+                absorb_into(eff_pid, d.child_id);
                 ++stats.rescue_absorbed;
                 int ob = static_cast<int>(fqdup::errcor_emp::occ_bin(rescue_bundle_occ_of(eff_pid)));
                 if (ob >= 0 && ob < 6) ++stats.rescue_absorbed_by_occ[ob];
-                ++errcor_absorbed_;
                 // No fqcl record (indel edge — same constraint as adj-len).
             }
         }
@@ -2348,16 +2292,16 @@
                          "adjusting damage zone parameters.");
         }
         log_info("Phase 3 complete: absorbed " + std::to_string(errcor_absorbed_) +
-                 " sequences (H=1 directed-ascent + H=2 direct-detection, snp_threshold=" +
+                 " sequences (snp_threshold=" +
                  std::to_string(errcor_.snp_threshold) + ")");
         {
-            const double den = static_cast<double>(stats.absorbed ? stats.absorbed : 1);
+            const double den = static_cast<double>(ordinary_absorbed ? ordinary_absorbed : 1);
             char b[192];
             std::snprintf(b, sizeof(b),
-                          "Phase 3 damage audit: of %llu absorbed edges, %llu (%.2f%%) "
+                          "Phase 3 damage audit: of %llu absorbed H1/H2 edges, %llu (%.2f%%) "
                           "carry a terminal deamination-compatible mismatch, of which "
                           "%llu (%.2f%% of absorbed) have the CHILD as the damaged read",
-                          static_cast<unsigned long long>(stats.absorbed),
+                          static_cast<unsigned long long>(ordinary_absorbed),
                           static_cast<unsigned long long>(stats.absorb_dmg_zone),
                           100.0 * static_cast<double>(stats.absorb_dmg_zone) / den,
                           static_cast<unsigned long long>(stats.absorb_child_dmg),
@@ -2374,8 +2318,8 @@
                           static_cast<unsigned long long>(n_cand_terminal_dmg));
             log_info(b);
             std::snprintf(b, sizeof(b),
-                          "Phase 3 damage audit: H=2 path vetoed %llu edges carrying a "
-                          "terminal deamination (damage preserved, not absorbed)",
+                          "Phase 3 damage audit: H=2 verifier vetoed %llu examined orientations carrying a "
+                          "protected substitution",
                           static_cast<unsigned long long>(stats.h2_dmg_veto));
             log_info(b);
             std::snprintf(b, sizeof(b),

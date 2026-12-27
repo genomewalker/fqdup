@@ -3,7 +3,7 @@ build-*/
 build_*/
 *.log
 # Internal benchmarks using external tools not included in the repo
-tests/bench_swarm.sh
+tests/bench_*.sh
 tests/generate_damaged_reads.py
 # Bench data — never commit (GitHub 100MB limit)
 bench/*.fq

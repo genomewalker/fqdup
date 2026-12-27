@@ -271,7 +271,7 @@ captures the actual damage zone.
 
 ## Phase B3: damage-aware H>2 merge
 
-The terminal masking (Phase 1) and H≤2 pigeonhole correction (Phase 3) together handle the majority of duplicate fragmentation caused by deamination. However, for libraries with very high terminal damage (d_max ≥ 0.25), PCR copies of the same ancient molecule can accumulate 3–5 deamination events at positions just outside the mask zone (where P(damage) is 1–5%). These reads are too distant for Phase 3's H≤2 pigeonhole to ever pair them.
+The terminal masking (Phase 1) and H≤2 substitution correction (Phase 3) together handle the majority of duplicate fragmentation caused by deamination. However, for libraries with very high terminal damage (d_max ≥ 0.25), PCR copies of the same ancient molecule can accumulate 3–5 deamination events at positions just outside the mask zone (where P(damage) is 1–5%). These reads are too distant for Phase 3's H≤2 search to ever pair them.
 
 Phase B3 handles this case with a dedicated damage-normalised bucket hash.
 

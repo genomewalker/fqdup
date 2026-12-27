@@ -1,10 +1,6 @@
 #pragma once
-// Phase3Runner — re-parents DerepEngine::phase3_error_correct's body without
-// changing a byte of it. The body lives in phase3_error_correct.inc (verbatim
-// paste of the original method; guard baseline af3ac4e1). run() opens with an
-// alias block that binds every DerepEngine private the body touches, so the
-// included text stays textually identical while resolving member names against
-// e_. Friendship (declared in DerepEngine) grants the private access.
+// Phase3Runner binds the engine members used in phase3_error_correct.inc.
+// Friendship in DerepEngine grants access.
 //
 // Compiler-checked completeness: a member the body uses but the alias block
 // misses fails to resolve -> build error.
@@ -17,7 +13,8 @@ public:
     explicit Phase3Runner(DerepEngine& e) : e_(e) {}
 
     void run() {
-        // --- alias block: 15 data members bound by reference (writes propagate)
+        // --- alias block: data members bound by reference (writes propagate)
+        const bool use_revcomp_             = e_.use_revcomp_;
         auto& arena_                        = e_.arena_;
         auto& qual_arena_                   = e_.qual_arena_;
         auto& errcor_                       = e_.errcor_;
