@@ -135,18 +135,19 @@ echo "--- M6: C↔T mismatch never absorbed (damage protection invariant) ---"
 PARENT="ACGAACGAACGAACGAACGAACGAACGAAC"
 # C→T at position 13 (interior, damage-consistent)
 CT_CHILD="ACGAACGAACGAATGAACGAACGAACGAAC"
-python3 - <<PYEOF > "$TMPDIR/m6.fq"
-parent  = '$PARENT'
-ct_sub  = '$CT_CHILD'
-qual    = 'I' * 31
-for i in range(100):
-    print(f'@par_{i:04d}\n{parent}\n+\n{qual}')
-print(f'@ct_child\n{ct_sub}\n+\n{qual}')
-PYEOF
+[[ $CT_CHILD == "${PARENT:0:13}T${PARENT:14}" && ${PARENT:13:1} == C ]]
+printf -v QUAL '%*s' "${#PARENT}" ''
+QUAL=${QUAL// /I}
+{
+    for ((i=0; i<100; i++)); do
+        printf '@par_%04d\n%s\n+\n%s\n' "$i" "$PARENT" "$QUAL"
+    done
+    printf '@ct_child\n%s\n+\n%s\n' "$CT_CHILD" "$QUAL"
+} > "$TMPDIR/m6.fq"
 "$FQDUP" sort -i "$TMPDIR/m6.fq" -o "$TMPDIR/m6.sorted.fq" \
-    --max-memory 64M -t "$TMPDIR" 2>/dev/null
+    --max-memory 64M -t "$TMPDIR"
 U_EC=$("$FQDUP" derep --min-length 1 -i "$TMPDIR/m6.sorted.fq" -o "$TMPDIR/m6_ec.fq" \
-    --error-correct 2>/dev/null && grep -c '^@' "$TMPDIR/m6_ec.fq")
+    --error-correct && grep -c '^@' "$TMPDIR/m6_ec.fq")
 python3 - <<EOF
 import sys
 u = $U_EC

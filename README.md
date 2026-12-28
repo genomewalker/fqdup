@@ -549,7 +549,7 @@ deduplication does not support damage masking.
 
 ```
   --damage collapse             Enable damage estimation and masking (Pass 0)
-  --damage-dmax   FLOAT     d_max for both 5' and 3' ends (manual model)
+  --damage-dmax   FLOAT     Both ends (manual amplitudes require --damage collapse)
   --damage-dmax5  FLOAT     d_max for 5' end only
   --damage-dmax3  FLOAT     d_max for 3' end only
   --damage-lambda FLOAT     Decay constant for both ends

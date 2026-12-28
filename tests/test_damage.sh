@@ -20,7 +20,7 @@
 #   4. Forward read and RC of its deaminated copy must merge (symmetry).
 #
 # Damage parameters used for all damage tests:
-#   --damage-dmax5 0.2  --damage-lambda5 0.8  --damage-dmax3 0.0
+#   --damage collapse --damage-dmax5 0.2  --damage-lambda5 0.8  --damage-dmax3 0.0
 #   populate_mask_from_model() yields:
 #     pos 0: max(0.2*exp( 0), 0) = 0.200 > 0.05 → masked
 #     pos 1: max(0.2*exp(-0.8), 0) = 0.090 > 0.05 → masked
@@ -40,7 +40,7 @@ trap 'rm -rf "$TMPDIR"' EXIT
 BASE="GCAGATCGCGATCGATCGATCGATCGATCGATCGATCGAT"
 QUAL=$(python3 -c "print('I' * ${#BASE})")
 
-DMGFLAGS="--damage-dmax5 0.2 --damage-lambda5 0.8 --damage-dmax3 0.0"
+DMGFLAGS="--damage collapse --damage-dmax5 0.2 --damage-lambda5 0.8 --damage-dmax3 0.0"
 
 # Helper: reverse complement a DNA sequence.
 revcomp() { echo "$1" | tr 'ACGTacgt' 'TGCAtgca' | rev; }
@@ -76,7 +76,7 @@ printf "@read_001\n%s\n+\n%s\n" "$SEQ_A" "$QUAL" >  "$TMPDIR/t1.fq"
 printf "@read_002\n%s\n+\n%s\n" "$SEQ_B" "$QUAL" >> "$TMPDIR/t1.fq"
 
 "$FQDUP" derep --min-length 1 -i "$TMPDIR/t1.fq" -o "$TMPDIR/t1.out.fq" \
-    $DMGFLAGS --no-revcomp 2>/dev/null
+    $DMGFLAGS --no-revcomp
 
 check "masked C→T at pos 1 merges into 1 cluster" 1 "$(count_output "$TMPDIR/t1.out.fq")"
 
@@ -93,7 +93,7 @@ printf "@read_001\n%s\n+\n%s\n" "$SEQ_A" "$QUAL" >  "$TMPDIR/t2.fq"
 printf "@read_002\n%s\n+\n%s\n" "$SEQ_C" "$QUAL" >> "$TMPDIR/t2.fq"
 
 "$FQDUP" derep --min-length 1 -i "$TMPDIR/t2.fq" -o "$TMPDIR/t2.out.fq" \
-    $DMGFLAGS --no-revcomp 2>/dev/null
+    $DMGFLAGS --no-revcomp
 
 check "unmasked mutation at pos 5 stays as 2 clusters" 2 "$(count_output "$TMPDIR/t2.out.fq")"
 
@@ -108,7 +108,7 @@ RC_A=$(revcomp "$SEQ_A")
 printf "@read_001\n%s\n+\n%s\n" "$SEQ_A" "$QUAL" >  "$TMPDIR/t3.fq"
 printf "@read_002\n%s\n+\n%s\n" "$RC_A"  "$QUAL" >> "$TMPDIR/t3.fq"
 
-"$FQDUP" derep --min-length 1 -i "$TMPDIR/t3.fq" -o "$TMPDIR/t3.out.fq" 2>/dev/null
+"$FQDUP" derep --min-length 1 -i "$TMPDIR/t3.fq" -o "$TMPDIR/t3.out.fq"
 
 check "read and its exact revcomp merge into 1 cluster" 1 "$(count_output "$TMPDIR/t3.out.fq")"
 
@@ -116,7 +116,7 @@ check "read and its exact revcomp merge into 1 cluster" 1 "$(count_output "$TMPD
 # Test 3b: With --no-revcomp the same pair must stay as 2 clusters.
 # ---------------------------------------------------------------------------
 "$FQDUP" derep --min-length 1 -i "$TMPDIR/t3.fq" -o "$TMPDIR/t3b.out.fq" \
-    --no-revcomp 2>/dev/null
+    --no-revcomp
 
 check "read and revcomp stay separate with --no-revcomp" 2 "$(count_output "$TMPDIR/t3b.out.fq")"
 
@@ -147,7 +147,7 @@ printf "@read_001\n%s\n+\n%s\n" "$SEQ_A" "$QUAL" >  "$TMPDIR/t4.fq"
 printf "@read_002\n%s\n+\n%s\n" "$RC_B"  "$QUAL" >> "$TMPDIR/t4.fq"
 
 "$FQDUP" derep --min-length 1 -i "$TMPDIR/t4.fq" -o "$TMPDIR/t4.out.fq" \
-    $DMGFLAGS 2>/dev/null
+    $DMGFLAGS
 
 check "forward + RC(deaminated) merge (symmetry invariant)" 1 "$(count_output "$TMPDIR/t4.out.fq")"
 

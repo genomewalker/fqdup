@@ -174,7 +174,7 @@ them directly and skip Pass 0:
 ```bash
 fqdup derep \
   -i sorted.fq.gz -o dedup.fq.gz \
-  --min-length 30 \
+  --min-length 30 --damage collapse \
   --damage-dmax5 0.35 --damage-lambda5 0.40 \
   --damage-dmax3 0.15 --damage-lambda3 0.30 \
   --mask-threshold 0.05

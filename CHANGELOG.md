@@ -1,21 +1,39 @@
 # Changelog
 
-## Unreleased
+## [2.3.0] - 2026-12-28
 
-- Added `merge --derep-evidence` and `derep --evidence` to reuse mate
-  support during deduplication. When requested, merge reads the mates again
-  in parallel and writes `evidence.bin`. Deduplication then needs only this
-  file and the original `merged.fq`, in merge output order.
-  The optional writer processes indexed ranges in parallel and preserves
-  the original FQME v1 bytes.
-- Fixed the consensus lookup for paired read IDs ending in `/1` and `/2`
-  in Balanced Ends `8becc7d63974b7e5`.
+### Paired reads
 
-- Made Balanced Ends `13a0b3cd9bd70204` the default [paired-end merger](wiki/Merge.md).
-  The [method](wiki/Merge-algorithm.md) describes the checks for short
-  overlaps and the 3′ trimming model for surviving pairs.
-- Added a [comparison of 11 programs](wiki/Merge-benchmarks.md) on fresh
-  simulated libraries and separate timing and memory measurements on real reads.
+- `fqdup merge` joins overlapping mates, clips read-through adapters and
+  trims unmerged reads. Run `fqdup merge --check` to verify the installation.
+  Keep the versioned helper directory beside the executable.
+- `merge --derep-evidence` saves base support from the original mates in
+  `evidence.bin`. Pass it to `derep --evidence` with the unchanged `merged.fq`.
+  This path skips sorting and checks that the two files belong together.
+- Fixed consensus lookup for read IDs ending in `/1` and `/2`.
+
+### Deduplication and damage
+
+- Guarded deduplication uses saved support or sorted raw mates to check
+  proposed joins. Without mate evidence, the standard family model remains
+  the default.
+- `derep --prior-fqcl` reuses counts from a matching cluster file.
+- `profile` and `split` support joint damage inference. Use `--help-advanced`
+  for model options.
+
+### Upgrading from 2.2
+
+- Use named arguments for input and output files. Replace `derep_pairs` with
+  `derep --extended FILE` for supplied extensions or `derep --extend` to
+  generate extensions.
+- The default `derep --damage report` estimates damage without masking.
+  Specify `--damage collapse` when overriding `--damage-dmax`, `--damage-dmax5`
+  or `--damage-dmax3`.
+- Regenerate older FQDM v2 split models with `profile --model-bin-out`.
+  Regenerate cluster files that lack representative fingerprints before
+  reusing counts.
+
+[Merge guide](https://github.com/genomewalker/fqdup/wiki/Merge) · [Deduplication](https://github.com/genomewalker/fqdup/wiki/Derep) · [Benchmarks](https://github.com/genomewalker/fqdup/wiki/Merge-benchmarks)
 
 ## [2.2.0] - 2026-10-28
 
