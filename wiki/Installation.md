@@ -1,5 +1,9 @@
 # Installation
 
+This guide covers [fqdup v2.3.0](https://github.com/genomewalker/fqdup/releases/tag/v2.3.0)
+with [libtaph 151c056](https://github.com/genomewalker/libtaph/tree/151c0564f34621c37c35951d426de1ce6ce39fad).
+For another fqdup revision, use the commit recorded in its `LIBTAPH_PIN` file.
+
 ## Requirements
 
 ### Balanced Ends package
@@ -11,8 +15,9 @@ must sit beside `fqdup`. The main executable needs its linked libraries.
 From the unpacked package directory, verify the installation with
 
 ```bash
-bin/fqdup merge --check
-bin/fqdup merge --version
+export PATH="$PWD/bin:$PATH"
+fqdup merge --check
+fqdup merge --version
 ```
 
 The [merge guide](Merge.md) describes `balanced-ends fdffacffdcebf36f`. The CLI locates the merger
@@ -72,7 +77,8 @@ fqdup repository root, replace the example path and run
 cmake -S . -B build -DFETCHCONTENT_SOURCE_DIR_LIBTAPH=/path/to/libtaph
 cmake --build build --target fqdup -j 4
 cmake --install build --component fqdup --prefix "$HOME/.local"
-"$HOME/.local/bin/fqdup" merge --check
+export PATH="$HOME/.local/bin:$PATH"
+fqdup merge --check
 ```
 
 To fetch the pinned libtaph revision, replace the local libtaph option
@@ -92,7 +98,7 @@ cmake -S . -B build 2>&1 | grep -E "htslib|jemalloc|xxhash|rapidgzip"
 
 ---
 
-## Verify
+## Verify a source build
 
 ```bash
 bash tests/smoke.sh "$PWD/build/fqdup"
@@ -102,6 +108,12 @@ bash tests/smoke.sh "$PWD/build/fqdup"
 The smoke test exercises `sort`, extension grouping, and `derep` on a synthetic
 paired dataset and checks sorting order, deduplication, and representative
 selection.
+
+## First library
+
+Follow the [shotgun and capture tutorial](Shotgun-and-capture.md) with your own
+reads or download one of the two example libraries. Each example includes
+counts you can check after merging and deduplication.
 
 ---
 
@@ -130,7 +142,7 @@ cmake -S . -B build -DCMAKE_PREFIX_PATH="$CONDA_PREFIX"
 
 ### CMake version too old
 
-CMake 3.10+ is required:
+The project requires CMake 3.10. Use 3.15 or later for `cmake --install`.
 
 ```bash
 conda install -c conda-forge cmake

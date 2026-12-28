@@ -1,160 +1,43 @@
-# Usage
+# Command guide
+
+For a complete run with example data, follow the
+[shotgun and capture tutorial](Shotgun-and-capture.md). Use `fqdup COMMAND --help`
+to check the options available in your installation.
 
 ## Command index
 
-**Core pipeline**
+| Command | When to use it |
+|---|---|
+| [merge](Merge.md) | Join overlapping mates, clip adapters and trim unmerged reads. |
+| [profile](Damage.md) | Check the library preparation, terminal damage and adapter remnants. |
+| [sort](Sort.md) | Order merged reads by ID for standard deduplication. |
+| [derep](Derep.md) | Choose a representative for each retained sequence family. |
+| [view](View.md) | Inspect counts and membership in a [cluster file](cluster-format.md). |
+| [trim](Trim.md) | Remove residual adapter stubs identified in the profile. |
+| [split](Split.md) | Separate reads by their damage score. |
+| [extend](Extend.md) | Build longer sequence contexts for grouping fragments with shifted ends. |
+| [gen](Gen.md) | Generate synthetic FASTQ for testing. |
 
-| Command | Purpose | Docs |
-|---------|---------|------|
-| `fqdup merge` | Join overlapping mates, clip adapters and trim unmerged reads | [[Merge]] |
-| `fqdup extend` | Extend merged reads via de Bruijn graph assembly | [[Extend]] |
-| `fqdup sort` | External merge sort by read ID | [[Sort]] |
-| `fqdup derep` | Damage-aware hashing + PCR error correction | [[Derep]] |
+## Before deduplication
 
-**Utilities**
+**With mate evidence**, give `derep` the original `merged.fq` and the
+`evidence.bin` from the same run. Sorting or trimming the FASTQ breaks
+the link to the original observations.
 
-| Command | Purpose | Docs |
-|---------|---------|------|
-| `fqdup profile` | Standalone damage/library-type diagnostic | [[Damage]] |
-| `fqdup trim` | Remove 5'/3' adapter stub remnants | [[Trim]] |
-| `fqdup split` | Classify reads as damaged/undamaged, no dedup | [[Split]] |
-| `fqdup view` | Inspect `.fqcl` cluster genealogy files | [[View]], [[cluster-format]] |
+**With merged reads alone**, finish any trimming first. Sort the resulting
+FASTQ by read ID. For automatic extension, pass `--extend` to `derep`.
+For [extensions you already have](#reuse-existing-extensions), the original
+and extended records must have matching IDs in the same order.
 
-**Internal / dev**
-
-| Command | Purpose | Docs |
-|---------|---------|------|
-| `fqdup gen` | Synthetic FASTQ generator with configurable damage, for testing | [[Gen]] |
-| `fqdup consensus` | Per-cluster consensus FASTQ from `.fqcl` — currently disabled (WIP refactor) | [[Consensus]] |
-
-## Prerequisites
-
-### Paired-end input
-
-Run [merge](Merge.md) once per library. Keep the four FASTQ files.
-The remaining examples use `merged.fq`. The paired `r1.fq` and `r2.fq`
-and the singleton file `orphan.fq` preserve unmerged reads. Add
-`--debug` to save `outcomes.jsonl`, with one entry per
-input pair.
-
-```bash
-fqdup merge -1 library_R1.fastq.gz -2 library_R2.fastq.gz -o new_library
-```
-
-If you already have merged reads, skip this command and substitute your
-FASTQ path for `new_library/merged.fq` below.
-
-### Merge and keep mate support
-
-If you plan to deduplicate merged fragments with their original base support,
-use this pair of commands instead of the standard merge and sort steps.
-
-```bash
-fqdup merge -1 R1.fq.gz -2 R2.fq.gz -o paired --derep-evidence
-fqdup derep -i paired/merged.fq -o dedup.fq.gz --evidence paired/evidence.bin
-```
-
-Pass the two outputs directly to [derep](Derep.md#protecting-rare-changes-with-the-original-reads).
-Sorting, trimming, extending or subsetting the reads invalidates the pairing.
-
-### Sort and extension options
-
-Pick one of three modes for a library sorted by read ID.
-
-```bash
-fqdup derep -i sorted.fq.gz -o plain.fq.gz
-fqdup derep -i sorted.fq.gz -o auto.fq.gz --extend
-fqdup derep -i sorted.fq.gz -o supplied.fq.gz --extended extended.sorted.fq.gz
-```
-
-Plain mode works directly on the original reads. The other modes first group
-reads by extended sequence, choosing the longest original per group and the
-first occurrence on ties. The final pass works on those originals and carries
-their group counts into PCR correction. The output contains no extension bases.
-The selected representative for each group is subject to the final length filters.
-
-Use `--extend` to build extensions with the built-in graph. Use `-e` or
-`--extended FILE` for precomputed extensions in exactly the same order as
-the originals. Matching read IDs are required. R2 is not an extension file.
-Use regular files and keep them unchanged for the duration of the run.
-Extension modes use a private temporary directory under `TMPDIR` or the
-system temporary directory. Allow space for the original representatives and,
-in automatic mode, the uncompressed extensions. Only plain mode accepts
-`--prior-fqcl`.
-## After merging
-
-For the usual workflow, continue with sorting and deduplication. Use
-`fqdup profile` to investigate suspected residual adapter stubs first.
-
-### Step 0 (optional): trim adapter stubs
-
-```bash
-fqdup profile -i new_library/merged.fq
-# Only if the profile warrants stub removal in a double-stranded library
-fqdup trim -i new_library/merged.fq -o merged.trimmed.fq.gz
-```
-
-`fqdup profile` reports whether enriched terminal hexamers were detected and
-what fraction of reads carry them. If stubs are found, run `fqdup trim` to
-remove them before extension. `fqdup trim` handles the adapter stubs that end up
-at the start of ultra-short collapsed reads that have read into the ligation
-junction. If you run this step, sort `merged.trimmed.fq.gz` in the next command.
-
-**DS libraries only.** Single-stranded (SS) libraries built with the CircLigase
-protocol (Gansauge & Meyer) ligate only a 3′ adapter; the 5′ end of each
-molecule is native ancient DNA with no P5 ligation junction. No `CTCTTC` stub
-can form and `fqdup profile` will not detect 5′ stubs in SS data. Skip this
-step for SS libraries.
-
-### Sort and deduplicate
-
-```bash
-fqdup sort -i new_library/merged.fq -o sorted.fq.gz --max-memory 8G
-fqdup derep -i sorted.fq.gz -o dedup.fq.gz --extend
-```
-
-Omit `--extend` for direct deduplication. To reuse extensions, replace it with
-`--extended extended.sorted.fq.gz`. The two files must describe the same reads
-in the same order. Supply merged originals and their extensions, never R1 and R2.
-
-Set `--min-length` to override the 16-base minimum.
-
-PCR error correction is **on by default**. Damage-aware hashing is **off by
-default**, if you run DART or mapDamage on the fqdup output, enabling it would
-distort per-position damage frequencies (only the most-damaged representative is
-retained per cluster). Enable with `--damage collapse` only when accurate
-unique-molecule counting matters more than downstream damage estimation.
-
-When `--damage collapse` is given, Pass 0 scans all reads and logs the estimated
-damage parameters before deduplication starts:
-
-```
-Pass 0: damage estimation, 5582073 reads processed (5582073 total)
-  5'-end: d_max=0.099 lambda=0.246 bg=0.487
-  3'-end: d_max=0.020 lambda=0.069 bg=0.509
-  Masked positions: 1 (1 bp each end)
-  Expected mismatches (L=91): 1.44, 99th-pct tolerance: 5
-```
-
-Reads that differ only at masked terminal positions then hash identically and
-collapse into the same cluster, recovering pairs split by post-mortem
-deamination.
-
-Phase 3 (PCR error correction) runs after Pass 1: any cluster with count ≤ 5
-that differs from a high-count cluster (≥ 50× its count) by exactly one
-substitution outside the damage zone is absorbed as a PCR copying error.
-C↔T and G↔A mismatches are never absorbed.
-
-On the 5.6 M-read input with `--damage collapse` enabled, the full run completes
-in about 33 seconds and reduces to roughly 3.5 M unique clusters.
-
----
+If you have full inserts and both original mates, see the
+[three-file workflow](Derep.md#protecting-rare-changes-with-the-original-reads).
 
 ## Common invocations
 
 ### Standard deduplication (non-aDNA)
 
-For modern DNA, disable damage estimation and error correction explicitly:
+Use `--damage off` to skip the damage fit. PCR correction stays on unless
+you add `--no-error-correct`.
 
 ```bash
 fqdup sort -i reads.fq.gz -o reads.sorted.fq.gz --max-memory 32G
@@ -166,10 +49,11 @@ fqdup derep -i reads.sorted.fq.gz -o reads.deduped.fq.gz --min-length 30 --damag
 ```bash
 fqdup derep -i sorted.fq.gz -e extended.sorted.fq.gz -o dedup.fq.gz
 ```
+
 ### Manual damage parameters
 
-If damage parameters are already known from a mapDamage2 or DART run, supply
-them directly and skip Pass 0:
+For `--damage collapse`, supply library-specific parameters to set the
+terminal mask directly. The example values below are illustrative.
 
 ```bash
 fqdup derep \
@@ -192,7 +76,7 @@ fqdup derep -i sorted.fq.gz -o dedup.fq.gz --extend --no-revcomp
 
 ---
 
-## All options
+## Option reference
 
 ### `fqdup extend`
 
@@ -248,7 +132,7 @@ Accepts single-end/merged input (`-i`) or raw paired-end reads (`-1`/`-2`).
 | `--length-bins SPEC` | Length-stratified damage: `auto`, `N`, or `e1,e2,...` | off |
 | `--adapter-scan-reads N` | Reads sampled for adapter-stub detection (0=all) | 1000000 |
 
-See [[Damage]] for full output description and typical workflow.
+See [Damage](Damage.md) for full output description and typical workflow.
 
 ### `fqdup split`
 
@@ -272,11 +156,14 @@ At least one of `--out-damaged` / `--out-undamaged` is required.
 
 ### `fqdup derep`
 
-`-o` is optional when `--out-damaged`/`--out-undamaged` are given. Use `--help-advanced` for the full errcor/damage/PCR knob list.
+`-o` is optional when `--out-damaged`/`--out-undamaged` are given. Use `--help-advanced` for the full set of correction and damage options.
 
 | Flag | Description | Default |
 |------|-------------|---------|
-| `-i FILE` | Sorted input FASTQ | required |
+| `-i FILE` | Input FASTQ in the [required order](Derep.md#choose-an-input) | required |
+| `--evidence FILE` | Mate support from the same merge in original record order | off |
+| `--mate1 FILE --mate2 FILE` | Both raw mates sorted by ID, as an alternative to `--evidence` | off |
+| `--family-model MODE` | [Family grouping rules](Derep.md#other-family-models) | guarded with mate evidence, otherwise standard |
 | `-o FILE` | Output deduplicated FASTQ | - |
 | `--extend` | Build and group by extensions | off |
 | `-e, --extended FILE` | Group by supplied extensions in the same order | off |

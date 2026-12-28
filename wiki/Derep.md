@@ -10,6 +10,8 @@ with the selected strand and damage settings.
 
 ## Choose an input
 
+The [Shotgun and capture tutorial](Shotgun-and-capture.md) walks through both input routes. Target enrichment alone does not require the experimental `capture` model.
+
 | Available data | Input order | Options |
 |---|---|---|
 | Merged reads alone | Sort by read ID | Standard model by default |
@@ -174,7 +176,7 @@ a sample slot but do not enter the fit. The adapter scan uses the first
 million eligible reads in that sample. Both calculations use the original
 read orientation.
 
-The [[Damage-Aware-Deduplication|terminal deamination model]] supplies the
+The [terminal deamination model](Damage-Aware-Deduplication.md) supplies the
 QC report and cluster metadata. Only `--damage collapse` uses the fitted
 mask for indexing, so it runs the fit first. A manual `--damage-dmax`
 override requires collapse mode and replaces the fitted parameters after
@@ -193,7 +195,7 @@ masked group. A PCR absorption preserves the winning parent representative.
 After Pass 1, the search groups unmasked interiors by their pattern of
 A/T and C/G bases. Every substitution allowed in this step preserves
 that pattern. The verifier then checks for one or two differences in the
-original bases. See [[PCR-Error-Correction]] for the search proof.
+original bases. See [PCR error correction](PCR-Error-Correction.md) for the search proof.
 
 A parent needs more original
 copies than the child. These comparisons protect C↔T, G↔A, G↔T and C↔A.
@@ -257,7 +259,7 @@ Optional:
   --min-length N       Drop reads shorter than N bases (default 16, 0 disables)
   --max-length N       Drop reads longer than N bp at ingestion (0 = off; must be >= --min-length)
   -c FILE              Cluster statistics (gzipped TSV)
-  --cluster-format FILE   Write .fqcl genealogy (requires substitution-only error correction). See [[cluster-format]]
+  --cluster-format FILE   Write .fqcl genealogy (requires substitution-only error correction).
   --prior-fqcl FILE       Load existing counts for plain mode only
   --no-revcomp         Disable reverse-complement collapsing (default: enabled)
 ```
@@ -285,7 +287,7 @@ for header/logging purposes only. `collapse` additionally uses the fitted
 (or manually overridden) d_max/lambda to mask terminal positions in Pass 1.
 
 Run `fqdup profile -i FILE` first to inspect d_max and which positions would
-be masked before committing to `--damage collapse`. See [[Damage]].
+be masked before committing to `--damage collapse`. See [Damage](Damage.md).
 
 ### Damaged/undamaged split
 
@@ -388,4 +390,4 @@ Across 31 ancient DNA libraries (2.97 B reads total) run in the full paired
 pipeline, `fqdup derep` absorbed a further 8.6% of reads beyond what
 extension grouping kept.
 
-See [[Performance]] for full benchmarks and memory usage.
+See [Performance](Performance.md) for full benchmarks and memory usage.

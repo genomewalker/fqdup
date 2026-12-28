@@ -1,45 +1,27 @@
 # fqdup
 
-fqdup processes ancient DNA reads from shotgun and capture libraries before
-alignment. Work with one library at a time so that damage estimates and
-duplicate counts describe the same material.
+fqdup merges paired reads, profiles ancient DNA damage and groups duplicate
+sequences before alignment. Use it on one shotgun or capture library at a time.
 
-[Install fqdup](Installation.md) · [Command guide](Usage.md) · [Merge benchmarks](Merge-benchmarks.md)
+[Install fqdup](Installation.md) → [Work through a shotgun or capture example](Shotgun-and-capture.md)
 
-## From paired reads to deduplicated fragments
+## Where to start
 
-Use synchronized mates and a new output directory. This example keeps the
-support for each merged base so that `derep` can check it against the original
-observations.
+| I have | Next step |
+|---|---|
+| Paired FASTQ files | [Merge the pairs](Shotgun-and-capture.md#merge-the-pairs) |
+| Merged reads and `evidence.bin` | [Check the profile](Shotgun-and-capture.md#check-the-profile), then [deduplicate with mate support](Shotgun-and-capture.md#deduplicate-with-mate-support) |
+| Merged reads alone | [Sort by read ID and deduplicate](Shotgun-and-capture.md#start-from-merged-reads-alone) |
+| A cluster file | [Inspect family counts and membership](View.md) |
 
-```bash
-fqdup merge --check
-fqdup merge -1 R1.fq.gz -2 R2.fq.gz -o paired --derep-evidence
-fqdup derep -i paired/merged.fq -o dedup.fq.gz --evidence paired/evidence.bin
-```
+## How fqdup makes decisions
 
-Keep `merged.fq` and `evidence.bin` together and in their original order.
-The example deduplicates only overlapping fragments. Keep `r1.fq`, `r2.fq`
-and `orphan.fq` if you also need fragments that did not merge.
+- [Merging](Merge-algorithm.md) explains how fqdup chooses an overlap, resolves
+  disagreements between mates and trims reads that remain separate.
+- [Damage profiling](Damage.md) explains the terminal substitution patterns used
+  to infer library preparation and estimate damage.
+- [Deduplication](Derep.md) explains when similar reads form a family and how
+  evidence from both mates can preserve a rare sequence. The
+  [PCR model](PCR-Error-Correction.md) gives the decision rules.
 
-## Starting with merged reads
-
-If you already have merged reads without a support file, [sort](Sort.md)
-them by ID before [deduplication](Derep.md).
-
-```bash
-fqdup sort -i merged.fq -o sorted.fq.gz
-fqdup derep -i sorted.fq.gz -o dedup.fq.gz
-```
-
-A representative read stands for a sequence cluster. Without molecular tags,
-two distinct molecules with identical sequence can end up in the same cluster.
-
-## Methods and interpretation
-
-- [Merging](Merge.md) covers adapter settings, trimming and output files.
-  The [merge algorithm](Merge-algorithm.md) explains overlap selection and consensus.
-- [Damage profiling](Damage.md) estimates terminal substitution frequencies.
-  [Damage-aware deduplication](Damage-Aware-Deduplication.md) explains when terminal differences affect grouping.
-- [PCR error correction](PCR-Error-Correction.md) explains how nearby sequences are grouped.
-  [Cluster files](cluster-format.md) preserve counts for inspection with [view](View.md).
+[Command guide](Usage.md) · [Merge benchmarks](Merge-benchmarks.md) · [Memory and runtime](Performance.md)

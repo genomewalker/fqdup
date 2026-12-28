@@ -134,23 +134,26 @@ and damage profiles on representative libraries.
 
 ## Continue with merged fragments
 
-```bash
-fqdup sort -i new_library/merged.fq -o sorted.fq.gz --max-memory 8G
-fqdup derep -i sorted.fq.gz -o dedup.fq.gz --extend
-```
+Choose one path. The [tutorial](Shotgun-and-capture.md#check-the-profile) shows
+how to inspect the merged fraction before deduplication.
 
-These are separate steps. Omit `--extend` for direct deduplication.
-Keep the original FASTQ headers if you need to trace decisions later.
-
-For [guarded deduplication](Derep.md#protecting-rare-changes-with-the-original-reads),
-choose `--derep-evidence` at merge time and skip the sort above.
+**If you requested `--derep-evidence`**, keep the original file order for
+[guarded deduplication](Derep.md#protecting-rare-changes-with-the-original-reads).
 
 ```bash
-fqdup merge -1 R1.fq.gz -2 R2.fq.gz -o paired --derep-evidence
-fqdup derep -i paired/merged.fq -o dedup.fq.gz --evidence paired/evidence.bin
+fqdup derep -i new_library/merged.fq -o dedup.fq.gz --evidence new_library/evidence.bin
 ```
 
-This option reads the completed consensus and original mates in parallel
+**If you have only the merged FASTQ**, sort by ID first.
+
+```bash
+fqdup sort -i new_library/merged.fq -o sorted.fq.gz --max-memory 1G
+fqdup derep -i sorted.fq.gz -o dedup.fq.gz
+```
+
+### What the evidence file contains
+
+With `--derep-evidence`, fqdup reads the completed consensus and original mates in parallel
 ranges before publishing the directory. It reuses the decompressed backing
 files for gzip inputs. Ordinary runs skip this step.
 

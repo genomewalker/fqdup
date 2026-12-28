@@ -102,37 +102,28 @@ Both serial and parallel indexing sum the weights of surviving representatives.
 The extension index is released before biological deduplication.
 ## fqdup derep
 
-`derep` takes a single sorted FASTQ (either directly from `fqdup sort` or
-the merged-read output of extension grouping) and runs up to four phases depending
-on which options are active.
+The [input route](Shotgun-and-capture.md) determines record order. With
+`--evidence`, keep the exact order produced by `merge`. With merged FASTQ
+alone, sort by read ID. For the three-file route, sort all inputs by matching ID.
+[Derep](Derep.md#choose-an-input) lists the restrictions for each model.
 
-**Pass 0** (with `--damage collapse`) scans all reads to estimate the ancient DNA
-damage model. It measures the T/(T+C) frequency at each of the first 15 5'-end
-positions and the A/(A+G) frequency at the corresponding 3'-end positions.
-Background rates come from the middle third of each read. A coverage-weighted
-OLS fit in log-space (positions 1–9) gives the exponential decay parameters
-`d_max` and `lambda` for each end. Position 0 is excluded because in sorted
-files the most abundant reads appear first, which can skew terminal composition.
-Lambda is clamped to [0.05, 0.5].
+**Damage estimation.** The default `--damage report` collects quality-control
+statistics during indexing. With `--damage collapse`, fqdup sets the terminal mask before indexing.
+It estimates damage first unless you supply the parameters. `--damage off` skips the fit.
+See [the damage model](Damage-Aware-Deduplication.md) for the calculation.
 
-After fitting, positions where the observed damage excess exceeds
-`--mask-threshold` are stored in a boolean array. All subsequent hashing uses
-this precomputed array, no exponential evaluation at hash time.
+**Index the reads.** With `--damage collapse`, fqdup masks C/T at selected
+5′ positions and G/A at selected 3′ positions before hashing. The index
+counts reads with the same canonical fingerprint. For error correction,
+fqdup also stores each distinct sequence in a packed two-bit array.
 
-**Pass 1** streams the input and builds the index. For each read, the sequence
-is optionally masked (neutral bytes at C/T in masked 5' positions, G/A in
-masked 3' positions), then hashed to a canonical fingerprint. New fingerprints
-get a new index entry; existing fingerprints increment the count. Each unique
-cluster's sequence is also stored in a 2-bit packed arena for Phase 3 (since
-error correction is on by default).
-
-**Phase 3** applies [PCR error correction](PCR-Error-Correction.md) to the
+**Correct PCR errors.** [Error correction](PCR-Error-Correction.md) compares the
 indexed families. The standard model evaluates nearby sequences using their
 abundance and recurrence. With [mate support](Derep.md#protecting-rare-changes-with-the-original-reads),
 the guarded model also checks the bases observed by the original reads.
 
-**Pass 2** streams the input again and writes each read whose record position
-is the representative of a non-absorbed cluster.
+**Write representatives.** A second read of the input recovers the original
+FASTQ record selected for each surviving family.
 
 ---
 
@@ -171,7 +162,7 @@ duplication rates this makes a substantial difference.
 The SeqArena uses 2-bit packed encoding (A=00, C=01, G=10, T=11), storing
 each base in 2 bits rather than 8, approximately 4× more compact than ASCII.
 Sequences containing ambiguous bases (N) are stored but flagged ineligible;
-they participate in deduplication but are skipped during Phase 3 error correction.
-Use `--no-error-correct` to skip Phase 3 and avoid allocating the arena entirely.
+they participate in deduplication but are skipped during PCR error correction.
+Use `--no-error-correct` to skip correction and avoid allocating the arena entirely.
 
 For extension grouping, the index similarly grows with unique pairs, not total pairs.

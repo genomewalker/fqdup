@@ -3,7 +3,7 @@
 fqdup merges paired-end reads from shotgun and capture libraries, profiles
 ancient DNA damage and removes PCR duplicates before alignment.
 
-[Installation](#installation) · [Merge](wiki/Merge.md) · [Deduplication](wiki/Derep.md) · [Wiki](https://github.com/genomewalker/fqdup/wiki)
+[Installation](#installation) · [Shotgun and capture tutorial](wiki/Shotgun-and-capture.md) · [Merge](wiki/Merge.md) · [Deduplication](wiki/Derep.md) · [Wiki](https://github.com/genomewalker/fqdup/wiki)
 
 ## Merge a paired library
 
@@ -45,100 +45,18 @@ The final adjustment keeps more paired sequence across the library or
 falls back to the original endpoints. The [method](wiki/Merge-algorithm.md)
 explains the overlap odds, the trimming score and the shared error budget.
 
-**After merging.** `merge` keeps duplicate observations separate. Sort by ID
-before standard deduplication. Skip sorting when using `--evidence`.
+**Consensus and deduplication.** `merge` keeps one record per merged pair.
+It can use other copies to revise a base even when both mates agree on a
+short insert. [Deduplication](wiki/Derep.md) then selects a representative
+from each retained sequence family. A family can contain more than one
+original molecule, especially at targets enriched by capture.
 
-**0. `fqdup profile` (optional diagnostic)**: standalone multi-threaded damage
-profiler. Scans the input reads and reports d_max, lambda, background rate, and
-per-position C→T/G→A frequencies. Classifies the library as double-stranded or
-single-stranded via a 7-model BIC competition before fitting. Run this before the
-full pipeline to confirm that `--damage collapse` is warranted, check the mask
-threshold, or obtain parameters for manual `--damage-dmax`/`--damage-lambda`
-overrides. It does not modify reads. When adapter stubs are detected it reports
-the fraction of reads affected (e.g. `5'=CTCTTC (1.2% of reads)`).
+## Starting with merged reads alone
 
-**0a. `fqdup trim` (optional pre-processing, DS libraries only)**: remove adapter
-stubs that end up at the start of ultra-short collapsed reads that have read into
-the ligation junction. fastp trims the 3′ adapter but doesn't catch these on the
-5′ end. Uses hexamer frequency analysis on the first `--scan-reads` reads;
-single-pass — the scan buffer is replayed into the clip pipeline with no second
-file open. Run when `fqdup profile` reports adapter stubs at > ~0.5% of reads.
-
-**DS libraries only.** Single-stranded (SS) libraries prepared with the
-CircLigase protocol (Gansauge & Meyer) ligate only a 3′ adapter; the 5′ end of
-every molecule is native ancient DNA with no P5 ligation junction. No `CTCTTC`
-stub can form. `fqdup profile` will not detect 5′ stubs in SS data; skip
-`fqdup trim` for SS libraries.
-
-**1. Sort** the merged FASTQ by read ID with `fqdup sort`.
-
-**2. Deduplicate** with `fqdup derep`. Choose plain deduplication, automatic
-extension grouping (`--extend`), or grouping with precomputed extensions
-(`--extended FILE`). Extensions can help match copies trimmed to different
-lengths. The program retains the longest original for each matching extension.
-Three mechanisms:
-
-- **PCR error correction (Phase 3, default: on).** A pigeonhole Hamming
-  search finds low-count clusters that differ from a high-count cluster by one
-  or two interior substitutions (H≤2). An empirical posterior-odds model scores
-  each candidate edge using cross-bundle recurrence; reads are absorbed only when
-  the evidence favours PCR error over a real variant.
-  The standard substitution search tests A↔T and C↔G differences.
-  See [PCR error correction](wiki/PCR-Error-Correction.md) for the decision rule.
-
-- **Damage variant collapsing (default: off).** When enabled with `--damage collapse`,
-  terminal positions where the observed C→T or G→A rate exceeds a threshold are
-  replaced with a neutral byte before hashing. Reads that differ only by
-  deamination collapse into the same cluster. Library type is detected
-  automatically via a 7-model BIC competition; override with
-  `--library-type ds|ss`.
-
-- **Phase B3: damage-aware H>2 merge (default: on when `--damage collapse/report`).** For
-  libraries with d_max ≥ 0.25, PCR copies of the same ancient molecule can
-  accumulate 3–5 deamination events at positions just outside the mask zone,
-  placing them beyond Phase 3's H≤2 reach. Phase B3 normalizes damage-probable
-  interior positions (T→C / A→G), hashes the result, and gates candidate pairs
-  by a composite key combining the damage-normalized interior hash with the
-  `bundle_key` locus anchor (`start_kmer ⊕ end_kmer`). Only reads sharing
-  both the same genomic locus **and** the same normalized interior are compared.
-  Within each bucket, all mismatches must be deamination-consistent and pass a
-  count-ratio LRT before absorption. See [[Damage-Aware-Deduplication]] for
-  details.
-
-  **Leave this off if you plan to run metaDMG or mapDamage on the fqdup output.**
-  Here is why. Say one molecule was sequenced 5 times and 3 of those reads
-  picked up a C→T at position 1:
-
-  ```
-  read_1  TGCATGA...   <- deaminated at pos 1
-  read_2  CGCATGA...   <- undamaged
-  read_3  TGCATGA...   <- deaminated at pos 1
-  read_4  CGCATGA...   <- undamaged
-  read_5  TGCATGA...   <- deaminated at pos 1
-  ```
-
-  Without `--damage collapse`, all 5 reads are passed to metaDMG or mapDamage.
-  At position 1 they count T=3, C=2, giving a C→T frequency of 0.60 — a
-  clear damage signal.
-
-  With `--damage collapse`, fqdup recognises that these differ only at a
-  deaminated terminal position and collapses all 5 into one representative
-  (whichever read ID sorted first). Downstream tools see a single read. At
-  position 1 they count either T=1 or C=1. The frequency is either 0 or 1 for
-  that one molecule, and across the library the per-position frequencies are
-  unreliable because coverage is reduced to 1x per molecule.
-
-  Enable `--damage collapse` only when you need an accurate unique-molecule count
-  and are not running downstream damage analysis.
-
-Use `--no-error-correct` to disable PCR error correction. For non-aDNA data,
-PCR error correction (on by default) is the only relevant step; damage-variant
-collapsing is off by default unless `--damage collapse`
-is passed, so no flag is needed to skip it.
-
----
-
-## Quick start
+If you have a merged FASTQ without mate evidence, sort it by read ID first.
+Run `fqdup profile` before grouping if you want to inspect terminal damage.
+By default, `derep` reports damage estimates. Use `--damage collapse` only
+if you want terminal masking to affect which reads group together.
 
 ### Deduplication with extensions
 
@@ -156,7 +74,7 @@ in the same order. Supply merged originals and their extensions, never R1 and R2
 ```bash
 fqdup sort -i reads.fq.gz -o reads.sorted.fq.gz --max-memory 32G
 fqdup derep -i reads.sorted.fq.gz -o reads.deduped.fq.gz \
-  --min-length 30
+  --min-length 30 --damage off
 ```
 
 ---
@@ -761,35 +679,22 @@ original representatives. To inspect the final genealogy, use
 
 ## Algorithm summary
 
-```
-fqdup extend:      [Pass 0] damage estimation (samples 1M reads by default, --damage-sample)
-                   [Pass 1] build oriented k-mer graph (masks damaged terminals)
-                   [Pass 2] multi-threaded anchor scan + unitig walk → write extended reads
-fqdup sort:        chunk ingestion → parallel sort → k-way merge
-optional grouping: [Pass 1] index extensions and select original representatives
-                   [Pass 2] write original representatives and retain their counts
-fqdup derep:       [Pass 0] stride-sample → fit damage model (--damage collapse)
-                   [Pass 1] stream → build index with damage masking
-                   [Phase 3] 3-way pigeonhole PCR error correction
-                   [Pass 2] stream → write unique representatives
-```
+- [Merge](wiki/Merge-algorithm.md) tests overlap placements before trimming.
+  Accepted overlaps yield one consensus. Pairs that remain separate undergo
+  quality trimming and a joint check of the surviving ends.
+- [Standard deduplication](wiki/Algorithm.md#fqdup-derep) groups reads by
+  sequence, then tests whether nearby sequences could be PCR copies.
+  By default a sequence and its reverse complement share a fingerprint.
+  [Damage masking](wiki/Damage-Aware-Deduplication.md) changes the fingerprint
+  when you select `--damage collapse`.
+- [Guarded deduplication](wiki/Derep.md#protecting-rare-changes-with-the-original-reads)
+  checks proposed joins against the original mate observations. For capture
+  libraries, see the [family models](wiki/Derep.md#other-family-models) for
+  assumptions about strand, recurrence and rare variants.
 
-**Canonical hash:** `min(XXH3_128(seq), XXH3_128(revcomp(seq)))`: collapses
-forward and reverse-complement reads into the same cluster. Collision probability
-~1.5×10⁻²³ at 100 M reads.
-
-**Damage masking:** empirical per-position mask derived from observed T/(T+C)
-and A/(A+G) frequencies; symmetric masking preserves
-`hash(seq) == hash(revcomp(seq))` after masking.
-
-**Phase 3 protection:** G↔T and C↔A (8-oxoG, Channel F) are always protected.
-C↔T and G↔A (deamination) are additionally protected when damage mode is active.
-A↔T (Channel H) and C↔G (Channel G) transversions are eligible for absorption
-by default; pass `--protect-transversions` to protect them too — recommended
-for high-oxidative-damage libraries where these substitutions are genuine
-ancient damage rather than PCR errors.
-
-See the [wiki](https://github.com/genomewalker/fqdup/wiki) for algorithm details and [memory estimates](https://github.com/genomewalker/fqdup/wiki/Performance#memory).
+The [algorithm guide](wiki/Algorithm.md) also covers sorting, extension and
+memory use. See [PCR error correction](wiki/PCR-Error-Correction.md) for
+the substitution rules and their limits.
 
 ---
 

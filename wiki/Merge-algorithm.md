@@ -116,13 +116,38 @@ On the fallback path a tied pair of distinct called bases can retain R1
 at Q1 pending further checks. For a short join accepted after trimming,
 fqdup keeps the higher of the two qualities at each agreeing overlap base.
 
-Related pairs can help resolve uncertain calls. For example, the
-merged-family consensus requires at least two supporting votes from
-other members and no opposing vote among those members. It protects a
-base supported by both original mates. It also caps the edited quality
-at the lesser of the existing quality and the best support. These votes
-do not collapse duplicate records. [Deduplication](Derep.md) is a
-separate operation.
+### When other copies can change a base
+
+The initial family consensus requires at least two votes from other
+members and no opposing vote among them. This step protects agreement
+between the two mates. It caps the edited quality at the lower of the
+existing quality and the best supporting quality.
+
+A **later check** compares merged sequences of the same length that
+differ at one position. For a short insert with adapter evidence in
+both reads, this check can revise a base even when **both mates agree**.
+Both may carry the same change from an earlier amplification cycle.
+A genuine rare variant can also produce this pattern.
+
+For each eligible pair of bases, the check combines the original mate
+likelihoods across copies. Let $L_d$ and $L_s$ be the integrated support
+for the proposed and current bases, respectively, after normalizing each
+observation by its larger likelihood. A change requires
+
+$$
+L_d \ge 99 (L_s + 10^{-5}).
+$$
+
+This threshold is necessary but insufficient. Repeat and competing-sequence
+checks also apply. With just two observations, each sequence must be the
+other's only eligible neighbor. For an overlap without read-through, the
+query mates must disagree at equal quality and pass additional overlap
+and donor checks. This step caps a changed base at Q20. The final
+protection pass restores selected original calls.
+
+These operations preserve the record count. [Dereplication](Derep.md) groups
+the resulting records separately. See the [v2.3.0 implementation](https://github.com/genomewalker/fqdup/blob/f08f2068ba89b64bef314b0a0308ef8a3b8ccd33/src/balanced/guard.cpp#L151-L194)
+for the likelihood calculation.
 
 ## Trim mates that remain separate
 
