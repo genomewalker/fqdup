@@ -360,7 +360,7 @@ threshold according to
 
 $$
 \mathrm{\text{π} = \mathrm{clamp}(d_5/d_{\mathrm{anc}},10^{-6},1-10^{-6}),
-\qquad \tau_{\mathrm{eff}} = \text{τ}-\log\frac{\text{π}}{1-\text{π}}.}
+\qquad \text{τ}_{\mathrm{eff}} = \text{τ}-\log\frac{\text{π}}{1-\text{π}}.}
 $$
 
 For example, with $\mathrm{\text{π}=0.2}$ and a requested threshold of zero,

@@ -83,7 +83,7 @@ fqdup extend -i INPUT -o OUTPUT [options]
 | `--damage-sample INT` | Reads to sample for damage estimation (default 1000000, 0 samples all reads) |
 | `--no-damage-qc` | Disable the adapter-stub/hexamer QC pass |
 | `--damage-qc-scan-reads INT` | Reads sampled for adapter-stub detection (default 1000000, 0 samples all reads) |
-| `--damage-clip-pass MODE` | off\|report\|refit (default is report) report flags detected adapter stubs refit excludes affected positions and repeats the fit |
+| `--damage-clip-pass MODE` | `report` (default) flags suspected adapter stubs. `refit` excludes the affected positions and repeats the fit. Use `off` to skip this check. |
 
 An even-length word can equal its reverse complement, making the edge orientation ambiguous. This is why `k` must be odd. Supply a file path because the graph and extension passes reread the input. Standard input cannot be rewound.
 

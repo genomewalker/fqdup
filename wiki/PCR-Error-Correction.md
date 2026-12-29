@@ -58,7 +58,7 @@ doublings gives
 
 $$
 \mathrm{D_{\mathrm{eff}}=n\times\log_2(1+E),\qquad
-\varepsilon_{\mathrm{total}}=\text{φ}\times D_{\mathrm{eff}}.}
+\text{ε}_{\mathrm{total}}=\text{φ}\times D_{\mathrm{eff}}.}
 $$
 
 Here $\mathrm{0\leq E\leq 1}$ and $\mathrm{E=1}$ means ideal doubling.
