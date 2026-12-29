@@ -4,15 +4,21 @@
 
 ## Purpose
 
-`fqdup derep` selects one original FASTQ record per sequence cluster. Identical
-sequences can come from different molecules. Without molecular tags, the
-number of clusters estimates library complexity and cannot establish the
-origin of each read. Use `--no-error-correct` to group by sequence alone
-with the selected strand and damage settings.
+`fqdup derep` keeps one original FASTQ record per surviving cluster.
+If your analysis depends on a rare allele, decide first which differences
+may disappear. Use `--damage report --no-error-correct` to group by
+sequence with reverse complements treated as equivalent. Add `--no-revcomp`
+to keep the two orientations separate. Identical reads can come from
+independent molecules, so even this count can underestimate the number
+of molecules sampled.
 
 ## Choose an input
 
-The [Shotgun and capture tutorial](Shotgun-and-capture.md) walks through both input routes. Target enrichment alone does not require the experimental `capture` model.
+Choose the input that preserves the evidence you have. If you saved
+mate support during merging, keep the merged records in their original
+order. Reordering them breaks the association with that evidence.
+The [Shotgun and capture tutorial](Shotgun-and-capture.md) walks through
+both ways to supply mate support.
 
 | Available data | Input order | Options |
 |---|---|---|
@@ -48,10 +54,11 @@ fqdup derep -i merged.sorted.fq.gz -o guarded.fq.gz --damage off \
     --mate1 R1.sorted.fq.gz --mate2 R2.sorted.fq.gz
 ```
 
-The guard checks each proposed `oriented` join, including singleton rescue.
-Within the overlap, two agreeing mates can protect a base change. Outside
-the overlap, repeated sequences or linked changes can protect an insert.
-A single change seen once by one mate cannot split a family.
+The guard checks each proposed `oriented` join, including singleton
+rescue. In the overlap, two agreeing mates can protect a base change.
+Outside the overlap, repeated sequences or several changes on one insert
+can provide enough support. A single change seen once by one mate cannot
+split a family.
 
 When two singleton sequences differ at just one singly covered position,
 the guard can choose the better supported read. It compares raw qualities
@@ -81,8 +88,11 @@ in that case.
 
 ### Other family models
 
-In plain mode, the experimental
-`--family-model capture` protects repeated sequences. Pool lanes from the
+For plain, unmasked input, `--family-model auto` tests whether a singleton
+can join a sequence observed at least twice. Both must be at least 30 bases
+long and differ by one or two substitutions. The experimental `capture`
+model adds checks for weak founder support and recurrent alternatives.
+Both models keep repeated sequence groups separate. Pool lanes from the
 same library before sorting. Keep different physical libraries separate.
 
 ```bash
@@ -99,15 +109,23 @@ and PCR scores test alternative explanations for the observed calls.
 Copies can descend from a single amplification error. A supported pair
 alone cannot establish two original molecules or a genotype.
 
-For collapsed capture reads that retain their original orientation,
-`--family-model oriented` also groups repeated sequences that differ by
-substitutions. It keeps reverse complements distinct. The method separates
-variants when both have repeated 21-base contexts at two other read
-lengths, or when both recur here and at another length. For reads of at
-least 30 bases, an isolated single copy can join a family if all repeated
-sequences within three substitutions point to one unprotected component.
-A variant observed at only one length can still be lost.
-Use `capture` for the more conservative treatment of rare variants.
+If collapsed capture reads retain their original orientation,
+`--family-model oriented` can also join repeated sequences. It keeps
+reverse complements distinct. Starting at 21 bases, it connects equal-length
+sequences that differ by one substitution. A chain of such links can
+bring together reads that differ at several positions.
+
+To separate variants, the model looks for repeated 21-base contexts
+supporting both alleles at two other fragment lengths, or repeated
+support here and at another length. A variant seen at just one length
+can still be lost. Prefer `capture` if you need to keep repeated
+sequences distinct.
+
+From 30 bases, an isolated singleton can join a family when all repeated
+neighbors within three substitutions point to one unprotected component.
+The search abandons rescue if it visits more than 4,096 entries across
+the four block lists. See [Family models](Family-models.md) for the search
+limits and the evidence required by each model.
 
 ```bash
 fqdup derep -i sorted.fq.gz -o oriented.fq.gz --damage off --family-model oriented
@@ -120,7 +138,8 @@ inferred PCR ancestry.
 
 ## Standard deduplication
 
-Pick one of three modes for a library sorted by read ID.
+For reads sorted by ID, choose the first command for plain grouping,
+the second to build extensions, or the third to reuse existing extensions.
 
 ```bash
 fqdup derep -i sorted.fq.gz -o plain.fq.gz
@@ -168,9 +187,12 @@ This cannot guarantee crash recovery across filesystems.
 
 ## Algorithm
 
-`fqdup derep` runs in up to four stages:
+The standard model reads the input to build groups, resolves proposed
+joins in memory and then reads the input again to write representatives.
 
-**Pass 0: damage estimation** (runs unless `--damage off`)
+**Pass 0 — damage estimation**
+
+`--damage off` skips this step.
 In the default `--damage report` mode, indexing and QC share one read of
 the input. The first five million records form the sample, including reads
 excluded by dereplication length filters. Reads shorter than 30 bases use
@@ -184,20 +206,27 @@ mask for indexing, so it runs the fit first. A manual `--damage-dmax`
 override requires collapse mode and replaces the fitted parameters after
 QC. An explicit adapter refit also keeps its separate scan.
 
-**Pass 1: index construction**
-Streams all reads and builds a hash index. With damage masking active, masked
-terminal positions are replaced by neutral bytes before hashing. The canonical
-hash `min(XXH3_128(seq), XXH3_128(revcomp(seq)))` ensures forward and
+**Pass 1 — index construction**
+
+Each read contributes to a hash index. With masking active, only the
+[specified base pairs](Damage-Aware-Deduplication.md#from-terminal-frequencies-to-a-mask)
+share a comparison token at a marked position. By default the canonical
+hash `min(XXH3_128(seq), XXH3_128(revcomp(seq)))` places forward and
 reverse-complement reads land in the same cluster. The representative kept per
 cluster is normally the first occurrence. In collapse mode, a stronger
 terminal damage signal can select a later representative of that same
 masked group. A PCR absorption preserves the winning parent representative.
 
-**Phase 3: PCR error correction**
-After Pass 1, the search groups unmasked interiors by their pattern of
-A/T and C/G bases. Every substitution allowed in this step preserves
-that pattern. The verifier then checks for one or two differences in the
-original bases. See [PCR error correction](PCR-Error-Correction.md) for the search proof.
+**Phase 3 — PCR error correction**
+
+The ordinary search compares equal-length A, C, G and T sequences with
+at least 20 bases remaining after the contiguous marked run at each end
+is excluded. A representative containing an N stays out of this search.
+The default index groups interiors by their A/T and C/G pattern. Every
+eligible substitution preserves that pattern. With a nonzero bucket cap
+the search instead uses pairs of blocks and can miss eligible parents.
+The verifier checks the original bases for one or two differences.
+See [PCR error correction](PCR-Error-Correction.md) for the search proof.
 
 A parent needs more original
 copies than the child. These comparisons protect C↔T, G↔A, G↔T and C↔A.
@@ -217,7 +246,8 @@ to keep the sequence groups from Pass 1.
 Parents are considered in descending order of original copy count.
 When several parents at the same count pass, `derep` compares how well
 each explains the child's observed bases. At mismatch $\mathrm{i}$ let
-$\mathrm{p_i = \min(0.75,10^{-Q_i/10})}$, where $\mathrm{Q_i}$ is the child's Phred score.
+$\mathrm{p_i=\min(0.75,10^{-Q_i/10})}$, where $\mathrm{Q_i}$ is the child's
+Phred score clamped to 1 through 60.
 Relative to a perfect match the likelihood is
 
 $$
@@ -233,11 +263,11 @@ would pass. This comparison ranks eligible parents only. It cannot
 establish that two molecules share an origin. The optional damage and
 gap correction paths have separate rules.
 
-**Pass 2: output**
-Streams reads again, writing one representative per cluster. When
-`--out-damaged` / `--out-undamaged` are given, each read is also scored by
-the damage split model (see [Damaged/undamaged split](#damagedundamaged-split))
-and routed to the appropriate output file.
+**Pass 2 — output**
+
+On the second read of the input, `derep` writes one original record per
+surviving cluster. Only these representatives receive a
+[damage split score](#damagedundamaged-split) when split output is requested.
 
 ---
 
@@ -246,11 +276,11 @@ and routed to the appropriate output file.
 ```
 fqdup derep -i INPUT -o OUTPUT [options]
 
-Required:
+Input and main output
   -i FILE              FASTQ sorted by ID, or unchanged merged.fq with --evidence
-  -o FILE              Output FASTQ
+  -o FILE              Output FASTQ (optional with either split output)
 
-Optional:
+Options
   --evidence FILE      Support saved alongside merged.fq by merge
   --mate1 FILE         Sorted original R1, used with --mate2
   --mate2 FILE         Sorted original R2, used with --mate1
@@ -259,11 +289,11 @@ Optional:
   --extend             Build extensions for grouping
   -e, --extended FILE  Use extensions in the same read order
   --min-length N       Drop reads shorter than N bases (default 16, 0 disables)
-  --max-length N       Drop reads longer than N bp at ingestion (0 = off; must be >= --min-length)
+  --max-length N       Drop longer reads (0 disables, otherwise at least --min-length)
   -c FILE              Cluster statistics (gzipped TSV)
   --cluster-format FILE   Write .fqcl genealogy (requires substitution-only error correction).
   --prior-fqcl FILE       Load existing counts for plain mode only
-  --no-revcomp         Disable reverse-complement collapsing (default: enabled)
+  --no-revcomp         Disable reverse-complement collapsing (enabled by default)
 ```
 
 ### Damage variant collapsing (default: `report` — fit + QC, no clustering use)
@@ -271,30 +301,32 @@ Optional:
 | Flag | Description | Default |
 |------|-------------|---------|
 | `--damage MODE` | `off` \| `report` \| `collapse` | `report` |
-| `--damage-dmax FLOAT[,FLOAT]` | Manual d_max override, skips the fit for masking (`"5',3'"` or one value for both) | - |
-| `--damage-dmax5 FLOAT` | d_max for 5' end | - |
+| `--damage-dmax FLOAT[,FLOAT]` | Override both amplitudes after QC. Supply 5′ and 3′ values or one value for both | - |
+| `--damage-dmax5 FLOAT` | 5′ amplitude. If given alone, also used at 3′ | - |
 | `--damage-dmax3 FLOAT` | 3′ amplitude. If given alone, the 5′ amplitude is zero | - |
 | `--damage-lambda FLOAT` | Decay constant for both ends | - |
 | `--damage-lambda5 FLOAT` | Decay constant for 5' end | 0.5 |
 | `--damage-lambda3 FLOAT` | Decay constant for 3' end | 0.5 |
 | `--damage-bg FLOAT` | Background substitution rate | 0.02 |
-| `--mask-threshold FLOAT` | Mask when excess P(deam) > T | 0.05 |
+| `--mask-threshold FLOAT` | Mark both ends at a distance where either empirical excess exceeds this value | 0.05 |
 | `--library-type auto\|ds\|ss` | Override library-type detection | auto |
 | `--damage-clip-pass off\|report\|refit` | Adapter-clip QC handling | report |
 | `--damage-scan N` | Reads of at least 30 bases in the QC sample to scan for adapters (0 = all eligible) | 1000000 |
 | `--damage-deam-sample N` | Reads sampled for the deamination fit (0 = all) | 5000000 |
 
-`--damage off` skips Pass 0 entirely. `report` (default) runs the fit and QC
-for header/logging purposes only. `collapse` additionally uses the fitted
-(or manually overridden) d_max/lambda to mask terminal positions in Pass 1.
+`--damage off` skips Pass 0. The default `report` mode keeps the index
+unmasked but supplies the fit for QC, cluster metadata and any requested
+damage split. `collapse` also uses the mask for grouping.
 
-Run `fqdup profile -i FILE` first to inspect d_max and which positions would
-be masked before committing to `--damage collapse`. See [Damage](Damage.md).
+Inspect the profile with [`fqdup profile -i FILE`](Damage.md) before
+choosing `collapse`. Manual amplitude overrides require `collapse`.
+They replace the fitted parameters after QC. With manual amplitudes,
+specify `--library-type ss` explicitly for single-stranded masking.
 
 ### Damaged/undamaged split
 
-After deduplication, `derep` can route each representative read to one of two output
-files based on its per-read LLR ancient/modern score:
+To separate the retained representatives by their ancient versus modern
+log-likelihood ratio (LLR), request one or both split files.
 
 ```bash
 fqdup derep -i sorted.fq.gz -o dedup.fq.gz \
@@ -304,7 +336,10 @@ fqdup derep -i sorted.fq.gz -o dedup.fq.gz \
     --damage collapse
 ```
 
-`-o` is optional when both split outputs are given (defaults to `/dev/null`).
+With either split output, `-o` is optional and defaults to `/dev/null`.
+Keep `-o` if you also want a complete set of representatives. If you
+request only the damaged file and omit `-o`, reads below the effective
+threshold appear in no output FASTQ.
 
 | Flag | Description | Default |
 |------|-------------|---------|
@@ -315,21 +350,22 @@ fqdup derep -i sorted.fq.gz -o dedup.fq.gz \
 
 #### Split score
 
-All three `--split-model` spellings use the same libtaph sample log-likelihood
-ratio as `profile`. The historical per-length fit was unused by this classifier.
-Derep no longer scans the library to build it. A read goes to the damaged file
-when its score is at least the effective threshold. When both the fitted
-5′ amplitude and the ancient-component amplitude exceed 0.01, the threshold
-includes a prevalence adjustment.
+All three `--split-model` settings use the same libtaph sample
+log-likelihood ratio as `profile`. A read enters the damaged file when
+its score reaches the effective threshold. Let $\mathrm{\tau}$ be
+`--split-threshold`, $\mathrm{d_5}$ the 5′ amplitude and
+$\mathrm{d_{\mathrm{anc}}}$ the ancient-component amplitude.
+When both amplitudes exceed 0.01, the estimated prevalence shifts the
+threshold according to
 
 $$
-\mathrm{\text{π} = \mathrm{clamp}(d_5/d_{\mathrm{anc}},10^{-6},1-10^{-6}),
-\qquad \text{τ}_{\mathrm{eff}} = \text{τ}-\log\frac{\text{π}}{1-\text{π}}.}
+\mathrm{\pi = \mathrm{clamp}(d_5/d_{\mathrm{anc}},10^{-6},1-10^{-6}),
+\qquad \tau_{\mathrm{eff}} = \tau-\log\frac{\pi}{1-\pi}.}
 $$
 
-Otherwise the threshold is `--split-threshold` without adjustment. The
-adapter scan counts the first eligible reads in input order. Reads shorter
-than 30 bases do not consume its budget.
+For example, with $\mathrm{\pi=0.2}$ and a requested threshold of zero,
+the effective threshold rises to about 1.39. If either amplitude is
+at most 0.01, the requested threshold applies unchanged.
 
 ### PCR error correction (default: on)
 
@@ -337,10 +373,10 @@ than 30 bases do not consume its budget.
 |------|-------------|---------|
 | `--error-correct` | Enable Phase 3 | **default** |
 | `--no-error-correct` | Disable Phase 3 | - |
-| `--errcor-snp-threshold FLOAT` | SNP veto: sig/parent_count threshold | 0.20 |
-| `--errcor-snp-min-count INT` | SNP veto: min absolute sig_count | 1 |
-| `--errcor-snp-cutoff INT` | Low-coverage cutoff for the SNP-veto multiplier | 10 |
-| `--errcor-snp-factor FLOAT` | Low-coverage SNP-veto multiplier | 1.75 |
+| `--errcor-snp-threshold FLOAT` | Upper cutoff for the dispersion adjustment and legacy alternate fraction threshold | 0.20 |
+| `--errcor-snp-min-count INT` | Empirical recurrence veto count, with a floor of two | 1 |
+| `--errcor-snp-cutoff INT` | Apply the legacy multiplier below this parent count | 10 |
+| `--errcor-snp-factor FLOAT` | Multiply the legacy fraction threshold at low coverage | 1.75 |
 | `--errcor-bucket-cap INT` | Pair-key bucket size cap (0 = unlimited) | 0 |
 | `--protect-transversions` | Protect A↔T / C↔G (Channels H/G) from absorption | off |
 | `--errcor-rescue-indels` | Recover pure gaps only (edit distance ≤2). Incompatible with genealogy output | off |
@@ -348,9 +384,12 @@ than 30 bases do not consume its budget.
 | `--pcr-efficiency FLOAT` | Amplification efficiency per cycle | 1.0 |
 | `--pcr-error-rate FLOAT` | Substitutions per base per doubling (log only) | 5.3e-7 |
 
-`fqdup derep --help-advanced` lists further Phase 3 / indel-rescue tuning
-knobs not covered here (`--b1-*`, `--rescue-*`, `--b3-*`, `--errcor-adj-len`,
-`--errcor-empirical` / `--errcor-legacy-veto`).
+The default [empirical rule](PCR-Error-Correction.md#decision-score) uses
+copy counts for the recurrence veto. With `--errcor-legacy-veto` the
+alternate fraction threshold rises from 0.20 to 0.35 below ten parent
+copies at the default settings. `fqdup derep --help-advanced` lists
+`--b1-*`, `--rescue-*`, `--b3-*`, `--errcor-adj-len` and the choice
+between `--errcor-empirical` and `--errcor-legacy-veto`.
 
 **Short interiors.** Ordinary one- and two-substitution correction
 requires at least 20 unmasked bases. Shorter interiors retain their
@@ -367,7 +406,7 @@ Standard FASTQ, one representative per surviving cluster, in original record ord
 
 ### Cluster statistics (`-c FILE.tsv.gz`)
 
-Gzipped TSV, one row per cluster:
+The gzipped TSV contains one row per cluster.
 
 | Column | Description |
 |--------|-------------|
@@ -379,8 +418,9 @@ Gzipped TSV, one row per cluster:
 
 ## Historical benchmarks
 
-On sample `a88af16f35`, 5.58 M reads in, 91 bp mean length,
-`d_max_5 ≈ 0.193`:
+Sample `a88af16f35` had 5.58 million input reads, a mean length of
+91 bp and `d_max_5 ≈ 0.193`. Enabling correction after damage-aware
+grouping reduced the output by 1,456 sequences in this run.
 
 | Mode | Unique clusters | Wall time |
 |------|----------------|-----------|
@@ -388,8 +428,10 @@ On sample `a88af16f35`, 5.58 M reads in, 91 bp mean length,
 | `--damage collapse` only | 3,511,607 | ~31 s |
 | `--damage collapse --error-correct` | 3,510,151 | ~33 s |
 
-Across 31 ancient DNA libraries (2.97 B reads total) run in the full paired
-pipeline, `fqdup derep` absorbed a further 8.6% of reads beyond what
-extension grouping kept.
+Across the [31 historical libraries](PCR-Error-Correction.md#historical-benchmarks),
+extension grouping left 2,971,581,087 input records. The final output
+contained 2,715,466,813 representatives, a reduction of 8.6%. Phase 3
+accounted for 8,119 of the groups removed. Most of the reduction occurred
+during Pass 1.
 
-See [Performance](Performance.md) for full benchmarks and memory usage.
+[Performance](Performance.md) · [Released implementation](https://github.com/genomewalker/fqdup/blob/v2.3.0/src/derep.cpp)

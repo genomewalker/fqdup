@@ -2,7 +2,10 @@
 
 [Choose a model](Derep.md#other-family-models) · [Standard correction](PCR-Error-Correction.md) · [Worked workflow](Shotgun-and-capture.md)
 
-Two different questions govern a duplicate call. Can the index find a plausible parent for this sequence? Does the evidence justify removing the child as an independent molecule? A guarantee about the search answers only the first question.
+A singleton differs by two bases from a sequence seen several times.
+Can the search find that sequence? If it can, do the base calls justify
+joining the singleton to its family? The first answer depends on how the
+index divides the read. The second depends on the family model.
 
 ## Why the search finds a candidate
 
@@ -17,22 +20,41 @@ Block      Parent       Child
 20–29      TATGCCAGTA   TATGCCAGTA
 ```
 
-The index retrieves candidates. fqdup checks the bases before admitting an edge. A shared block alone says little in a low-complexity region. An insertion shifting the block boundaries falls outside this proof.
+The last block retrieves the parent even if the two mismatches have very
+high quality. fqdup then checks the bases. Many unrelated reads can share
+a block in a low-complexity region. An insertion can shift the remaining
+blocks and falls outside this proof. The searches below require eligible
+A, C, G and T sequences of equal length.
 
 | Search path | What the index looks up | What limits the search |
 |---|---|---|
 | Standard, uncapped | A projection of the interior sequence for each allowed orientation | Only substitutions that preserve the projection qualify |
 | Standard, capped | All six pairs of four blocks. Two substitutions leave at least two blocks intact | `--errcor-bucket-cap` can truncate a posting list and lose an eligible match |
 | `auto` and `capture` | Three blocks for up to two substitutions, for lengths of at least 30 | A singleton child needs a founder with multiple copies |
-| `oriented` and `guarded` | One-substitution neighbors, then four blocks for isolated singletons up to distance three | Orientation, sequence context and subsequent evidence checks restrict the edges |
+| `oriented` and `guarded` | One-substitution neighbors from 21 bases, then four blocks for isolated singletons from 30 bases | Rescue considers up to three substitutions and stops after 4,096 posting visits |
 
 The standard projection maps A and T to one class and C and G to the other. The allowed A↔T and C↔G substitutions preserve every projected bit. One lookup per orientation suffices for the projected search. The [standard correction derivation](PCR-Error-Correction.md) explains the interior mask, the distance bound and the parent test.
 
-The three-block search counts a candidate once, at its first matching block. The oriented search can use a prefix of each block as a key. Shorter keys increase the number of candidates to verify while retaining every exact block match. The oriented model also checks 21-base contexts observed at other fragment lengths for evidence of a recurring allele.
+The three-block search counts each candidate once per orientation, at
+its first matching block. For singleton rescue, `oriented` and `guarded`
+use the first 32 bases of each block, or the whole block if shorter.
+Every exact block match shares that prefix. A common prefix can also
+retrieve many unsuitable sequences. The 4,097th visit cancels rescue for
+that singleton, even if an earlier hit looked promising. Repeated hits
+and hits that fail the distance check both consume the budget.
+
+The oriented model checks 21-base contexts at other fragment lengths
+for evidence of a recurring allele. It can therefore separate variants
+even when a chain of one-base changes connects them.
 
 ## Comparing a singleton with a founder
 
-The following calculation applies to `auto` and `capture`. Let $\mathrm{x}$ be a singleton, $\mathrm{y}$ a possible founder, $\mathrm{L}$ their common length and $\mathrm{e_j}$ the error probability from the child's quality at position $\mathrm{j}$. Under a symmetric substitution model the odds of one specific wrong call relative to a correct call are
+In `auto` and `capture`, a founder is a sequence group with at least two
+copies. Let $\mathrm{x}$ be a singleton, $\mathrm{y}$ a possible founder and
+$\mathrm{L}$ their common length. For child quality $\mathrm{Q_j}$ use
+$\mathrm{e_j=\min(0.75,10^{-Q_j/10})}$. The cap makes a random call
+uninformative. Under a symmetric substitution model the odds of one
+specific wrong call relative to a correct call are
 
 $$
 \mathrm{t_j=\frac{e_j}{3(1-e_j)}, \qquad
@@ -41,16 +63,19 @@ $$
 
 $\mathrm{R_y}$ compares the founder to a template identical to the child. One mismatch at Q10 contributes about 0.037. At Q30 it contributes about 0.000334. High-quality disagreements are much harder to explain as errors.
 
-A second calculation asks whether one or two genuine differences could explain the data. Averaging over the three alternative bases at a site gives
+Now allow a genuine change to the founder at one site. Average over the
+three possible alternative template bases and divide by the likelihood
+under the unchanged founder. At a matching site all three alternatives
+would require a call error. At a mismatch one alternative would explain
+the observed base exactly. The resulting ratios are
 
 $$
-\mathrm{a_j=\begin{cases}
-\mathrm{t_j} & \mathrm{x_j=y_j},\\
-\mathrm{(3-e_j)/(3e_j)} & \mathrm{x_j\ne y_j}.
-\end{cases}}
+\mathrm{a_j=t_j\quad\mathrm{if}\quad x_j=y_j,\qquad
+a_j=\frac{3-e_j}{3e_j}\quad\mathrm{if}\quad x_j\ne y_j.}
 $$
 
-The stronger of the one-site and two-site alternatives has relative likelihood
+Average over all possible single sites and then over all distinct pairs
+of sites. The stronger alternative has relative likelihood
 
 $$
 \mathrm{V=\max\left(\frac{\sum_j a_j}{L},
@@ -59,13 +84,19 @@ $$
 
 The pair sum needs one pass. Before adding $\mathrm{a_j}$ to the running sum, multiply it by the sum of earlier terms and add that product to the pair sum. All terms are nonnegative, so the first alternative can rule out attachment as soon as its sum reaches $\mathrm{L}$.
 
-Only one candidate may have adequate support. It must have $\mathrm{V<1}$, win the relative likelihood comparison and satisfy
+Exactly one candidate must pass the composition and substitution checks
+with $\mathrm{V<1}$. It must also have the highest $\mathrm{R_y}$ and beat
+the runner-up by the following margin
 
 $$
 \mathrm{R_{\mathrm{best}}(1-V)>R_{\mathrm{second}}.}
 $$
 
-Even a rival that fails another screen can narrow the margin. Substitution chemistry also matters. The search excludes transition explanations here and requires extra evidence for oxidation-like differences.
+For example, if $\mathrm{V=0.8}$, the winner must have more than five
+times the runner-up's likelihood. A rival that fails a later screen can
+still narrow this margin. Transitions cannot support attachment. A link
+with a G↔T or C↔A change needs another accepted child of the same founder
+without either change and with no shared mismatch positions.
 
 ## Why composition matters
 
@@ -76,7 +107,16 @@ $$
 \qquad B_d=\sum_{r=0}^{d}\binom{L}{r}3^r.}
 $$
 
-For $\mathrm{T}$ possible same-length comparisons including allowed orientations, both strings must satisfy $\mathrm{H\geq\log(TB_d/0.01)}$. This screens chance neighbors under a composition-preserving null. Repeated genomic sequence can violate that null. Passing the screen cannot establish molecular identity.
+Count every unordered pair of eligible groups of the same length across
+all lengths of at least 30 bases. Double that total if reverse complements
+are allowed. This gives the run-wide comparison count $\mathrm{T}$. For
+example, three groups of length 40 and two of length 50 give four pairs,
+or eight comparisons with both orientations.
+
+For an observed distance $\mathrm{d}$ of one or two, both strings must
+satisfy $\mathrm{H\geq\log(T\times B_d/0.01)}$. This screens chance
+neighbors under a model that permutes bases while preserving composition.
+Genomic repeats can violate that assumption.
 
 ## Capture and recurrent variants
 
@@ -88,19 +128,30 @@ $$
 \right\rfloor.}
 $$
 
-A difference with $\mathrm{a_j-1\geq D}$ vetoes the attachment. The model also checks local recurrence. A veto retains the candidate as a separate observation. Neither abundance nor a shared endpoint alone identifies a PCR copy.
+A difference with $\mathrm{a_j-1\geq D}$ keeps the singleton separate.
+The same applies if another sequence within one or two substitutions of
+the founder carries the same alternate base at the same position. That
+second sequence can provide corroboration even if it never joins the family.
 
 ## What the original mates can establish
 
-The `guarded` path revisits proposed links using [evidence from merge](Derep.md#protecting-rare-changes-with-the-original-reads). Let $\mathrm{N}$ be the family size before revision and $\mathrm{L}$ the fragment length. At a differing site covered by both mates, the guard compares conservative whole bits of concordant support $\mathrm{b}$ with the number of opportunities for a change.
+The `guarded` model checks oriented families against [saved or raw mate evidence](Derep.md#protecting-rare-changes-with-the-original-reads).
+Let $\mathrm{N}$ be the family size before revision and $\mathrm{L}$ the
+fragment length. At a differing site covered by both mates, the guard
+uses the strongest concordant support among the child copies, measured
+in whole bits $\mathrm{b}$. It vetoes the join when
 
 $$
-\mathrm{2^b>3LN}
+\mathrm{2^b>3\times L\times N.}
 $$
 
 For $\mathrm{L=60}$ and $\mathrm{N=10}$, the threshold is 1,800. Ten bits are insufficient. Eleven bits veto the link. A disagreement between mates cannot provide this concordant support.
 
-When all differences have single coverage, let $\mathrm{k}$ count child copies, $\mathrm{d}$ count differences and $\mathrm{S}$ sum the whole bits of support. An observation contributes a discretized version of $\mathrm{\log_2(3(1-e)/e)}$. The guard uses a stricter multiplicity penalty
+When only one mate covers each differing site, let $\mathrm{k}$ count
+child copies and $\mathrm{d}$ count differences. Each observation contributes
+$\mathrm{\lfloor\log_2(3(1-e)/e)\rfloor}$ bits for error probability
+$\mathrm{e}$. The stored sum saturates at 127 bits per site. Let $\mathrm{S}$
+sum those site scores. The guard applies a stricter test for a veto
 
 $$
 \mathrm{S>\log_2\left[k(k+1)d(d+1)3^d

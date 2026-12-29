@@ -1,6 +1,6 @@
 # fqdup gen
 
-`fqdup gen` generates independent single reads with known damage labels. Use it to check a profile or the effect of a library setting. It does not simulate capture enrichment, paired overlap or the genealogy of a PCR family.
+Use `fqdup gen` to check how a profile responds to a known mixture of simulated reads. Each read is independent. The simulation omits paired overlap, capture enrichment and shared PCR ancestry.
 
 ```bash
 fqdup gen -o sim.fq.gz -n 10000 --seed 17
@@ -9,22 +9,16 @@ fqdup profile -i sim.fq.gz -o simulated
 
 ## Generating a read
 
-The generator draws independent reads at a fixed length and GC content, split into an "ancient"
-and a "modern" class (`--f-damaged` sets the ancient fraction), then applies
-three independent damage channels to the ancient reads plus background
-substitution noise to all reads.
+The generator first assigns the read to the ancient class with probability `--f-damaged`. It then draws each base independently using `--gc`. Read length is fixed, but the observed GC fraction varies among reads.
 
-- **Channel A — deamination**: 5' C→T, exponential decay from position 0
-  (amplitude `--dmg5-max`, rate `--dmg5-lambda`). For `ds` libraries also 3'
-  G→A with its own amplitude/rate; for `ss` libraries additionally 3' C→T.
-- **Channel D — 8-oxoG**: uniform per-position G→T transversion probability
-  (`--oxog`), independent of read position.
-- **Channel E — depurination**: with probability `--depur`, a pyrimidine
-  (C/T) at position 0 of an ancient read is replaced by a purine (A or G,
-  drawn in proportion to base composition).
+The header records this initial draw as `@SYN:<index>:damaged` or `@SYN:<index>:undamaged`. For example, an ancient read can carry the `damaged` label even if none of its bases change. A modern read can still acquire a background substitution.
 
-Every read's header records its ground-truth class:
-`@SYN:<index>:damaged` or `@SYN:<index>:undamaged`.
+The order of the draws matters when two processes can change the same base.
+
+1. **Depurination (channel E).** At position zero of an ancient read, `--depur` gives the probability of replacing C or T with a purine. The relative frequencies of A and G determine which purine is drawn.
+2. **Background substitutions.** At each C or G in either class, the generator first tries C→T or G→A. Once a substitution succeeds, processing moves to the next base.
+3. **Deamination (channel A).** On ancient reads, both `ds` and `ss` allow 5′ C→T and 3′ G→A. For `ss`, a C that survives the 5′ draw also gets a 3′ C→T draw. Each probability decays exponentially with distance from its end, starting at the specified amplitude at position zero.
+4. **8-oxoG (channel D).** Each remaining G in an ancient read has probability `--oxog` of changing to T. Increasing G→A therefore leaves fewer sites available for G→T.
 
 ## CLI flags
 
@@ -36,7 +30,7 @@ Every read's header records its ground-truth class:
 | `--read-len N` | Fixed read length | 60 |
 | `--gc FLOAT` | GC content fraction | 0.45 |
 | `--f-damaged FLOAT` | Fraction of reads drawn as "ancient" | 0.70 |
-| `--lib-type ds\|ss` | Library type; gates 3' C→T and default `--dmg3-ct-max` | ds |
+| `--lib-type ds\|ss` | Enables the additional 3′ C→T draw for `ss` | ds |
 | `--dmg5-max FLOAT` | 5' C→T amplitude at position 0 | 0.18 |
 | `--dmg5-lambda FLOAT` | 5' C→T decay rate | 0.35 |
 | `--dmg3-ga-max FLOAT` | 3' G→A amplitude | `--dmg5-max` |
@@ -49,14 +43,8 @@ Every read's header records its ground-truth class:
 | `--bg-ga FLOAT` | Background G→A rate, all reads, all positions | 0.001 |
 | `--q-score N` | Constant Phred quality written for every base | 40 |
 
-Validation: `--read-len` must be ≥1, `--q-score` in `[0,93]`, all
-probability flags (`--gc`, `--f-damaged`, `--bg-ct`, `--bg-ga`, `--oxog`,
-`--depur`, `--dmg5-max`, and any explicitly-set `--dmg3-*-max`) in `[0,1]`,
-and all resolved lambda rates `>0`.
+Use a read length of at least 1, a Phred score from 0 to 93 and probabilities from 0 to 1. Resolved decay rates must be positive. Negative values for the 3′ amplitudes and decay rates select their automatic defaults.
 
 ## Input / output
 
-No input file — sequence and damage are drawn from the seeded PRNG. Output
-is a single FASTQ file (gzip level 6 if `-o` ends in `.gz`, plain text
-otherwise); a one-line run summary (fraction damaged, library type, damage
-parameters) is printed to stdout on completion.
+The seeded generator needs no input file. A `.gz` output name selects gzip level 6. Other names produce plain FASTQ. The summary on standard output reports the requested ancient fraction, library type and damage settings. Count the header labels to measure the fraction actually drawn.

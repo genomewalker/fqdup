@@ -2,62 +2,71 @@
 
 [Profile the library](Damage.md) · [Joint evidence](#joint-evidence) · [Model files](#model-files)
 
-`fqdup split` partitions reads by evidence of terminal damage. A read from an ancient molecule can have no informative terminal bases. Keep the unresolved records when estimating how much of the library the classifier could evaluate.
+`fqdup split` partitions reads by evidence of terminal damage. An ancient fragment can have no informative bases at either end. Keep the unresolved reads so you can report how much of the library the classifier could evaluate.
 
 ## Preview and separate
 
-Run both commands on the same input. Choose fresh output directories.
+Run `profile` first and inspect `preview/report.json` before writing any FASTQ files. If the preparation is known, give both commands the same `--library-type ds` or `--library-type ss`. Use the same input and fresh output directories.
 
 ```bash
 fqdup profile -i dedup.fq.gz -o preview
 fqdup split -i dedup.fq.gz -o separated
 ```
 
-Read `preview/report.json` first. If you know the preparation, supply the same `--library-type ds` or `--library-type ss` to both commands. The library type determines which patterns the classifier looks for at each end.
-
-| File in `separated/` | Meaning |
+| File in `separated/` | What it contains |
 |---|---|
-| `selected.fq.gz` | Reads satisfying the selection rule |
-| `remainder.fq.gz` | Reads evaluated and retained outside the selected set |
+| `selected.fq.gz` | Reads that satisfied the selection rule |
+| `remainder.fq.gz` | Reads assigned to the remainder by that rule |
 | `unresolved.fq.gz` | Reads for which the method abstained |
-| `report.json` | Decision and counts for the run |
+| `report.json` | The decision and counts for this run |
 
-The three FASTQ counts should add up to the input count. If the library cannot be classified, all reads can be unresolved. Report that count separately. Treating every unselected read as modern would bias the estimate.
+Check that the three FASTQ counts sum to the input count. If 120 of 1,000 reads are selected and 400 are unresolved, the selected reads account for 12% of the input and 20% of the 600 classified reads. State which denominator you used. Neither percentage estimates the age of the remaining molecules. If the preparation cannot be resolved, all reads can be unresolved and the second percentage is undefined.
 
 ## Joint evidence
 
-For merged, deduplicated fragments with a known preparation, the optional joint method looks for other fragments that establish the precursor base. The following example uses a double-stranded library.
+For merged, deduplicated fragments with a known preparation, `--joint-split` uses overlaps with other reads to infer the base before a possible substitution. For example, a terminal T in the query is more informative when every qualifying overlapping read carries C at that site. These supporting reads are called witnesses.
 
 ```bash
+fqdup profile -i dedup.fq.gz -o joint-preview --joint-split --library-type ds
 fqdup split -i dedup.fq.gz -o joint --joint-split --library-type ds
 ```
 
-The implementation accepts up to one million query fragments and 100 million query bases. It fits the signal in five folds so a query does not determine its own calibration.
+The input limit is 1,000,000 query fragments and 100,000,000 query bases. The model scores eligible fragments of 30–1,000 bases. It divides the data into five folds. For each held-out fold, two other folds estimate interior frequencies and two fit the end patterns.
 
-1. For a test in the first five terminal positions, look immediately inward for an exact 16-base seed with qualities of at least Q20. Discard overly repetitive seeds with more than 64 occurrences.
-2. Check the surrounding sequence. Require 19 usable positions including the tested site and unanimous precursor support from compatible witnesses at Q30 or better at that site.
-3. Estimate background mismatches at internal offsets 9–13. The pooled end excess must reach four standard errors. At the fifth position, the signal must have fallen to at most half the positive peak.
-4. Compare the fold-averaged local intensity $\mathrm{q}$ with the peak $\mathrm{q_{\max}}$ and the smoothed control mismatch rate $\mathrm{b}$.
+1. **Find an overlap.** Count inward from zero. The terminal test covers offsets 0–4 and uses one exact 16-base seed at offsets 5–20. The internal control covers 9–13 with its seed at 14–29. Seed bases require Q20 or better. A seed is excluded if it has more than 64 query occurrences or more than 64 witness occurrences.
+2. **Check the site.** Require at least 19 usable positions including the tested site. Both query and witness bases there must reach Q30. Qualifying witnesses must agree on the precursor. In the shared interior, one mismatch is allowed only with at least 31 exact matches.
+3. **Check each end.** The terminal mismatch rate must exceed the internal rate by at least four pooled standard errors. The fitted curve averaged across folds must have a positive peak at offset 0 and fall to at most half that peak by offset 4.
+4. **Evaluate the mismatch.** Use the fit for the query’s held-out fold to obtain the local intensity $\mathrm{q}$ and its end-specific peak $\mathrm{q_{\max}}$. The control rate $\mathrm{b}$ depends on the end and whether at least 24 positions outside the site support the match. Each group’s rate is smoothed toward the pooled rate for that end.
 
 $$
-\mathrm{q\geq\max\left(\frac{q_{\max}}4,\ 4(1-q)b\right).}
+\mathrm{q\geq\max\left(\frac{q_{\max}}{4}, 4\times(1-q)\times b\right).}
 $$
 
-For $\mathrm{b=0.01}$, the second term requires $\mathrm{q\geq 0.04/1.04}$, or about 3.85%. A peak of 20% raises the actual requirement to 5%. An informative site must clear both conditions.
+With $\mathrm{b=0.01}$, the second condition gives $\mathrm{q\geq 0.04/1.04}$, about 3.85%. A peak of 20% raises the requirement to 5%. A mismatch at 4% therefore fails even though it clears the background condition.
 
-A separate `--witness-fastq` supplies additional evidence for recovery. Account for `recovered.fq.gz` separately when using this mode. See the [joint split specification](https://github.com/genomewalker/fqdup/blob/v2.3.0/JOINT_SPLIT.md) for the controls and output accounting.
+One qualifying mismatch selects the read. Assignment to the remainder requires both ends to pass the library checks and either no candidate product bases or witness agreement with every such base. Other reads stay unresolved.
+
+### Recovery with additional witnesses
+
+Use `--witness-fastq other.fq.gz` when you have additional merged reads from the same specimen, extract, treatment and preparation. Supply the option to both commands. The extra reads supply evidence only. They never enter the fitted model or output FASTQ files.
+
+The second pass can recover an unresolved query with two qualifying sites, or one qualifying outermost site supported by at least two records at different inward offsets. Count `recovered.fq.gz` as a fourth partition of the original queries. Keep the primary selections separate so you can see how much the extra evidence contributed. The [joint split specification](https://github.com/genomewalker/fqdup/blob/v2.3.0/JOINT_SPLIT.md) gives the witness limits and filtering rules.
 
 ## Model files
 
-The explicit-output interface supports `--out-damaged`, `--out-undamaged` and `--out-unresolved`. Use `--model-bin` when reusing a fitted model and keep its corresponding `--damage-json` and input provenance together. Check the model and library match before interpreting the calls.
+Use `-o DIR` to reproduce the profile preview. Naming `--out-damaged`, `--out-undamaged` and `--out-unresolved` invokes the legacy classifier, which can make different assignments. Supply an unresolved destination so the run can preserve reads if the fraction cannot be estimated.
 
-In the detected-signal likelihood path, the log likelihood ratio compares the read under damaged and background models. With prior damaged fraction $\mathrm{\text{π}}$, a posterior log-odds threshold $\mathrm{\text{τ}}$ implies
+To reuse a fit with that classifier, pass **one** model input. `--model-bin` reads the full model from `profile --model-bin-out`. `--damage-json` reads the scalar model from `profile --damage-json-out`. Keep the originating read set with the model. By default, split checks the input digest and rejects a mismatch.
+
+For a read $\mathrm{x}$, the likelihood ratio measures how strongly its sequence favors the damaged model over background. Let $\mathrm{\pi}$ be the prior damaged fraction used for scoring and $\mathrm{\tau}$ the posterior log-odds threshold set by `--split-threshold`. The rule is
 
 $$
 \mathrm{\log\frac{P(x\mid\mathrm{damaged})}{P(x\mid\mathrm{background})}
-\geq \text{τ}-\log\frac{\text{π}}{1-\text{π}}.}
+\geq \tau-\log\frac{\pi}{1-\pi}.}
 $$
 
-Lower prior abundance requires stronger read evidence. The low-abundance ranking path instead selects from the upper tail of the score distribution. A rank in that tail is specific to the fitted library.
+At the default $\mathrm{\tau=0}$, a prior of 0.10 requires a likelihood ratio of at least 9. At a prior of 0.50, a ratio of 1 suffices.
+
+For `LOW_ABUNDANCE`, the classifier ranks the $\mathrm{N}$ eligible reads by score and selects the top $\mathrm{\lfloor\pi\times N\rfloor}$. Ties at the cutoff are resolved in input order. A nonzero `--split-threshold` is incompatible with this rule.
 
 [Return to the tutorial](Shotgun-and-capture.md) · [All commands](Usage.md)

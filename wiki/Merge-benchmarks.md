@@ -2,7 +2,7 @@
 
 [Run fqdup merge](Merge.md) · [How it works](Merge-algorithm.md) · [Per-library counts](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/evidence/scores.tsv)
 
-[Independent holdout](#independent-holdout-m) · [Speed and memory](#speed-and-memory) · [Reproduce the comparison](#check-the-numbers)
+[Independent holdout](#independent-holdout-m) · [December timings](#real-libraries-10-million-pairs-each) · [Earlier timings](#speed-and-memory) · [Check the numbers](#check-the-numbers)
 
 ## Retest on 27 December 2026
 
@@ -11,11 +11,12 @@ with 349,033 exact merges, 3,044 ahead of SeqPrep. It made no false
 joins or wrong-length merges. Across all output channels it had the
 lowest wrong-only rate at 558.40 per million covered positions.
 
-PEAR default missed 101 fewer targets and made 252 false joins. Both
-leeHom versions missed 85 fewer and made two false joins each. They
-omitted 604 positions compared with fqdup's 1,000,593. Their wrong-only
-rates exceeded 2,150 per million. Trimming can remove both correct and
-incorrect bases. The [profile settings](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/profiles.tsv)
+If you need to preserve fragment ends, look at omissions as well as
+exact merges. Each leeHom version omitted only 604 positions compared
+with 1,000,593 for fqdup. Both missed 85 fewer targets than fqdup and
+made two false joins each. Their wrong-only rates exceeded 2,150 per
+million covered positions. PEAR default missed 101 fewer targets than
+fqdup and made 252 false joins. The [profile settings](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/profiles.tsv)
 show which methods trim ends. See [position accounting](#base-retention-and-error)
 for definitions.
 
@@ -25,6 +26,13 @@ We reran all 19 competitor configurations against Balanced Ends
 contains the commands, checksums and runtime recovery for leeHom 1.3.1.
 The F jobs ran on a busy shared host. Use the separate 10-million-pair
 test to compare throughput.
+
+A missed target can still yield two useful mates. Read the
+[fragment counts](#fragment-reconstruction) alongside the
+[base errors and omissions](#base-errors-and-omissions) to see how much
+sequence survived. The [four target outcomes](#fragment-recovery)
+sum to 361,351 for every profile on F. False joins come from the
+other 38,649 pairs.
 
 <!-- begin retest -->
 ### Development panel F
@@ -118,6 +126,11 @@ Each cell shows median wall seconds (range) and peak sampled proportional memory
 | ss gzip | 5.75 (5.66–5.79) / 146 | 5.53 (5.48–5.57) / 74 | 6.21 (5.94–6.25) / 164 | 11.11 (10.81–11.85) / 161 | +5.36 s |
 <!-- end retest -->
 
+In the real-library table, the slash separates elapsed seconds from
+peak memory. Extra time uses unrounded medians. For example, on plain
+SS input the difference is 10.31109 − 4.59535 = 5.71574 seconds,
+which rounds to 5.72 seconds.
+
 On 16 physical cores, default fqdup finished 0.71 s sooner on plain
 double-stranded (DS) input and 0.35 s sooner on plain single-stranded
 (SS) input. AR3 finished 0.47 s sooner on gzipped DS and 0.22 s sooner
@@ -129,16 +142,17 @@ this retest.
 The new default ranged from 0.46 s faster to 0.16 s slower than the
 previous package. With three repeats, small differences are uncertain.
 All four FASTQ channels matched across packages, input encodings and
-evidence settings. The original serial
-`--derep-evidence` pass added 5.36–6.16 s
-and wrote 529 MB for DS and 416 MB for SS. Use it when downstream
-`derep` needs mate support and the original pairs will be unavailable.
+evidence settings. The serial `--derep-evidence` pass added 5.36–6.16 s
+and wrote 529 MB for DS and 416 MB for SS. The release uses the
+[parallel writer](#parallel-mate-evidence-writer) measured separately below.
 
 ### Parallel mate evidence writer
 
-On 10 million pairs, the parallel writer cut total elapsed time with
-`--derep-evidence` by 31–42%. Saving evidence added 1.35–1.53 s to
-the default merge. The four FASTQ files matched the previous retest.
+For `--derep-evidence` in the release package `fdffacffdcebf36f`, use
+the **Parallel** column below. On 10 million pairs, saving evidence
+added 1.35–1.53 s to the default merge. Compared with the serial writer,
+the parallel writer reduced total elapsed time by 31–42%.
+The four FASTQ files matched the previous retest.
 The serial and parallel writers produced identical evidence files for
 both libraries with plain and gzip input.
 
@@ -152,7 +166,7 @@ both libraries with plain and gzip input.
 <!-- end writer -->
 
 Each time is the median of three runs after a warm-up. Saved seconds
-are differences of unrounded medians. PSS is the largest sampled
+scratch. The parallel writer used about 42–62 MiB more than the serial writer.
 proportional memory use across the processes, excluding RAM-backed
 scratch. The parallel writer used 43–62 MiB more than the serial writer.
 
@@ -205,9 +219,9 @@ The [speed and memory measurements](#speed-and-memory) use real
 libraries. Only fqdup and AdapterRemoval 3 have directly comparable
 production timings in that experiment.
 
-The previous package `13a0b3cd9bd70204` removes local library and source paths
-from the frozen helpers. The executable code sections are unchanged.
-The results below refer to the original benchmark build `57aaa2e94653c07d`.
+The holdout scores refer to `57aaa2e94653c07d`. The December retest
+used a later package on panel F. Keep the two panels separate when
+comparing exact counts because they contain different molecules.
 
 ## Fragment recovery
 
@@ -259,10 +273,13 @@ count does not imply perfect sequence accuracy.
 
 ## Base retention and error
 
-A tool can lower its apparent error count by trimming more sequence.
-This comparison includes **merged fragments, surviving mates and
-singletons**. Count each true molecule position observed in the input
-once per pair, even when both mates cover it.
+A program can remove both correct and incorrect calls by trimming
+a low-quality tail. To see the cost, follow each molecule position
+observed in the input through the merged fragments, surviving mates and
+singletons. Count a position once per pair even when both mates cover it.
+For example, if one surviving mate has the correct base and the other
+has a substitution at the same position, the scorer records one mixed
+position.
 
 * **Correct only** and **wrong only** mean that every retained copy is
   correct or every copy is incorrect, respectively.
@@ -275,10 +292,13 @@ With $\mathrm{C}$ correct-only, $\mathrm{W}$ wrong-only and $\mathrm{M}$ mixed p
 per million covered positions is
 
 $$
-\mathrm{\mathrm{wrong\text{-}only\ ppm}=10^6\,\frac{W}{C+W+M}.}
+\mathrm{\mathrm{wrong\text{-}only\ ppm}=10^6 \times \frac{W}{C+W+M}.}
 $$
 
-Omissions are outside that denominator. Rows follow the fragment ranking.
+For fqdup the denominator is 35,163,290 + 20,035 + 28 = 35,183,353
+covered positions. The 983,053 omitted positions contribute to neither
+the numerator nor the denominator. This is why a low rate alone cannot
+tell you how much usable sequence survived. Rows follow the fragment ranking.
 
 | Profile | Correct only | Wrong only | Wrong-only ppm | Mixed | Omitted | Adapter |
 |---|---:|---:|---:|---:|---:|---:|
@@ -313,8 +333,9 @@ fewer wrong-only positions. If retaining both ends matters, consider
 both counts alongside terminal damage profiles.
 
 **Placement rules.** A correct-length merge maps directly to the target.
-A false or wrong-length merge receives no coordinate credit. For
-unmerged reads the scorer uses reported spans or a unique occurrence in
+For a false or wrong-length merge the scorer leaves every input molecule
+position for that pair uncovered. Those positions count as omissions.
+For unmerged reads the scorer uses reported spans or a unique occurrence in
 the original mate. For the two correction profiles with fixed starts,
 it uses the known start rather than choosing a placement by agreement
 with truth. Ambiguous placement excluded nine AR3 Mott 0.01 pairs from
@@ -337,11 +358,12 @@ from the control, with negative values indicating fewer positions.
 | M-L3 | SS, untreated | 90,152 | 86,977 | 815 | 5,943 | 491,771 | +6 | −70,684 |
 | M-L4 | DS, untreated | 90,767 | 88,271 | 736 | 3,342 | 30,010 | −61 | −2,291 |
 
-Against the earlier fqdup control, the holdout candidate recovered **one**
-additional exact fragment. Most of the gain came from unmerged sequence.
-It omitted 89,485 fewer positions and had 305 fewer wrong-only positions.
-L3 accounted for 70,684 fewer omissions but had six more wrong-only
-positions. Its wrong-only rate fell because coverage increased.
+The candidate recovered one additional exact fragment compared with the
+control. The larger change was in base retention. Across all four
+libraries it omitted 89,485 fewer positions and had 305 fewer wrong-only
+positions. M-L3 accounted for 70,684 of the recovered positions.
+Its wrong-only count rose from 5,937 to 5,943, yet its rate fell from
+695.81 to 690.79 per million because more positions had coverage.
 
 This was a new draw from familiar simulation profiles. The model and
 settings were fixed before generation. The simulator checks covered
@@ -373,11 +395,15 @@ the process tree in MiB.
 | DS, gzip | 7.25 (7.18–7.31) | 8.41 (8.39–8.79) | 13.8% | 163.6 | 80.3 |
 | SS, gzip | 7.45 (7.15–7.73) | 8.33 (8.17–8.93) | 10.6% | 160.0 | 73.8 |
 
-In this earlier experiment, fqdup had a shorter median in each comparison and used roughly twice
-the process memory. The plain DS timing ranges overlap. PSS excludes
-unmapped scratch files, so it understates the total RAM needed on tmpfs.
-Real reads have no known target sequences here. These timings cannot
-establish accuracy or rank the other programs by speed.
+In this earlier experiment, fqdup had the shorter median time in all
+four comparisons and used roughly twice the process memory. The plain
+DS timing ranges overlap. In the [December retest](#real-libraries-10-million-pairs-each),
+AR3 was faster on gzip input. Use the rows closest to your input format
+and measure your own libraries before allocating compute time.
+
+PSS excludes unmapped scratch files, so it understates the total RAM
+needed on tmpfs. The real reads have no known target sequences here.
+These timings cannot establish accuracy or rank the other programs by speed.
 
 ## Programs and settings
 
@@ -427,6 +453,8 @@ cd benchmarks/merge/holdout-m
 ruby tables.rb | diff -u RESULTS.md -
 ```
 
+An empty diff means the regenerated tables match the archive.
+
 The [protocol](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/protocol/protocol.md) specifies
 the acceptance criteria against the earlier control. The
 [tool commands](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/protocol/predict),
@@ -437,10 +465,16 @@ the simulator, quality profiles, pinned tools and input reads.
 
 ## Historical comparison on development panel F
 
-This earlier comparison used a previous fqdup build and different simulated
-reads. Compare the 20 profiles below only with one another. Of 400,000
-pairs, 361,351 had a merge target. Time is the sum of four per-library
-medians, including startup. Peak memory is the largest observed RSS.
+The December retest reused these four F libraries. The independent
+holdout M used different simulated reads. Here the earlier fqdup build
+`d4a7c0195e08f13e` recovered 349,021 fragments exactly, 12 fewer than
+in the retest. The [run record](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/README.md)
+also documents an 11-fragment difference for leeHom 1.2.15, which ran
+without a fixed seed.
+
+Of 400,000 pairs, 361,351 had a merge target. Time sums four per-library
+medians including startup. Peak memory is the largest observed RSS.
+Compare timings within this table because host load varied between runs.
 
 <!-- begin merge table -->
 | Rank | Profile | Exact merges | Missed | False | Wrong-only ppm | Seconds | Peak MiB |

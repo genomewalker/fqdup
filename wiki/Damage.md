@@ -1,12 +1,14 @@
 # fqdup profile
 
-`fqdup profile` measures terminal composition without a reference genome. Run it on one physical library. Compare the ends to the interior before interpreting a high terminal T frequency as evidence of damage.
+Run `fqdup profile` on one physical library at a time. If the first base is often T, the first question is how often T occurs farther inside the same fragments. A terminal excess that fades over several bases merits a closer look. A spike confined to the first base is a reason to check adapter sequence and preparation before choosing a mask.
 
 ```bash
 fqdup profile -i merged.fq.gz -o preview
 ```
 
-Open `preview/profile.html` for the plots. Use `preview/profile.json` for estimates and `preview/report.json` for the [split](Split.md) preview. To export selected tables instead, use explicit destinations.
+Open `preview/profile.html` to inspect the curves. The estimates are in `preview/profile.json`. Read `preview/report.json` to see how [split](Split.md) would partition these reads. Use a fresh directory for each run.
+
+For a table of counts and frequencies, name the output files explicitly. This interface also accepts [unmerged pairs](#paired-end-mode).
 
 ```bash
 fqdup profile -i merged.fq.gz \
@@ -14,288 +16,186 @@ fqdup profile -i merged.fq.gz \
     --tsv profile.tsv
 ```
 
-[Interpret a curve](#reading-a-terminal-curve) · [Paired inputs](#paired-end-mode) · [Ancient fraction](#ancient-fraction-estimation-json-only) · [Context tables](#context-resolved-damage-blocks-json-only)
+[Interpret a curve](#reading-a-terminal-curve) · [Paired inputs](#paired-end-mode) · [Damaged fraction](#ancient-fraction-estimation-json-only) · [Context tables](#context-resolved-damage-blocks-json-only)
 
 ## Options
 
+Use `-o DIR` with `-i` for a directory containing the profile and split preview. For paired input or individual exports, omit `-o` and supply the file paths you need.
 
-| Flag | Description | Default |
-|------|-------------|---------|
-| `-i FILE` | Single-end / merged input FASTQ (.gz or plain) | - |
-| `-1 FILE -2 FILE` | Paired-end raw (un-merged) reads; R1 contributes 5' counters, complement-mapped R2 contributes 3' counters | - |
-| `-p N` | Worker threads | all cores |
-| `--library-type auto\|ds\|ss` | Library type for 3'-end interpretation | auto |
-| `--mask-threshold FLOAT` | Mask positions where excess P(deam) > T | 0.05 |
-| `--tsv FILE` | Write per-position frequency table as TSV | - |
-| `--json FILE` | Write the full damage profile as JSON | - |
-| `--json-level summary\|standard\|full` | JSON output verbosity | standard |
-| `--html FILE` | Write an interactive damage report as self-contained HTML | - |
-| `--count-table-json FILE` | Write Layer-0 stop-channel count tables as JSONL | - |
-| `--length-bins SPEC` | Length-stratified damage: `auto`, `N` (quantile bins), or `e1,e2,...` (explicit edges) | off |
-| `--adapter-scan-reads N` | Reads sampled (single-threaded) for adapter-stub detection | 1000000 (0=all) |
-| `--damage-json-out FILE` | Write the scalar damage model for `fqdup split --damage-json` | - |
-| `--model-bin-out FILE` | Write the full split model (binary) for `fqdup split --model-bin` | - |
-| `--subst-in FILE` | Load an external `.bsubst` count file (repeatable) | - |
-| `--no-oxog` | Disable the 8-oxoG oxidative-damage channel (merged/`-i` input only) | oxoG on |
-
----
+| Flag | Use | Default |
+|---|---|---|
+| `-i FILE` | Single-end or merged FASTQ, plain or gzip | Required for directory output |
+| `-1 FILE -2 FILE` | Unmerged R1 and R2 FASTQ files | — |
+| `-p N` | Worker threads | Available hardware threads, capped at 8 for the simple command |
+| `--library-type auto\|ds\|ss` | Interpret the 3′ end according to the preparation | `auto` |
+| `--mask-threshold FLOAT` | Minimum excess for masking, strictly between 0 and 1 | 0.05 |
+| `--tsv FILE` | Export per-position frequencies and denominators | — |
+| `--json FILE` | Export the profile | — |
+| `--json-level summary\|standard\|full` | Requested JSON detail level | `standard` |
+| `--html FILE` | Write a self-contained HTML report | — |
+| `--count-table-json FILE` | Write stop-channel count tables as JSON Lines | — |
+| `--length-bins SPEC` | Use `auto`, `off`, a number of quantile bins or comma-separated edges | `auto` |
+| `--adapter-scan-reads N` | Sample reads for adapter detection, with 0 for all reads | 1,000,000 |
+| `--damage-json-out FILE` | Export the scalar model for `split --damage-json` | — |
+| `--model-bin-out FILE` | Export the full model for `split --model-bin` | — |
+| `--subst-in FILE` | Load external `.bsubst` counts, repeatable | — |
+| `--no-oxog` | Disable the additional 8-oxoG analysis on merged input | On for merged input |
 
 ## Reading a terminal curve
 
-Let $\mathrm{j=0}$ denote the terminal base and count inward. Among reads covering the position, the 5′ statistic is
+Count inward from the terminal base at $\mathrm{j=0}$. Let $\mathrm{T_j}$ and $\mathrm{C_j}$ count observations of T and C at that offset from the 5′ end. The observed fraction is
 
 $$
 \mathrm{f_5(j)=\frac{T_j}{C_j+T_j}.}
 $$
 
-If there are 60 T and 40 C observations, $\mathrm{f_5=0.60}$. A background frequency of 0.48 leaves an excess of 0.12. This is a difference of 12 percentage points. The true precursor base is unknown, so 60% is not the fraction of cytosines that deaminated.
+With 60 T and 40 C observations, $\mathrm{f_5(0)=0.60}$. Against a background of 0.48, the excess is 0.12, or 12 percentage points. The FASTQ records tell us which bases were sequenced. They cannot tell us how many of those 60 T bases were originally C.
 
-An exponential curve describes how a terminal excess fades with distance. With background $\mathrm{b}$, initial amplitude $\mathrm{A}$ and positive decay rate $\mathrm{\text{λ}}$,
+An exponential curve describes how that excess can fade. Let $\mathrm{b}$ be the background frequency, $\mathrm{A}$ the initial excess and $\mathrm{\lambda}$ the positive decay rate per base. The half-distance is the number of bases over which the excess halves.
 
 $$
-\mathrm{f(j)=b+A\exp(-\text{λ} j),\qquad j_{1/2}=\frac{\log 2}{\text{λ}}.}
+\mathrm{f(j)=b+A\exp(-\lambda j),\qquad j_{1/2}=\frac{\log 2}{\lambda}.}
 $$
 
-An amplitude of 0.12 and a half-distance of two bases predict an excess of 0.06 at $\mathrm{j=2}$. Inspect the counts as well as the curve. Unequal read lengths, very low coverage or a recurrent terminal adapter can all change the observed fractions.
+With $\mathrm{A=0.12}$ and a half-distance of two bases, the predicted excess at $\mathrm{j=2}$ is 0.06. The predicted frequency is therefore 0.54. Check the denominator at each offset. When short fragments drop out, the reads contributing to the curve can change with distance.
 
 ### Paired-end mode
 
 ```bash
 fqdup profile -1 R1.fq.gz -2 R2.fq.gz \
-    -o paired-preview
+    --json paired.json --html paired.html
 ```
 
-R1 contributes the 5′ end. Complemented R2 contributes the 3′ end of the same fragment. Profiling each mate separately would treat both ends as 5′ observations. Check `pe_short_insert_skipped` for pairs excluded because adapter read-through could distort the end counts.
+R1 contributes the 5′ end. Complementing R2 places the other end in the same fragment orientation. Running the mates separately would treat both starts as 5′ observations. Check `library_call.bic.pe_short_insert_skipped` for pairs excluded because a short insert allowed adapter read-through.
 
 ### Library-type detection
 
-The profiler compares candidate end patterns, including a no-damage model. To interpret the reported Bayesian information criterion, let $\mathrm{k}$ count fitted parameters, $\mathrm{n}$ denote the sample size and $\mathrm{\ell}$ the fitted log likelihood.
+At the 3′ end, a double-stranded preparation (DS) is assessed through G→A enrichment and a single-stranded preparation (SS) through C→T enrichment. The profiler compares candidate patterns, including a model without damage. For $\mathrm{k}$ fitted parameters, sample size $\mathrm{n}$ and fitted log likelihood $\mathrm{\ell}$, the Bayesian information criterion is
 
 $$
-\mathrm{\mathrm{BIC}=k\log n-2\ell}
+\mathrm{\mathrm{BIC}=k\log n-2\ell.}
 $$
 
-Lower values favor a model after accounting for its additional parameters. A small gap gives little separation. Use preparation metadata where available. See [terminal masking](Damage-Aware-Deduplication.md) for the downstream effect of the 3′ channel.
+Lower values favor a model after accounting for its additional parameters. In `library_call.bic` compare `library_bic_winner_model` with `library_bic_second_model` and check `library_bic_margin`. A small gap gives little separation. If the preparation is documented, pass the same `--library-type` to profiling and splitting.
 
 ### Mask computation
 
-The mask records positions whose excess exceeds `--mask-threshold`. Inspect the per-position counts in the TSV before enabling collapse in `derep`.
+At each offset, the profiler compares each sufficiently covered end with its background. The shared `mask` is 1 if **either** excess strictly exceeds `--mask-threshold`. At the default threshold, an excess of 0.05 alone leaves the offset unmasked. An excess of 0.06 at the other end changes the mask to 1. Check both ends before enabling [terminal masking in derep](Damage-Aware-Deduplication.md).
 
 ## Output
 
 ### TSV output (`--tsv`)
 
-Each row describes the two ends at the same offset. For example, a row at position 0 with `freq5` of 0.2194 and `freq3` of 0.0521 gives the two observed fractions at the outermost base. Check `cov5` and `cov3` before comparing them. The `mask` column records the masking decision.
+Each row pairs the two ends at the same zero-based offset. At 5′, `freq5` is T/(C+T). At 3′, `freq3` is A/(A+G) for DS and T/(C+T) for SS. The corresponding denominators are `cov5` and `cov3`. The separate `freq5_gt` column uses T/(G+T) and `cov5_gt`.
 
-`freq` values are −1 when coverage at that position is below 100 reads.
+A frequency of `-1` means fewer than 100 eligible observations. Exclude that value from plots and averages. For example, 150 reads may cover an offset while only 90 have C or T there. The profiler leaves `freq5` unavailable in that row.
 
 ### Damage-context profile (JSON only)
 
-The `--json` output includes a `damage_context` block: a training-free, reference-free, alignment-free summary computed by libtaph. Six scores in `[0, 1]` (or `null` when not evaluable) plus a deterministic `dominant_process` string:
+The paths below use `schema_version` 11. In `characterization.damage_context`, start with `dominant_process` and read `interpretation` alongside the underlying `evidence`. For a strong terminal signal, check `evidence.position_0_artifact_5prime` and `evidence.fit_offset_5prime` before comparing the fitted amplitude with the outermost observed frequency.
 
-```json
-"damage_context": {
-  "method": "training_free",
-  "reference_required": false,
-  "alignment_required": false,
-  "dominant_process": "cytosine_deamination",
-  "interpretation": "terminal C->T / G->A enrichment consistent with post-mortem cytosine deamination",
-  "terminal_deamination_score": 0.87,
-  "cpg_context_score": 0.42,
-  "dipyrimidine_context_score": 0.06,
-  "oxidative_context_score": 0.03,
-  "fragmentation_context_score": 0.31,
-  "library_artifact_score": 0.04,
-  "evidence": {
-    "d_max_5": 0.193, "d_max_3": 0.040, "lambda_5": 0.246,
-    "log2_cpg_ratio": 0.38, "dipyr_contrast": 0.004,
-    "ox_gt_asymmetry": 0.012, "s_oxog_mean": 0.003,
-    "purine_enrichment_5prime": 0.021, "hex_shift_z": 1.2,
-    "adapter_clipped": false, "flag_hex_artifact": false,
-    "n_reads": 5582073
-  }
-}
+The seven scores cover terminal deamination, CpG context, dipyrimidines, oxidative context, purine enrichment at fragment ends, fragmentation and library artifacts. The purine score is `purine_endpoint_context_score`. Each ranges from 0 to 1 or is `null` when unavailable. Several can be high in the same library. The following query extracts the scores and the observations behind them.
+
+```bash
+jq '.characterization.damage_context' profile.json
 ```
-
-`dominant_process` is one of: `cytosine_deamination`, `cpg_enriched_deamination`, `dipyrimidine_biased`, `oxidative_like`, `fragmentation_bias`, `library_artifact_likely`, `low_damage`, or `none` (insufficient coverage).
 
 ### Damage-type channels (JSON only)
 
-The `--json` output also includes a `damage_types` array with one entry per channel (A through H). Each entry describes an independent damage mechanism detected reference-free from terminal trinucleotide context:
+`characterization.damage_types` contains eight entries. They use overlapping observations and different detection rules. For example, channel A sets `detected` when either terminal amplitude exceeds 0.02. Its separate `joint_model_validated` field records the joint model decision.
 
-| Channel | Name | Mechanism | Key fields |
-|---------|------|-----------|------------|
-| A | `cytosine_deamination` | Post-mortem C→T at terminal positions | `d_max_5prime`, `d_max_3prime`, `validated` |
-| B | `stop_codon_conversion` | CAA/CAG/CGA→TAA/TAG/TGA; reference-free deamination validator | `lrt_5prime`, `d_max_estimate` |
-| C | `8_oxog_top_strand` | G→T stop codons (GAA/GAG/GGA); top-strand 8-oxoguanine | `baseline_rate`, `terminal_rate`, `uniformity_ratio` |
-| D | `chargaff_gt_asymmetry` | Strand-asymmetric G→T / C→A excess; 8-oxoG cross-check | `D`, `s_gt` |
-| E | `purine_enrichment` | A/G enrichment at 5' read starts; depurination or fragmentation bias | `enrichment_5prime`, `enrichment_3prime` |
-| F | `8_oxog_complement` | C→A stop codons (TCA/TCG/TAC/TGC); bottom-strand 8-oxoguanine | `baseline_rate`, `terminal_rate`, `z_score` |
-| G | `hydantoin_oxidation` | C→G stop codons; spiroiminodihydantoin / guanidinohydantoin products | `baseline_rate`, `terminal_rate`, `z_score` |
-| H | `adenine_oxidation` | A→T stop codons (AAA/AAG/AGA); adenine oxidation or trans-lesion synthesis | `baseline_rate`, `terminal_rate`, `z_score`, `z_score_p2plus` |
-
-`detected: true` fires when the channel's z-score exceeds 3.0 (one-sided; depletion is not flagged). All eight entries are always present regardless of whether damage is detected.
-
----
+| Channel | JSON name | Observation | Fields to inspect |
+|---|---|---|---|
+| A | `cytosine_deamination` | Terminal deamination pattern | `d_max_5prime`, `d_max_3prime`, `joint_model_validated` |
+| B | `stop_codon_conversion` | CAA/CAG/CGA to TAA/TAG/TGA | `lrt_5prime`, `d_max_estimate` |
+| C | `8_oxog_top_strand` | G→T in GAA/GAG/GGA contexts | `baseline_rate`, `terminal_rate`, `uniformity_ratio` |
+| D | `chargaff_gt_asymmetry` | G→T versus C→A asymmetry, applicable to SS | `D`, `s_gt` |
+| E | `purine_enrichment` | A and G enrichment at fragment ends | `enrichment_5prime`, `enrichment_3prime` |
+| F | `8_oxog_complement` | C→A in TCA/TCG/TAC/TGC | `baseline_rate`, `terminal_rate`, `z_score` |
+| G | `cg_stop_enrichment` | C→G in TCA/TAC | `baseline_rate`, `terminal_rate`, `z_score` |
+| H | `at_stop_enrichment` | A→T in AAA/AAG/AGA | `z_score`, `z_score_p2plus` |
 
 ## Ancient fraction estimation (JSON only)
 
-The estimate is conditional on the assumed damage in the damaged component. If its expected excess is $\mathrm{d}$ and the remaining component has no excess, the mixture gives
+How much of the library carries a detectable damage signal? A simple mixture explains why the height of a terminal curve alone cannot answer this question. Suppose a fraction $\mathrm{\pi}$ of reads has expected excess $\mathrm{d}$ and the rest has zero excess. Then
 
 $$
-\mathrm{E_{\mathrm{library}}=\text{π} d.}
+\mathrm{E_{\mathrm{library}}=\pi\times d.}
 $$
 
-A measured excess of 0.03 is compatible with a fraction of 0.30 at $\mathrm{d=0.10}$ or 0.60 at $\mathrm{d=0.05}$. The observed excess alone cannot distinguish the two explanations. Interpret the estimate alongside preparation, read length, uncertainty and independent controls. Do not equate it with an independently measured contamination fraction.
+An excess of 0.03 fits both $\mathrm{0.30\times0.10}$ and $\mathrm{0.60\times0.05}$. The profiler also looks at whether signals occur together within reads. Even when that information supports a fraction estimate, the estimate describes damage. An ancient fragment can lack an informative terminal base, so subtracting the estimate from one does not give a contamination fraction.
 
 ### JSON fields
 
-```json
-"ancient_fraction": {
-  "valid": true,
-  "ancient": {
-    "fraction": 0.850,
-    "n_reads": 28249793,
-    "d_max_5prime": 0.128,
-    "d_max_5prime_fit": 0.267,
-    "lambda_5prime": 0.475,
-    "d_max_3prime": 0.125,
-    "d_max_3prime_fit": 0.0,
-    "lambda_3prime": 0.0,
-    "rate_5prime": [...],
-    "rate_3prime": [...]
-  },
-  "modern": { ... }
-}
+```bash
+jq '.characterization.verdict.damaged_fraction,
+    .channels.deamination.pi_cooccurrence,
+    .channels.mixture_model' profile.json
 ```
 
-| Field | Description |
-|-------|-------------|
-| `fraction` | Soft-EM π (posterior-weighted damaged fraction) |
-| `n_reads` | Hard-call read count (LLR > 0) |
-| `d_max_5prime` | Soft-EM d_max at 5′ terminus |
-| `d_max_5prime_fit` | WLS+IRLS exponential fit d_max on per-position rates |
-| `lambda_5prime` | Decay constant from per-fraction exponential fit |
-| `rate_5prime[15]` | Per-position T/(T+C) for reads in this fraction |
+Read `characterization.verdict.damaged_fraction.state` before quoting `pi`. The estimate uses within-read co-occurrence and is reported for `DETECTED` and `TRACE`. A `null` value means the fraction could not be quantified. Report the state and leave the fraction unknown. `channels.deamination.pi_cooccurrence` gives `estimate` and the interval bounds `ci_lo` and `ci_hi`.
 
-`d_max_3prime_fit = 0` when the 3′ fit cannot converge (e.g. DS libraries with
-pos-0 artifact and insufficient gradient across positions 1–7).
+The separate `channels.mixture_model` describes the fitted `damaged` and `non_damaged` components. Check `valid` before using it. The following fields are relative to `channels.mixture_model.damaged`.
 
----
+| Field | Interpretation |
+|---|---|
+| `fraction` | Ratio of bulk to fitted damaged-component 5′ amplitude when the fit qualifies, otherwise the fraction of hard calls |
+| `n_reads` | Count of reads with a positive log likelihood ratio |
+| `d_max_5prime` | Bulk 5′ amplitude divided by the component fraction, bounded to [0, 1] |
+| `d_max_5prime_fit` | Amplitude fitted to the component’s 5′ curve |
+| `lambda_5prime` | Fitted decay rate per base |
+| `rate_5prime` | Fifteen observed T/(C+T) fractions, starting at offset 0 |
+
+The ratio requires a finite fitted amplitude above 0.02, at least as large as the bulk amplitude, and a bulk amplitude above 0.005. The ratio is bounded to [0.01, 1]. For a positive component fraction below 0.10, division amplifies noise and the writer sets `identity_amplified` on the mixture and suppresses the derived amplitudes. A failed 3′ fit can give `d_max_3prime_fit` of `null`. Keep that distinct from an observed zero.
 
 ## Oxidative damage channels (F, G, H)
 
-`fqdup profile --json` reports three additional oxidative channels via
-libtaph's `complement_asymmetry` block. These are distinct from the
-deamination-based Channel A and the 8-oxoG uniformity check (Channel C/D):
+These channels compare terminal and interior stop-context frequencies. F measures a C→A pattern compatible with complementary-strand 8-oxoG. G and H describe observed enrichment. The substitutions alone do not identify a particular oxidation product.
 
-| Channel | Substitution | Chemistry | Key JSON field |
-|---------|-------------|-----------|----------------|
-| F | C→A | 8-oxoG on the opposite strand read as C→A | `channel_f_z` |
-| G | C→G | Further-oxidized guanine products (Gh, Sp) | `channel_g_z` |
-| H | A→T | Empirical terminal A→T enrichment (mechanism uncertain) | `channel_h_z`, `channel_h_z_p2plus` |
-
-Each channel computes a **binomial z-score** comparing the terminal
-trinucleotide-context rate (positions 0–4) to a far-interior baseline
-(pos ≥ 30; mid-read fallback). Detection threshold: `z > 3.0` (one-sided; depletion is not a damage signal).
+Read `applicable` and `detected` in `characterization.damage_types`. F, G and H are inapplicable to SS libraries. For DS, each requires a valid measurement, a pooled score above 3 and agreement in sign with the context-stratified Mantel–Haenszel score. The scores in `diagnostics.complement_asymmetry` are descriptive. Treat the threshold as a decision rule.
 
 ### Channel H detection note
 
-Channel H provides two scores:
-
-- `channel_h_z` — full terminal window (positions p0–4, where p0 = 1 if a
-  position-0 composition artifact is flagged, else 0).
-- `channel_h_z_p2plus` — restricted to positions 2–4 only; more robust
-  because position 0 carries a lower background A→T rate that dilutes the
-  signal when included.
-
-Detection fires when **either** score exceeds the threshold.
+`channel_h_z` uses terminal positions 0–4, starting at 1 if position 0 is excluded. `channel_h_z_p2plus` uses only positions 2–4. **Both must exceed 3.** A full-window score of 4.1 and a restricted score of 2.8 leave H undetected. Inspect the first two positions to see where the excess is concentrated.
 
 ### Interpreting F/G/H in context
 
-Genuine ancient oxidative damage typically co-elevates all three channels.
-A pattern of F+/G+ with H near zero is more consistent with GC-rich
-bacterial contamination (e.g. *Burkholderia*, *Pseudomonas*) driving
-trinucleotide composition asymmetry: high-GC reads carry a higher density
-of C-context trinucleotides at read termini relative to the interior,
-inflating z-scores for channels F and G without affecting A/T-context
-channel H. Extraction negative controls showing this pattern should be
-checked for known lab contaminant taxa before interpreting F/G elevation
-as oxidative aDNA signal.
-
----
+If F and G are elevated while H is weak, compare the terminal and interior counts within each context and examine extraction controls. The pattern alone cannot identify a contaminant or date the damage. For the library’s oxidation call, read `characterization.verdict.oxidation`, which uses the paired G→T and C→A contrast and reports `is_ancient_specific` as false.
 
 ## Context-resolved damage blocks (JSON only)
 
-These blocks provide finer-grained, context-specific views of damage beyond
-the scalar channel statistics above. All are computed reference-free from raw
-FASTQ and are present in every `--json` output.
-
 ### `deam_context_spectrum` — 16-channel trinucleotide C→T spectrum
 
-Reports the C→T terminal excess (terminal rate − interior rate) for each of
-the 16 N[C→T]N contexts. Channel order: `ACA ACC ACG ACT CCA CCC CCG CCT GCA GCC GCG GCT TCA TCC TCG TCT`.
+`channels.deam_context_spectrum.channels` gives the order of the 16 C-centred contexts from ACA to TCT. Use that array to label `ct_5prime_excess`, `ct_3prime_excess` and `ga_3prime_rc_excess`. Each excess is the terminal rate minus the interior rate. Reverse complementation puts the 3′ G→A observations in the same context order.
 
-| Field | Description |
-|-------|-------------|
-| `channels` | Channel labels (string[16]) in the order used by all arrays |
-| `ct_5prime_excess[16]` | 5′ terminal C→T excess per context |
-| `ct_3prime_excess[16]` | 3′ terminal C→T excess per context |
-| `ga_3prime_rc_excess[16]` | 3′ G→A reverse-complement excess (independent check) |
-| `primary_arm` | `"5prime"` or `"3prime"` — which terminus dominates |
-| `sum_positive_excess` | Scalar sum of positive 5′ entries |
+`primary_arm` identifies the comparison used for each context. SS uses `ct_3prime`. DS uses `ct_5prime_ga_3prime_mean`, the mean of the 5′ C→T and reverse-complemented 3′ G→A excesses. `sum_positive_excess` sums the positive entries of that comparison before normalization.
 
-The four CpG channels (next = G: ACG, CCG, GCG, TCG) are driven by
-5-methylcytosine deamination; the twelve non-CpG channels reflect unmethylated
-hydrolytic C→T. Comparing CpG vs non-CpG excess indicates methylation state
-of the source.
+ACG, CCG, GCG and TCG have G immediately after C. Comparing them with the other twelve contexts can reveal CpG enrichment. Inferring methylation requires independent evidence about the source and preparation.
 
-### `deam_stratified_channels` — ancient vs modern damage strata
+### Comparing deamination strata
 
-Summarises methylation and depurination signals per deamination stratum.
+For a pooled comparison across five bins, use `diagnostics.strata_summary.bins`. Each bin reports `deamination_ct`, `oxidation_gt` and `oxidation_ca`. The 5′ measurements are grouped by the larger of the 3′ G→A and C→T excesses. This keeps the 5′ observation out of the bin assignment.
 
-| Stratum | Reads selected |
-|---------|----------------|
-| `modern` | No terminal C→T at either end (stratum 0) |
-| `bulk` | All reads |
-| `ancient` | Maximum terminal C→T at both ends (stratum 4) |
+| Bin | 3′ excess |
+|---|---|
+| 0 | At most 0 |
+| 1 | Above 0 through 0.08 |
+| 2 | Above 0.08 through 0.20 |
+| 3 | Above 0.20 through 0.40 |
+| 4 | Above 0.40 |
 
-Per stratum: `n_reads`, `methylation_next_cond_logodds` (log-odds CpG-context
-enrichment among terminal C→T events; positive = methylated source),
-`depurination_index` (terminal A+G enrichment, Channel E, restricted to stratum).
+A read in bin 0 may still carry 5′ damage. Use the bin numbers when reporting results, since neither extreme establishes the age of a fragment.
 
-### `trinuc_spectrum_by_deam` — raw trinucleotide counts per stratum
+### Trinucleotide rates
 
-Raw context counts underlying `deam_context_spectrum`, split by deamination
-stratum. Shape: `[n_strata][64]` (64 = all trinucleotide contexts, indexed as
-`prev×16 + mid×4 + next`). Four arrays: `tri_5prime_terminal`,
-`tri_5prime_interior`, `tri_3prime_terminal`, `tri_3prime_interior`. Used to
-compute per-stratum excess rates for any context without EM.
+`diagnostics.trinuc_damage_rates` gives terminal and interior rates by context. Compare `ct_5prime` with `gt_5prime` using the corresponding denominators. An apparently large excess supported by a handful of observations warrants checking the counts before comparing libraries.
 
 ### `damage_channel_stats` — per-channel terminal/interior summary
 
-Reports terminal excess, interior fraction, exponential decay constant, and
-strand-balance (`coupled_balance`) for all 12 substitution channels at both
-5′ and 3′ ends. Useful for detecting terminal G→T enrichment relative to C→T:
-a `coupled_balance` ≫ 1 for the GT channel indicates a strand-asymmetric OxoG
-library-prep artefact (Costello 2013); values near 1 support in-situ oxidation.
+`diagnostics.damage_channel_stats` summarizes the 12 substitution directions at each end. For G→T, `coupled_balance` divides the decrease in G frequency from interior to terminus by the increase in T frequency at that same end. A drop of 0.04 and a rise of 0.02 give a balance of 2. The ratio is undefined if either change is nonpositive or either region lacks observations. It cannot distinguish oxidation during preparation from earlier damage.
 
 ### `tetranuc_damage_rates` — 4-mer C→T and G→T context rates
 
-Extends to 4-mer resolution (prev + central + next1 + next2). Four keys:
-`ct_5prime`, `gt_5prime`, `ct_5prime_by_deam[5]`, `gt_5prime_by_deam[5]`.
-Context keys are 4-character strings `PGNN`. Per-context fields:
-`terminal_rate`, `interior_rate`, `excess`, `terminal_n`, `interior_n`.
+In `diagnostics.tetranuc_damage_rates`, the second base is C in `ct_5prime` and G in `gt_5prime`. For example, compare ACGT with AGGT to keep the flanking bases fixed. Each entry gives `terminal_rate`, `interior_rate`, `excess`, `terminal_n` and `interior_n`. Check both counts before interpreting an excess. A missing denominator produces a rate of `-1`.
 
-**Stratum-monotonicity test for G→T authenticity.** The `gt_5prime_by_deam`
-array (strata 0–4, where 4 = most damaged reads) should show monotonically
-increasing pool-weighted G→T excess if the signal is genuine ancient oxidation —
-because oxidised molecules co-occur with deaminated molecules in the ancient
-fraction. An OxoG library-prep artefact introduced during sonication produces
-G→T that is uncorrelated with deamination stratum and therefore gives a flat
-or non-monotone stratum profile.
-
-**GG-adjacent enrichment** (G→T elevated for 4-mer keys where prev = G or
-next1 = G) is the chemical fingerprint of one-electron guanine oxidation
-via oxidative hole-transport along the DNA helix, as distinct from diffuse
-free-radical damage which elevates all contexts uniformly.
+The arrays `ct_5prime_by_deam` and `gt_5prime_by_deam` use the five cross-end bins above. A rising G→T excess across bins suggests an association with 3′ damage. A flat profile can still occur when oxidation affects reads across all bins. Neither the trend nor enrichment next to another G establishes when or how oxidation occurred.

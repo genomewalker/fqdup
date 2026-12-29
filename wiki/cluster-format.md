@@ -1,9 +1,6 @@
 # `.fqcl` — fqdup cluster genealogy format
 
-Use `fqdup derep --cluster-format run.fqcl` to save group weights and
-the substitution paths accepted during a run. Keep the representative
-FASTQ for replay. The edit tree describes decisions made by the program.
-It cannot establish the biological origin of a difference.
+Add `--cluster-format run.fqcl` to a [derep](Derep.md) command to save family weights and substitution paths. Keep the representative FASTQ from the same run. You need both files to reuse the weights. The tree records how fqdup grouped sequences. It cannot establish the biological origin of a difference.
 
 ## Count replay and genealogy
 
@@ -17,17 +14,25 @@ ambiguous bases or identify a selected original after damage masking.
 The root is node 0. Each subsequent real group has member string
 `groupID@terminalNode`. Apply the substitutions in order from the parent to
 that terminal node. Positions and bases are expressed in the root orientation.
-Synthetic intermediate nodes encode additional substitutions on a single edge.
+Synthetic intermediate nodes represent additional substitutions between two observed groups.
 Their weights describe the same descendant reads, so summing edge weights
 would count reads repeatedly. The score is attached to the first substitution.
 Masked terminal differences do not form substitution edges.
 
 `n_members` is the surviving weight, including any imported counts.
 `n_after_damage` counts groups before PCR correction in this run.
-A replay imports counts only. Earlier trees remain in the earlier file.
-A genealogy cannot represent gaps, so `derep` rejects both optional indel
-modes with `--cluster-format`. Older files without representative fingerprints
-remain viewable but cannot supply prior weights.
+Writing a tree requires substitution-only PCR correction. The option conflicts with `--no-error-correct` and both optional indel modes because the tree has no representation for gaps.
+
+For example, if `dedup.fq.gz` contains the representatives saved with `run.fqcl`, import their weights into a new plain deduplication run.
+
+```sh
+fqdup derep -i dedup.fq.gz --prior-fqcl run.fqcl \
+    -o replay.fq.gz
+```
+
+Every representative must match exactly once. Changing a header or quality string can prevent a match even when the sequence is identical. Replay imports counts only. Keep the earlier file to inspect its trees.
+
+The v2.3.0 reader accepts only version 3. A version 3 file without representative fingerprints can be viewed but cannot supply prior weights.
 
 ## Reading a cluster
 
@@ -72,7 +77,7 @@ with the u32 uncompressed size.
 
 The full payload consists of a u64 cluster ID, four u32 fields for flags,
 `n_members`, `n_after_damage` and sequence length, then the packed sequence
-(four bases per byte, rounded up). The remaining fields in order are
+(four bases per byte, rounded up). The first base occupies the two most significant bits. A, C, G and T use codes 0, 1, 2 and 3 respectively. The remaining fields follow in this order.
 
 1. u32 quality length and that many bytes.
 2. u32 edge count and the edges. Each 20-byte edge holds u32 source and

@@ -8,11 +8,9 @@ For another fqdup revision, use the commit recorded in its `LIBTAPH_PIN` file.
 
 ### Balanced Ends package
 
-The default merger requires Linux x86-64, AVX2, POPCNT, the glibc loader,
-Bash, Perl, awk and GNU core utilities. If you received a built package,
-keep the whole `bin/` directory together. The versioned helper directory
-must sit beside `fqdup`. The main executable needs its linked libraries.
-From the unpacked package directory, verify the installation with
+The default merger runs on Linux x86-64 with AVX2, POPCNT and the glibc loader. It uses Bash, Perl, awk, grep and GNU core utilities. Keep the unpacked `bin/` directory together so the executable can find its versioned helpers. The host also needs the shared libraries linked to the executable.
+
+From the unpacked package directory, check the merger before processing a library.
 
 ```bash
 export PATH="$PWD/bin:$PATH"
@@ -29,31 +27,32 @@ beside the executable when copying an installation.
 | Dependency | Version | Purpose |
 |-----------|---------|---------|
 | CMake | 3.15+ | Build and installation commands below |
-| C++ compiler | GCC 7+ or Clang 5+ | C++17 |
-| zlib | any | gzip I/O |
-| xxHash | any | XXH3_64 hashing |
+| C++ compiler | C++17 with `std::filesystem` and support for the chosen `-march` | Compile the CLI |
+| Git | Available on `PATH` | Check libtaph and fetch dependencies |
+| zlib | Development headers and library | gzip I/O |
+| zstd | Development headers and library | Compressed cluster blocks |
+| xxHash | Must provide `XXH3_64bits` and `XXH3_128bits` | Sequence and representative fingerprints |
 
 ```bash
 # Ubuntu / Debian
-sudo apt-get install cmake g++ zlib1g-dev libxxhash-dev
+sudo apt-get install git cmake g++ zlib1g-dev libzstd-dev libxxhash-dev
 
 # RHEL / Rocky Linux / CentOS
-sudo yum install cmake gcc-c++ zlib-devel xxhash-devel
+sudo yum install git cmake gcc-c++ zlib-devel libzstd-devel xxhash-devel
 
 # conda on Linux
-conda install -c conda-forge cmake cxx-compiler zlib xxhash
+conda install -c conda-forge git cmake cxx-compiler zlib zstd xxhash
 ```
 
 ### Optional (performance)
 
 | Library | Benefit | Notes |
 |---------|---------|-------|
-| htslib | Multi-threaded bgzf output compression | auto-detected; no flag needed |
-| jemalloc | Better memory release to OS | auto-detected; no flag needed |
+| ISA-L | Accelerated gzip input and output | Detected at configure time |
+| htslib | Multithreaded BGZF output | Detected at configure time |
+| jemalloc | Alternative memory allocator | Detected at configure time |
 
-Decompression uses rapidgzip (built-in, parallel, no external dependency). Output
-compression uses bgzf (htslib) when `--threads > 1` and htslib is detected,
-otherwise standard zlib gzip.
+The shared FASTQ reader decompresses gzip input on one thread with ISA-L when available and zlib otherwise. Increasing the worker count does not parallelize that step. For compressed output the shared writer uses BGZF when htslib is available and the writer has multiple threads. Otherwise it uses ISA-L if available, then zlib.
 
 ```bash
 # conda (recommended)
@@ -70,8 +69,9 @@ Linux x86-64 merger from `vendor/fqdup-balanced-named.tar.gz`. CMake
 checks its SHA-256 before extraction. It does not rebuild the helper
 binaries from `src/balanced/`.
 
-Use a clean libtaph checkout at the commit in `LIBTAPH_PIN`. From the
-fqdup repository root, replace the example path and run
+CMake fetches flat_hash_map and BBHash from GitHub by default, even with a local libtaph checkout. The default compiler target is `x86-64-v3`. Check that the machine where you will run fqdup supports that target.
+
+Use a clean libtaph checkout at the commit in `LIBTAPH_PIN`. From the fqdup repository root, replace the example path and run the following commands.
 
 ```bash
 cmake -S . -B build -DFETCHCONTENT_SOURCE_DIR_LIBTAPH=/path/to/libtaph
@@ -89,11 +89,10 @@ merger. Its options and outputs differ from this guide.
 
 ### Check what was detected
 
+Look for the library paths in the configuration output. A missing optional library changes which compression or allocation method the build can use.
+
 ```bash
-cmake -S . -B build 2>&1 | grep -E "htslib|jemalloc|xxhash|rapidgzip"
-# Found xxhash: include=/usr/include lib=/usr/lib/libxxhash.so
-# Found htslib: /usr/lib/libhts.so (bgzf multi-threaded output enabled)
-# jemalloc not found - using system allocator
+cmake -S . -B build 2>&1 | grep -E "htslib|jemalloc|xxhash|ISA-L|zstd"
 ```
 
 ---
@@ -102,12 +101,9 @@ cmake -S . -B build 2>&1 | grep -E "htslib|jemalloc|xxhash|rapidgzip"
 
 ```bash
 bash tests/smoke.sh "$PWD/build/fqdup"
-# → OK: fqdup smoke test passed
 ```
 
-The smoke test exercises `sort`, extension grouping, and `derep` on a synthetic
-paired dataset and checks sorting order, deduplication, and representative
-selection.
+Look for the final message `fqdup smoke test passed`. The test checks sort order, extension grouping, representative selection and how `derep` handles reverse complements. It also checks that mismatched extension files fail.
 
 ## First library
 
@@ -123,7 +119,7 @@ counts you can check after merging and deduplication.
 
 ```bash
 # conda
-conda install xxhash
+conda install -c conda-forge xxhash
 
 # or point CMake to a manual install
 cmake -S . -B build -DCMAKE_PREFIX_PATH=/path/to/xxhash
@@ -131,7 +127,7 @@ cmake -S . -B build -DCMAKE_PREFIX_PATH=/path/to/xxhash
 
 ### htslib not found (optional)
 
-htslib is optional, `fqdup` falls back to single-threaded zlib output without it.
+Without htslib the shared writer compresses on one thread with ISA-L or zlib. Install htslib if compressed output limits throughput.
 
 ```bash
 conda install -c bioconda htslib
@@ -142,7 +138,7 @@ cmake -S . -B build -DCMAKE_PREFIX_PATH="$CONDA_PREFIX"
 
 ### CMake version too old
 
-The project requires CMake 3.10. Use 3.15 or later for `cmake --install`.
+Use CMake 3.15 or later for the configure, build and installation commands above.
 
 ```bash
 conda install -c conda-forge cmake
@@ -150,12 +146,12 @@ conda install -c conda-forge cmake
 
 ### Compiler does not support C++17
 
-GCC 7+ or Clang 5+ required:
+Choose a C++17 compiler that supports `std::filesystem` and the selected CPU target. CMake caches the compiler path, so select the compiler before configuring a fresh build directory. This example uses a local libtaph checkout on Linux x86-64.
 
 ```bash
 conda install -c conda-forge cxx-compiler
-export CXX=$CONDA_PREFIX/bin/x86_64-conda-linux-gnu-g++
-cmake ..
+export CXX="$CONDA_PREFIX/bin/x86_64-conda-linux-gnu-g++"
+cmake -S . -B build-new -DFETCHCONTENT_SOURCE_DIR_LIBTAPH=/path/to/libtaph
 ```
 
 [Next, work through a library](Shotgun-and-capture.md) · [Command reference](Usage.md)

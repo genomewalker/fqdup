@@ -2,11 +2,9 @@
 
 [Command and files](Merge.md) · [Benchmark against 10 other programs](Merge-benchmarks.md)
 
-Balanced Ends (`fdffacffdcebf36f`) makes two decisions. **Do the reads
-establish one fragment?** If they do, fqdup reports a consensus in R1
-orientation. **If the pair stays separate, which bases should survive?**
-fqdup trims the mates and uses evidence from the same library to refine
-their ends. No reference genome or damage profile is required.
+fqdup first tries to reconstruct a fragment from both mates. When the evidence is ambiguous, keeping the mates separate prevents a false join. The next decision is how far each surviving mate can extend before its expected errors outweigh the extra sequence.
+
+[Placement](#place-the-mates-before-quality-trimming) · [Short overlaps](#test-short-overlaps-against-competing-placements) · [Consensus](#call-bases-in-a-merged-fragment) · [Trimming](#trim-mates-that-remain-separate)
 
 ## Place the mates before quality trimming
 
@@ -15,10 +13,10 @@ reads in the same orientation. For two 75-base reads from a 120-base
 fragment, the shared sequence spans 30 bases.
 
 ```text
-Fragment positions    1            46        75             120
-R1                    [-----------------------]
-reverse complement R2              [--------------------------]
-                                   <--- 30 --->
+Bases      1–45      46–75      76–120
+R1         =========|======|
+RC(R2)              |======|=========
+                     30 bp
 ```
 
 For an end-to-end overlap of width $\mathrm{w}$ with no adapter read-through, the
@@ -44,12 +42,7 @@ $$
 \mathrm{c \ge 11, \qquad d \le \lfloor 0.08c \rfloor.}
 $$
 
-For 30 called columns this permits two mismatches. Equal scores favor the
-longer alignment, then fewer ambiguous columns. A competing placement in
-a repeat can veto a join. Conversely, a pair that narrowly fails the
-ordinary test can get a second alignment check that accounts for
-low-quality disagreements. The inequality describes the ordinary test.
-The short-overlap rules below use different evidence.
+With 30 called columns the allowance is two mismatches. With 12 it is zero. Equal scores favor the longer alignment, then fewer ambiguous columns. A competing placement in a repeat can veto a join. A pair that narrowly fails this [ordinary alignment test](https://github.com/genomewalker/fqdup/blob/f08f2068ba89b64bef314b0a0308ef8a3b8ccd33/src/balanced/native/alignment.cpp#L109-L154) can receive a second check that accounts for low-quality disagreements.
 
 ## Test short overlaps against competing placements
 
@@ -66,16 +59,15 @@ $$
 
 The first term covers two correct calls. The second covers two errors
 that select the same wrong base. Unrelated uniform bases agree with
-probability $1/4$. Thus the likelihood ratio for a width $\mathrm{k}$ is
+probability $1/4$. For a mismatch, the corresponding probabilities are $\mathrm{1-p_i}$ and $\mathrm{3/4}$. Divide the probability under a shared base by the probability under unrelated bases to get the evidence at each position.
 
-$$
-\mathrm{B_k=\prod_{i=1}^{k} b_i,\qquad
-b_i=\begin{cases}
-\mathrm{4p_i} & \text{agreement},\\
-\mathrm{4(1-p_i)/3} & \text{disagreement},\\
-1 & \text{either call is N}.
-\end{cases}}
-$$
+| Mate observations at position *i* | Likelihood ratio |
+|---|---|
+| Same called base | $\mathrm{4p_i}$ |
+| Two different called bases | $\mathrm{4(1-p_i)/3}$ |
+| Either call is `N` | 1 |
+
+Multiplying these ratios over an overlap of width *k* gives $\mathrm{B_k}$. For example, two Q30 calls each have an error probability of 0.001. An agreement contributes about 3.99. A disagreement contributes about 0.0027. One high-quality disagreement can therefore erase the evidence from several matches.
 
 The model gives equal prior weight to overlap and no overlap, then splits
 the overlap weight equally across the $\mathrm{n}$ placements. The 10-base proposal
@@ -129,10 +121,15 @@ both reads, this check can revise a base even when **both mates agree**.
 Both may carry the same change from an earlier amplification cycle.
 A genuine rare variant can also produce this pattern.
 
-For each eligible pair of bases, the check combines the original mate
-likelihoods across copies. Let $\mathrm{L_d}$ and $\mathrm{L_s}$ be the integrated support
-for the proposed and current bases, respectively, after normalizing each
-observation by its larger likelihood. A change requires
+To see how this check weighs the copies, consider a site with current base *s* and proposed replacement *d*. For each copy *i*, multiply the two raw mate likelihoods for each candidate base. Divide both products by the larger one. Call the resulting values $\mathrm{u_i(s)}$ and $\mathrm{u_i(d)}$.
+
+Let *t* be the fraction of copies carrying the dominant base. For a proposed dominant base *d*, the [implementation](https://github.com/genomewalker/fqdup/blob/f08f2068ba89b64bef314b0a0308ef8a3b8ccd33/src/balanced/guard.cpp#L176-L191) integrates over *t* with a Beta(299, 1) prior. Its recurrence evaluates
+
+$$
+\mathrm{L_d=\int_0^1 299t^{298}\prod_i\left[t u_i(d)+(1-t)u_i(s)\right]dt.}
+$$
+
+Swapping the two bases gives $\mathrm{L_s}$. A change requires
 
 $$
 \mathrm{L_d \ge 99 (L_s + 10^{-5}).}
@@ -146,8 +143,7 @@ and donor checks. This step caps a changed base at Q20. The final
 protection pass restores selected original calls.
 
 These operations preserve the record count. [Dereplication](Derep.md) groups
-the resulting records separately. See the [v2.3.0 implementation](https://github.com/genomewalker/fqdup/blob/f08f2068ba89b64bef314b0a0308ef8a3b8ccd33/src/balanced/guard.cpp#L151-L194)
-for the likelihood calculation.
+the resulting records separately. The [decision in the source](https://github.com/genomewalker/fqdup/blob/f08f2068ba89b64bef314b0a0308ef8a3b8ccd33/src/balanced/guard.cpp#L446-L466) shows the additional checks on competing sequences.
 
 ## Trim mates that remain separate
 
@@ -182,7 +178,7 @@ For this rule, if the successive proposed calls have calibrated risks
 $\mathrm{r_1,\ldots,r_k}$, fqdup keeps the longest eligible extension satisfying
 
 $$
-\mathrm{\sum_{i=1}^{k}r_i \le 0.0003\,k.}
+\mathrm{\sum_{i=1}^{k}r_i \le 0.0003 \times k.}
 $$
 
 This particular recovery pass accepts mates of 24–151 bases and only
@@ -214,12 +210,9 @@ order of increasing $\mathrm{\text{ρ}}$ up to a total cost of $\mathrm{0.95E_0}
 equal-cost-per-base blocks together. The mandatory first bases are outside
 this budget.
 
-If an extension creates a disagreement in a plausible overlap, the pair
-reverts to its previous endpoints. After those checks, fqdup keeps the
-new endpoints only if they retain more paired bases across the library
-as a whole. The 95% limit applies to predicted costs before these checks.
-It cannot guarantee a 5% reduction in observed errors, or a longer read
-for every pair.
+For example, suppose the next two positions on a mate have predicted error probabilities of 0.04 and 0.002. The second position cannot be kept alone. The algorithm groups the two positions at a total cost of 0.042, or 0.021 per base. A single position costing 0.015 on another mate takes priority over that block.
+
+If an extension creates a disagreement in a plausible overlap, the pair reverts to its previous endpoints. After those checks, fqdup keeps the new endpoints only if they retain more paired bases across the library as a whole. The 95% limit applies to predicted costs before these checks. It cannot guarantee a 5% reduction in observed errors, or a longer read for every pair.
 
 ## Implications for analysis
 

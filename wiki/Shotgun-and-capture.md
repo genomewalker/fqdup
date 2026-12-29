@@ -1,8 +1,6 @@
 # Shotgun and capture tutorial
 
-Start with one library and finish with one FASTQ record per retained sequence
-family. The examples use a mammoth shotgun library and a horse capture library.
-Both follow the same steps.
+Follow one library from paired reads to a FASTQ with one representative per retained family. The mammoth shotgun and horse capture examples use the same commands. Their counts illustrate how much of each library reaches the final file.
 
 | Your input | Start here |
 |---|---|
@@ -29,8 +27,7 @@ and save them under the filenames shown.
 
 ## Merge the pairs
 
-`paired` must be a new directory. The first command checks that fqdup can
-find the files it needs for merging.
+Choose a new directory name for `paired` and allow space beside it for the decompressed inputs. The first command checks the installed merger and processor support.
 
 ```bash
 fqdup merge --check
@@ -38,9 +35,7 @@ fqdup merge -1 R1.fq.gz -2 R2.fq.gz \
     -o paired --derep-evidence
 ```
 
-Open `paired/merged.fq` to inspect fragments reconstructed from overlapping
-mates. Keep `paired/evidence.bin` beside it. This file records how strongly
-the original reads support each consensus base.
+Inspect `paired/merged.fq` for fragments reconstructed from overlapping mates. Keep `paired/evidence.bin` alongside it. When two fragments differ at one position, `derep` can use this file to check whether the original mates agreed there.
 
 The rest of the tutorial uses only the merged fragments. Save `paired/r1.fq`,
 `paired/r2.fq` and `paired/orphan.fq` if your analysis also uses unmerged reads.
@@ -57,10 +52,7 @@ fqdup profile -i paired/merged.fq -p 3 \
     --tsv profile.tsv
 ```
 
-Check the number of reads used in the fit and compare the inferred library
-preparation with the lab record. In the horse example, 131,618 pairs merged.
-The profile used 120,432 fragments and skipped 11,186 shorter than 30 bases.
-Those short fragments remain in `merged.fq`.
+Compare the inferred library preparation with the lab record. Check how many fragments contributed to the fit before interpreting the damage estimate. Of the 131,618 merged horse fragments, 120,432 contributed and 11,186 were shorter than the default 30-base cutoff. Those shorter fragments remain available to `derep`.
 
 The [profile](Damage.md) suggests a double-stranded preparation for the mammoth
 and a single-stranded preparation for the horse. These labels describe how
@@ -75,14 +67,13 @@ the headers can break the match between the FASTQ and the evidence file.
 ```bash
 fqdup derep -i paired/merged.fq -p 3 \
     -o dedup.fq.gz \
+    --cluster-format clusters.fqcl \
     --evidence paired/evidence.bin
 ```
 
-Suppose a rare sequence differs from an abundant one at a single base.
-If both mates cover the position and agree on the rare base, the
-[guarded model](Derep.md#protecting-rare-changes-with-the-original-reads) can
-keep the sequences separate. Both mates read the same fragment, so they
-can also agree on a PCR error that arose before sequencing.
+Suppose a rare sequence differs from an abundant one at a single base. If both mates cover that position and agree on the rare base, the [guarded model](Derep.md#protecting-rare-changes-with-the-original-reads) can keep the sequences separate. Both mates read the same fragment, so they can also agree on a PCR error that arose before sequencing.
+
+Save `clusters.fqcl` with the representative FASTQ. To [inspect a family](View.md), start with `fqdup view -i clusters.fqcl --top-members 10`.
 
 ## Check your counts
 
@@ -99,11 +90,7 @@ gzip -dc dedup.fq.gz | awk 'END {print NR/4}'
 | Mammoth · shotgun | 571,955 | 567,391 | 566,166 |
 | Horse · capture | 336,135 | 131,618 | 124,240 |
 
-The difference between the last two columns includes the default 16-base
-length filter. In the horse library, `derep` excluded 4,986 short fragments.
-It grouped the remaining 126,632 into 124,240 families. Grouping accounts for the other
-2,392 records. In the mammoth
-library, 105 fragments fell below the cutoff.
+In the horse library the count fell by 7,378. The default 16-base length filter excluded 4,986 fragments. Grouping the remaining 126,632 fragments into 124,240 families accounts for the other 2,392. In the mammoth library, 105 fragments fell below the cutoff and grouping accounts for the remaining 1,120.
 
 Use `dedup.fq.gz` for downstream work on the merged fraction. Keep the original pairs if you need to revisit a base
 call. The [merge algorithm](Merge-algorithm.md#when-other-copies-can-change-a-base) can revise a call supported by
@@ -113,9 +100,9 @@ both mates when it compares copies of a short fragment.
 
 ## Start from merged reads alone
 
-If you have already made `dedup.fq.gz`, skip this section. Otherwise,\nreplace `merged.fq` below with your filename. Start with the original merged reads, before deduplication.
-If you still have both raw mates and full, ungapped inserts, first check
-whether the [three-file input](Derep.md#choose-an-input) fits your data.
+Use this route if you have the original merged reads without `evidence.bin`. Replace `merged.fq` with your filename. If you followed the paired workflow above, skip to [interpreting capture libraries](#interpreting-capture-libraries).
+
+If you still have both raw mates and full, ungapped inserts, check whether the [three-file input](Derep.md#choose-an-input) fits your data before sorting.
 
 ```bash
 fqdup sort -i merged.fq \
@@ -125,10 +112,7 @@ fqdup derep -i sorted.fq.gz -p 3 \
     -o standard.fq.gz
 ```
 
-[Sort](Sort.md) orders the reads by ID. The standard model uses abundance and
-recurrence to decide which nearby sequences to group. On the same two merged
-files it retained 565,457 mammoth records and 124,413 horse records. Mate
-support can change which sequences group together in either direction.
+[Sort](Sort.md) orders the reads by ID. The standard model uses abundance and recurrence to decide which nearby sequences to group. On the same merged files it retained 565,457 mammoth records and 124,413 horse records. Compared with the guarded workflow, that is 709 fewer mammoth records and 173 more horse records. The two models can change the count in either direction.
 
 ## Interpreting capture libraries
 

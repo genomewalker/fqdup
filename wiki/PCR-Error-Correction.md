@@ -2,29 +2,31 @@
 
 [Run derep](Derep.md) · [Candidate search](#finding-parents-without-losing-eligible-matches) · [Decision score](#decision-score) · [Other family models](Family-models.md)
 
-`fqdup derep` groups identical reads and optionally masks damage-prone ends
-before looking for likely copying errors. A rare sequence one base away
-from an abundant sequence could be a copying error or an independent
-variant. Phase 3 uses abundance, quality and recurrence to decide which
-groups to combine. Read [Damage Aware Deduplication](Damage-Aware-Deduplication.md) for the masking
-step and [Derep](Derep.md) for command options.
+Suppose a sequence occurs once and differs at one base from a sequence
+seen 40 times. The rare base could be a copying error or a genuine allele.
+For the standard model, `fqdup derep` first groups reads by sequence, with
+optional [terminal masking](Damage-Aware-Deduplication.md). Phase 3 then asks
+whether the rare group should join the abundant one. Even a 40-fold
+difference in support cannot override a high-quality mismatch in the
+ordinary substitution search. See [Derep](Derep.md) for command options.
 
 ## Standard family model
 
 For the additional checks using either saved or raw mate evidence, see
 [guarded deduplication](Derep.md#protecting-rare-changes-with-the-original-reads).
 
-Phase 3 starts with sequence groups from Pass 1. A proposed parent must
-have strictly more support than its child. Equal-count neighbors stay
-separate. `--no-revcomp` restricts both grouping and correction to the
-forward orientation.
+A proposed parent must have more copies than its child in the Pass 1
+counts. Equal-count neighbors stay separate. Ordinary correction compares
+equal-length sequences composed entirely of A, C, G and T. An N anywhere
+in a representative excludes it from this search. `--no-revcomp` restricts
+both grouping and correction to the forward orientation.
 
-The ordinary substitution search requires at least 20 bases after excluding
-masked ends. It considers one mismatch, or two mismatches when the child
-has at most two copies. Each mismatch must be A↔T or C↔G. The flag
-`--protect-transversions` protects these pairs as well. A more damaged
-terminal sequence can win within a masked group, but absorbing a PCR
-child never replaces the accepted parent's sequence with the child.
+The search needs at least 20 bases after trimming the terminal zones
+defined below. It considers one mismatch (H=1), or two (H=2) if the child
+has at most two copies. Each mismatch must be A↔T or C↔G.
+`--protect-transversions` protects both pairs as well. Within a masked
+group, a stronger terminal damage signal can select a later representative.
+Once Phase 3 accepts a parent, it keeps that representative.
 
 A separate multi-site rule considers deamination-compatible differences
 when a damage model is active. The optional gap searches accept pure gaps
@@ -34,75 +36,78 @@ and a mask adjustment at the coordinate of the extra base.
 
 ## Damage-zone handling
 
-In `--damage collapse` mode, reads with compatible terminal changes can
-already belong to the same group before the correction search. The
-ordinary H=1 and H=2 searches exclude the masked ends and protect
-C↔T, G↔A, G↔T and C↔A substitutions throughout the remaining interior.
-An unmasked transition next to a masked end does not imply absorption.
+In `--damage collapse` mode, Pass 1 applies every marked distance in the
+mask. Phase 3 trims only the uninterrupted run of marked positions starting
+at each end. If distances 1, 2 and 5 are marked, the search starts at
+position 3 and still compares position 5. Throughout that interior,
+C↔T, G↔A, G↔T and C↔A differences block ordinary correction. A transition
+just beyond a masked end therefore keeps two groups separate in this search.
 
 ## PCR error model
 
-The expected PCR error rate in the log provides context for the number
-of absorptions. The default score below uses child quality, group support
-and measured recurrence.
+The log estimates the expected number of PCR substitutions per base.
+Use it to describe the assumed amplification conditions. The default
+[decision score](#decision-score) uses observed qualities, counts and
+recurrence independently of this estimate.
 
 ### Error rate formula
 
-Following Potapov & Ong 2017:
+For $\mathrm{n}$ cycles at efficiency $\mathrm{E}$, each cycle multiplies
+the expected copy count by $\mathrm{1+E}$. Expressing that growth in
+doublings gives
 
-```
-ε_total = φ × D_eff
+$$
+\mathrm{D_{\mathrm{eff}}=n\times\log_2(1+E),\qquad
+\varepsilon_{\mathrm{total}}=\phi\times D_{\mathrm{eff}}.}
+$$
 
-where:
-  φ     = polymerase error rate (sub/base/doubling)
-  D_eff = n × log₂(1 + E)     effective doublings
-  n     = number of PCR cycles
-  E     = per-cycle efficiency (0–1; 1.0 = ideal doubling)
-```
+Here $\mathrm{0\leq E\leq 1}$ and $\mathrm{E=1}$ means ideal doubling.
+The polymerase rate $\mathrm{\phi}$ is measured in substitutions per base
+per doubling. With Q5 at the default rate, 16 ideal doublings give
+$\mathrm{16\times 5.3\times 10^{-7}=8.48\times 10^{-6}}$ substitutions per base.
 
-**When `--pcr-cycles` is not given**, D_eff is estimated from the observed
-duplication ratio after Pass 1:
+Without `--pcr-cycles`, the standard model estimates effective doublings
+from the records that pass the length filters and the number of groups
+after Pass 1.
 
-```
-D_eff_estimated = log₂(total_reads / unique_reads)
-```
+$$
+\mathrm{\widehat D_{\mathrm{eff}}=\log_2\left(
+\frac{\mathrm{retained~records}}{\mathrm{Pass~1~groups}}\right).}
+$$
 
-This estimate is logged:
-
-```
-Phase 3: D_eff=2.21 estimated from duplication ratio 25000000/5600000
-  (use --pcr-cycles for explicit value)
-```
-
-**Interpreting duplication after extension grouping.** The final pass indexes
-the retained representatives. Its input size therefore reflects those groups.
-Cluster counts include the multiplicities of the surviving representatives.
+For 25 million records and 5.6 million groups, the log reports about
+2.16 doublings. After extension grouping, each retained representative
+contributes one record to the numerator even when its group carries many
+copies into correction. The resulting ratio describes residual duplication.
+It cannot recover the original amplification depth.
 
 ### Polymerase error rates (Potapov & Ong 2017)
 
-| Polymerase | φ (sub/base/doubling) | Typical use |
-|---|---|---|
-| Q5 (NEB) | 5.3×10⁻⁷ | Ancient DNA, high-fidelity |
-| Phusion | 3.9×10⁻⁶ | General high-fidelity |
-| KOD | 1.2×10⁻⁵ | High-fidelity |
-| Taq | 1.5×10⁻⁴ | Older protocols |
+| Polymerase | φ (substitutions per base per doubling) |
+|---|---|
+| Q5 (NEB) | 5.3×10⁻⁷ |
+| Phusion | 3.9×10⁻⁶ |
+| KOD | 1.2×10⁻⁵ |
+| Taq | 1.5×10⁻⁴ |
 
-All values from Table 3, Potapov & Ong (2017), DOI: 10.1371/journal.pone.0169774.
+These are the assay averages in [Potapov and Ong, Table 3](https://pmc.ncbi.nlm.nih.gov/articles/PMC5218489/).
+The default in `derep` is the Q5 value.
 
 ### Thermocycling deamination
 
-A separate, polymerase-independent source of C→T changes during PCR is
-heat-induced cytosine deamination. Potapov & Ong (2017) measured approximately
-2.3×10⁻⁵ C→T events per base over 16 cycles (~1.4×10⁻⁶ per base per cycle,
-~97% C→T transitions). Terminal substitutions alone cannot identify which process caused them.
+Heating alone can introduce changes. In a [mock thermocycling experiment](https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0169774)
+without polymerase, Potapov and Ong measured about 2.3×10⁻⁵ mutations per
+base over 16 cycles, or 1.4×10⁻⁶ per base per cycle. C→T substitutions
+accounted for 97% of the mutations. A terminal C→T change alone cannot
+establish when the damage occurred.
 
 ---
 
 ## Finding parents without losing eligible matches
 
-The search indexes the unmasked interior of potential parent groups.
-With the default unlimited buckets, it omits the least abundant groups
-at each interior length from the parent index. If the minimum count is
+For the ordinary substitution search, the index groups eligible parent
+sequences by interior length. With unlimited buckets, it omits the least
+abundant groups at each length. If the minimum count is
 $\mathrm{m}$, every child has count at least $\mathrm{m}$ and a parent must have strictly
 more copies. A group of count $\mathrm{m}$ can still be a child. When a bucket
 cap is configured, all groups enter the index before capping so that
@@ -144,7 +149,8 @@ With a nonzero `--errcor-bucket-cap`, retain the four-part search because
 a different index could change which parents survive the cap. The six
 keys each combine two of four nearly equal contiguous parts. At most two
 substitutions leave at least two parts intact. Their pair retrieves the
-parent unless the cap removes it.
+parent unless the cap removes it. A smaller cap can therefore change
+which groups survive correction.
 
 ### Two mismatches
 
@@ -178,8 +184,16 @@ The default substitution rule combines empirical recurrence, quality and
 abundance. Its score is a heuristic in natural-log units. It has no
 calibrated interpretation as a probability of a PCR error.
 
-Let $\mathrm{D}$ count the distinct candidate bundles and $\mathrm{b_j}$ the number observed
-in bin $\mathrm{j}$. For a fitted bin the baseline frequency is
+The model groups potential parents into *bundles* by length and by up
+to 12 bases from each end. A bundle is a proxy for shared endpoints.
+Different molecules can share this key. Each mismatch enters a bin based
+on the substitution, distance to the closer end, number of sequences
+in the parent bundle and whether the change fits a terminal damage channel.
+
+Let $\mathrm{D}$ count distinct parent bundles among candidate links.
+For mismatch $\mathrm{j}$, let $\mathrm{b_j}$ count distinct bundles
+observed in its bin. Repeated observations in one bundle count once
+in that bin. The fitted baseline frequency is
 
 $$
 \mathrm{p_j = \mathrm{clamp}\left(
@@ -209,29 +223,51 @@ of the empirical score.
 
 ### Singleton high-quality clamp
 
-After the empirical score, any H=1 or H=2 edge is vetoed if:
-- the child carries a mismatch base with Phred ≥ `singleton_qual_min` (default
-  25) **and** the mismatch is not in the terminal damage zone, **or**
-- the co-occurrence count `sig` for the same `(pos, alt)` across the parent's
-  bundle reaches `max(snp_min_count, 2)`
+A positive score can still leave the child separate. For ordinary H=1
+and H=2 candidates, either of these observations blocks the join.
+
+- Any mismatch in the child has Phred quality at least `singleton_qual_min`
+  (25 by default), even next to a masked end.
+- For either mismatch, the copy count `sig` reaches `max(snp_min_count, 2)`.
+  Sum the counts of this parent's candidate children with the same alternate
+  base at the same position, including the child under consideration.
+
+A child with two copies can therefore enter the H=2 search and trigger
+the default recurrence veto all by itself.
 
 ### Joint dispersion adjustment
 
-`joint_dispersion_adj` inspects the distribution of `(pos, alt)` pairs among a
-parent's candidate children. If multiple distinct variant positions cluster with
-no single dominant allele, the score is penalised (evidence of real variant
-diversity); three or more evenly-spread positions give a small positive push
-(consistent with a PCR error cloud). This term is logged as
-`Joint adj fired: neg=X pos=Y (of N parents)`.
+For each parent, total the counts for each distinct position and alternate
+base. An H=2 child contributes its copy count at both positions. Divide the
+largest total by the sum of all totals to obtain $\mathrm{r}$. This statistic
+measures concentration of support, regardless of spacing along the read.
+
+With fewer than four parent copies or no observations, $\mathrm{J=0}$.
+Otherwise the default threshold of 0.20 gives the following adjustment.
+
+| Largest share | Adjustment $\mathrm{J}$ |
+|---|---|
+| $\mathrm{r\geq 0.20}$ | 0 |
+| $\mathrm{0.10<r<0.20}$ | $\mathrm{-1.5\times(r-0.10)/0.10}$ |
+| $\mathrm{r\leq 0.10}$ | +0.3 |
+
+Three equally supported changes give $\mathrm{r=1/3}$ and no adjustment.
+Ten equally supported changes give $\mathrm{r=0.10}$ and add 0.3.
+The log counts parents receiving negative and positive adjustments.
 
 ### Multi-site damage
 
-The B3 rule requires matching endpoint keys as well as a matching
-damage-normalized interior key. The endpoint key includes the length
-and up to 12 bases from each end. For example, a change within the
-first 12 bases can prevent a match even if both reads have the same
-damage-normalized interior. Candidates undergo a separate check of the
-bases, change directions and fitted damage probabilities.
+The separate B3 search runs with an active damage profile and the
+empirical rule. It first evaluates the interior at the median representative
+length. By default at least three positions must have fitted damage
+probability above 0.01, and their probabilities must sum to at least 0.1.
+If either test fails, the whole search is skipped.
+
+A pair must share both the endpoint key and a damage-normalized interior
+key. The endpoint key includes the length and up to 12 bases from each
+end. A change in the first 12 bases can therefore prevent a match even
+when the normalized interiors agree. The verifier checks each difference
+against the allowed base pair for that end and the fitted probability.
 
 By default a candidate must have three to five compatible differences
 and parent support at least five times child support. For $\mathrm{m}$ differences
@@ -253,21 +289,18 @@ is diagnostic only.
 ### Single library
 
 Sample `a88af16f35` (5.58 M reads input to `derep`, 91 bp mean length, Q5 library,
-post-extension grouping):
+post-extension grouping).
 
-Phase 3 adds approximately 2 seconds to a 31-second `derep` run. It operates
-entirely in memory on the index built during Pass 1.
+In this run, Phase 3 added about 2 seconds to the 31 seconds needed
+for damage-aware grouping. The correction ran in memory.
 
 ### Batch run: 31 ancient DNA libraries
 
-All libraries processed with `--damage collapse --error-correct`, Q5 defaults
-(φ = 5.3×10⁻⁷), D_eff estimated automatically from duplication ratio.
-
-**Input is post-extension grouping** (`*.derep.non.fq.gz`): fastp-merged reads whose
-`fqdup extend`-assembled pairs have already been deduplicated. The duplication
-remaining at this stage comes from PCR copies that produced divergent assemblies
-and therefore survived extension grouping. D_eff here is the residual D_eff, not the
-original PCR amplification depth, hence values are much lower than the true library D_eff.
+These historical runs used `--damage collapse --error-correct` and the
+Q5 default (φ = 5.3×10⁻⁷). The input files (`*.derep.non.fq.gz`) contained
+fastp-merged reads after extension grouping. Divergent assemblies of PCR
+copies could survive that grouping, but these counts alone cannot identify
+the source of residual duplication.
 
 | Library | Total reads | Unique (P1) | Unique (final) | Dup% | d_max | λ | D_eff | Absorbed |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -303,12 +336,15 @@ original PCR amplification depth, hence values are much lower than the true libr
 | d12d52cc3a | 203,940,806 | 192,590,764 | 192,590,764 | 5.6 | 0.219 | 0.315 | 0.082 | 0 |
 | ed3a67f780 | 263,137,179 | 255,773,761 | 255,773,761 | 2.8 | 0.411 | 0.500 | 0.040 | 0 |
 
-**D_eff** is estimated from duplication ratio (log₂(total/unique_P1)) unless
-`--pcr-cycles` is given. **Absorbed** = PCR error sequences removed by Phase 3
-(after damage filter). **Unique (P1)** = after damage-aware deduplication but
-before Phase 3; **Unique (final)** = output sequence count.
+**Unique (P1)** counts groups after damage-aware grouping. **Unique (final)**
+counts output sequences. **Absorbed** is their difference, the number of
+groups joined by Phase 3. The table estimates **D_eff** as
+$\mathrm{\log_2(\mathrm{total}/\mathrm{unique}_{\mathrm{P1}})}$.
 
-In this historical panel, absorptions were observed only above an estimated 0.6 doublings. This observation does not define a decision threshold.
+Nine of the 31 libraries had absorptions, across reported estimates of
+0.037 to 0.75 doublings. For example, `7fe94f44b2` had 104 absorptions
+at 0.037 doublings, while `521588e724` had none at 0.44. The panel
+provides no basis for a minimum amplification threshold.
 
 ---
 
@@ -318,6 +354,7 @@ Potapov V, Ong JL (2017). Examining sources of error in PCR by single-molecule
 sequencing. *PLoS ONE* 12(1): e0169774.
 DOI: [10.1371/journal.pone.0169774](https://doi.org/10.1371/journal.pone.0169774)
 
-- Table 3: polymerase substitution error rates (φ) for Q5, Phusion, KOD, Taq
-- Supplementary: thermocycling deamination experiment (~1.4×10⁻⁶ C→T/base/cycle,
-  polymerase-independent)
+Table 3 reports the polymerase rates. Figure 4 and Supplementary Table S4
+describe the heating experiment.
+
+[Phase 3 search and decisions](https://github.com/genomewalker/fqdup/blob/v2.3.0/src/derep_detail/phase3_error_correct.inc) · [Empirical score](https://github.com/genomewalker/fqdup/blob/v2.3.0/include/fqdup/errcor_empirical.hpp) · [B3 checks](https://github.com/genomewalker/fqdup/blob/v2.3.0/src/derep_detail/b3_deam_merge.hpp)
