@@ -34,7 +34,8 @@ find the files it needs for merging.
 
 ```bash
 fqdup merge --check
-fqdup merge -1 R1.fq.gz -2 R2.fq.gz -o paired --derep-evidence
+fqdup merge -1 R1.fq.gz -2 R2.fq.gz \
+    -o paired --derep-evidence
 ```
 
 Open `paired/merged.fq` to inspect fragments reconstructed from overlapping
@@ -51,7 +52,9 @@ If you merged the reads earlier, replace `paired` with the directory
 containing `merged.fq` and `evidence.bin`.
 
 ```bash
-fqdup profile -i paired/merged.fq -p 3 --json profile.json --tsv profile.tsv
+fqdup profile -i paired/merged.fq -p 3 \
+    --json profile.json \
+    --tsv profile.tsv
 ```
 
 Check the number of reads used in the fit and compare the inferred library
@@ -70,7 +73,9 @@ Run `derep` on the original merge output. Sorting, trimming, filtering or changi
 the headers can break the match between the FASTQ and the evidence file.
 
 ```bash
-fqdup derep -i paired/merged.fq -p 3 -o dedup.fq.gz --evidence paired/evidence.bin
+fqdup derep -i paired/merged.fq -p 3 \
+    -o dedup.fq.gz \
+    --evidence paired/evidence.bin
 ```
 
 Suppose a rare sequence differs from an abundant one at a single base.
@@ -113,8 +118,11 @@ If you still have both raw mates and full, ungapped inserts, first check
 whether the [three-file input](Derep.md#choose-an-input) fits your data.
 
 ```bash
-fqdup sort -i merged.fq -o sorted.fq.gz -p 3 --max-memory 1G
-fqdup derep -i sorted.fq.gz -p 3 -o standard.fq.gz
+fqdup sort -i merged.fq \
+    -o sorted.fq.gz -p 3 \
+    --max-memory 1G
+fqdup derep -i sorted.fq.gz -p 3 \
+    -o standard.fq.gz
 ```
 
 [Sort](Sort.md) orders the reads by ID. The standard model uses abundance and

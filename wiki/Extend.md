@@ -17,14 +17,14 @@ The first pass estimates which ends to exclude when building the graph. Use `--d
 
 ### Build the graph
 
-A vertex represents an observed word of $k$ bases. Adjacent words share $k-1$ bases. A read of length $L$ yields at most $\max(0,L-k+1)$ words before masking and filtering. Two bits per base fit a 31-base word into 62 bits. Storing both orientations lets a left extension use the same search on the reverse complement.
+A vertex represents an observed word of $\mathrm{k}$ bases. Adjacent words share $\mathrm{k-1}$ bases. A read of length $\mathrm{L}$ yields at most $\mathrm{\max(0,L-k+1)}$ words before masking and filtering. Two bits per base fit a 31-base word into 62 bits. Storing both orientations lets a left extension use the same search on the reverse complement.
 
 ### Walk only unambiguous edges
 
-A step from $u$ to $v$ requires a unique successor for $u$ and a unique predecessor for $v$.
+A step from $\mathrm{u}$ to $\mathrm{v}$ requires a unique successor for $\mathrm{u}$ and a unique predecessor for $\mathrm{v}$.
 
 $$
-\deg^{+}(u)=1,\qquad \deg^{-}(v)=1.
+\mathrm{\deg^{+}(u)=1,\qquad \deg^{-}(v)=1.}
 $$
 
 Suppose `ACG` can continue only to `CGT`. If `TCG` also enters `CGT`, walking forward would join two possible histories. The reverse check stops that walk.

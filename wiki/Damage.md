@@ -9,7 +9,9 @@ fqdup profile -i merged.fq.gz -o preview
 Open `preview/profile.html` for the plots. Use `preview/profile.json` for estimates and `preview/report.json` for the [split](Split.md) preview. To export selected tables instead, use explicit destinations.
 
 ```bash
-fqdup profile -i merged.fq.gz --json profile.json --tsv profile.tsv
+fqdup profile -i merged.fq.gz \
+    --json profile.json \
+    --tsv profile.tsv
 ```
 
 [Interpret a curve](#reading-a-terminal-curve) · [Paired inputs](#paired-end-mode) · [Ancient fraction](#ancient-fraction-estimation-json-only) · [Context tables](#context-resolved-damage-blocks-json-only)
@@ -40,36 +42,37 @@ fqdup profile -i merged.fq.gz --json profile.json --tsv profile.tsv
 
 ## Reading a terminal curve
 
-Let $j=0$ denote the terminal base and count inward. Among reads covering the position, the 5′ statistic is
+Let $\mathrm{j=0}$ denote the terminal base and count inward. Among reads covering the position, the 5′ statistic is
 
 $$
-f_5(j)=\frac{T_j}{C_j+T_j}.
+\mathrm{f_5(j)=\frac{T_j}{C_j+T_j}.}
 $$
 
-If there are 60 T and 40 C observations, $f_5=0.60$. A background frequency of 0.48 leaves an excess of 0.12. This is a difference of 12 percentage points. The true precursor base is unknown, so 60% is not the fraction of cytosines that deaminated.
+If there are 60 T and 40 C observations, $\mathrm{f_5=0.60}$. A background frequency of 0.48 leaves an excess of 0.12. This is a difference of 12 percentage points. The true precursor base is unknown, so 60% is not the fraction of cytosines that deaminated.
 
-An exponential curve describes how a terminal excess fades with distance. With background $b$, initial amplitude $A$ and positive decay rate $\lambda$,
+An exponential curve describes how a terminal excess fades with distance. With background $\mathrm{b}$, initial amplitude $\mathrm{A}$ and positive decay rate $\mathrm{\text{λ}}$,
 
 $$
-f(j)=b+A\exp(-\lambda j),\qquad j_{1/2}=\frac{\log 2}{\lambda}.
+\mathrm{f(j)=b+A\exp(-\text{λ} j),\qquad j_{1/2}=\frac{\log 2}{\text{λ}}.}
 $$
 
-An amplitude of 0.12 and a half-distance of two bases predict an excess of 0.06 at $j=2$. Inspect the counts as well as the curve. Unequal read lengths, very low coverage or a recurrent terminal adapter can all change the observed fractions.
+An amplitude of 0.12 and a half-distance of two bases predict an excess of 0.06 at $\mathrm{j=2}$. Inspect the counts as well as the curve. Unequal read lengths, very low coverage or a recurrent terminal adapter can all change the observed fractions.
 
 ### Paired-end mode
 
 ```bash
-fqdup profile -1 R1.fq.gz -2 R2.fq.gz -o paired-preview
+fqdup profile -1 R1.fq.gz -2 R2.fq.gz \
+    -o paired-preview
 ```
 
 R1 contributes the 5′ end. Complemented R2 contributes the 3′ end of the same fragment. Profiling each mate separately would treat both ends as 5′ observations. Check `pe_short_insert_skipped` for pairs excluded because adapter read-through could distort the end counts.
 
 ### Library-type detection
 
-The profiler compares candidate end patterns, including a no-damage model. To interpret the reported Bayesian information criterion, let $k$ count fitted parameters, $n$ denote the sample size and $\ell$ the fitted log likelihood.
+The profiler compares candidate end patterns, including a no-damage model. To interpret the reported Bayesian information criterion, let $\mathrm{k}$ count fitted parameters, $\mathrm{n}$ denote the sample size and $\mathrm{\ell}$ the fitted log likelihood.
 
 $$
-\mathrm{BIC}=k\log n-2\ell
+\mathrm{\mathrm{BIC}=k\log n-2\ell}
 $$
 
 Lower values favor a model after accounting for its additional parameters. A small gap gives little separation. Use preparation metadata where available. See [terminal masking](Damage-Aware-Deduplication.md) for the downstream effect of the 3′ channel.
@@ -82,12 +85,7 @@ The mask records positions whose excess exceeds `--mask-threshold`. Inspect the 
 
 ### TSV output (`--tsv`)
 
-```
-pos	end5	freq5	end3	freq3	mask	cov5	cov3
-0	5prime	0.219400	3prime	0.052100	1	5582073	5582073
-1	5prime	0.157100	3prime	0.045800	0	5581842	5581842
-...
-```
+Each row describes the two ends at the same offset. For example, a row at position 0 with `freq5` of 0.2194 and `freq3` of 0.0521 gives the two observed fractions at the outermost base. Check `cov5` and `cov3` before comparing them. The `mask` column records the masking decision.
 
 `freq` values are −1 when coverage at that position is below 100 reads.
 
@@ -142,13 +140,13 @@ The `--json` output also includes a `damage_types` array with one entry per chan
 
 ## Ancient fraction estimation (JSON only)
 
-The estimate is conditional on the assumed damage in the damaged component. If its expected excess is $d$ and the remaining component has no excess, the mixture gives
+The estimate is conditional on the assumed damage in the damaged component. If its expected excess is $\mathrm{d}$ and the remaining component has no excess, the mixture gives
 
 $$
-E_{\mathrm{library}}=\pi d.
+\mathrm{E_{\mathrm{library}}=\text{π} d.}
 $$
 
-A measured excess of 0.03 is compatible with a fraction of 0.30 at $d=0.10$ or 0.60 at $d=0.05$. The observed excess alone cannot distinguish the two explanations. Interpret the estimate alongside preparation, read length, uncertainty and independent controls. Do not equate it with an independently measured contamination fraction.
+A measured excess of 0.03 is compatible with a fraction of 0.30 at $\mathrm{d=0.10}$ or 0.60 at $\mathrm{d=0.05}$. The observed excess alone cannot distinguish the two explanations. Interpret the estimate alongside preparation, read length, uncertainty and independent controls. Do not equate it with an independently measured contamination fraction.
 
 ### JSON fields
 

@@ -18,7 +18,7 @@ The default `report` policy leaves the keys unmasked. The `collapse` policy allo
 Index positions inward from each end. At the 5′ end the observed fraction is
 
 $$
-f_5(j)=\frac{T_j}{C_j+T_j}.
+\mathrm{f_5(j)=\frac{T_j}{C_j+T_j}.}
 $$
 
 At the 3′ end it depends on preparation.

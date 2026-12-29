@@ -49,10 +49,10 @@ Choose a pilot from the same library and keep read length, thread count and outp
 | `extend` | Distinct interior words in both orientations | A diverse library can have a much larger graph than a deeply sequenced target. |
 | `derep` | Number of distinct sequences, total retained bases and candidate list lengths | Repeated reads increase counts. Novel reads also increase the size of the index. |
 
-For $U$ distinct sequences of mean length $L$, storing only four unambiguous bases at two bits per base takes approximately
+For $\mathrm{U}$ distinct sequences of mean length $\mathrm{L}$, storing only four unambiguous bases at two bits per base takes approximately
 
 $$
-M_{\mathrm{bases}}=\frac{UL}{4}\ \mathrm{bytes}.
+\mathrm{M_{\mathrm{bases}}=\frac{UL}{4}\ \mathrm{bytes}.}
 $$
 
 With 12.5 million unique 65-base sequences this is about 203 MB before offsets, qualities, counts, ambiguity markers and index entries. It is a storage example, not a prediction of peak RSS.

@@ -23,6 +23,6 @@ Equal keys retain input order. For synchronized joins, use the same ordering on 
 
 The reader fills a bounded chunk, sorts its records and writes the sorted run to temporary storage. The merge keeps the next record of each run in a heap. After emitting the smallest key, it replaces that entry from the same run. Earlier runs win ties.
 
-With $n$ records and $C$ sorted runs, the merge uses $O(n\log C)$ comparisons and keeps $O(C)$ run heads. Increasing the chunk budget reduces the number of runs. It cannot remove the need to read and write the records.
+With $\mathrm{n}$ records and $\mathrm{C}$ sorted runs, the merge uses $\mathrm{O(n\log C)}$ comparisons and keeps $\mathrm{O(C)}$ run heads. Increasing the chunk budget reduces the number of runs. It cannot remove the need to read and write the records.
 
 [Extend for grouping](Extend.md) · [Group duplicates](Derep.md)

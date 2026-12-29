@@ -37,13 +37,13 @@ The implementation accepts up to one million query fragments and 100 million que
 1. For a test in the first five terminal positions, look immediately inward for an exact 16-base seed with qualities of at least Q20. Discard overly repetitive seeds with more than 64 occurrences.
 2. Check the surrounding sequence. Require 19 usable positions including the tested site and unanimous precursor support from compatible witnesses at Q30 or better at that site.
 3. Estimate background mismatches at internal offsets 9–13. The pooled end excess must reach four standard errors. At the fifth position, the signal must have fallen to at most half the positive peak.
-4. Compare the fold-averaged local intensity $q$ with the peak $q_{\max}$ and the smoothed control mismatch rate $b$.
+4. Compare the fold-averaged local intensity $\mathrm{q}$ with the peak $\mathrm{q_{\max}}$ and the smoothed control mismatch rate $\mathrm{b}$.
 
 $$
-q\geq\max\left(\frac{q_{\max}}4,\ 4(1-q)b\right).
+\mathrm{q\geq\max\left(\frac{q_{\max}}4,\ 4(1-q)b\right).}
 $$
 
-For $b=0.01$, the second term requires $q\geq 0.04/1.04$, or about 3.85%. A peak of 20% raises the actual requirement to 5%. An informative site must clear both conditions.
+For $\mathrm{b=0.01}$, the second term requires $\mathrm{q\geq 0.04/1.04}$, or about 3.85%. A peak of 20% raises the actual requirement to 5%. An informative site must clear both conditions.
 
 A separate `--witness-fastq` supplies additional evidence for recovery. Account for `recovered.fq.gz` separately when using this mode. See the [joint split specification](https://github.com/genomewalker/fqdup/blob/v2.3.0/JOINT_SPLIT.md) for the controls and output accounting.
 
@@ -51,11 +51,11 @@ A separate `--witness-fastq` supplies additional evidence for recovery. Account 
 
 The explicit-output interface supports `--out-damaged`, `--out-undamaged` and `--out-unresolved`. Use `--model-bin` when reusing a fitted model and keep its corresponding `--damage-json` and input provenance together. Check the model and library match before interpreting the calls.
 
-In the detected-signal likelihood path, the log likelihood ratio compares the read under damaged and background models. With prior damaged fraction $\pi$, a posterior log-odds threshold $\tau$ implies
+In the detected-signal likelihood path, the log likelihood ratio compares the read under damaged and background models. With prior damaged fraction $\mathrm{\text{π}}$, a posterior log-odds threshold $\mathrm{\text{τ}}$ implies
 
 $$
-\log\frac{P(x\mid\mathrm{damaged})}{P(x\mid\mathrm{background})}
-\geq \tau-\log\frac{\pi}{1-\pi}.
+\mathrm{\log\frac{P(x\mid\mathrm{damaged})}{P(x\mid\mathrm{background})}
+\geq \text{τ}-\log\frac{\text{π}}{1-\text{π}}.}
 $$
 
 Lower prior abundance requires stronger read evidence. The low-abundance ranking path instead selects from the upper tail of the score distribution. A rank in that tail is specific to the fitted library.

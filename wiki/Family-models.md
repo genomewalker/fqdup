@@ -6,15 +6,15 @@ Two different questions govern a duplicate call. Can the index find a plausible 
 
 ## Why the search finds a candidate
 
-Consider two strings of the same length that differ by at most $d$ substitutions. Partition both at the same boundaries into $d+1$ nonempty blocks. Each substitution can spoil only one block. At least one block must match exactly. This is the pigeonhole principle.
+Consider two strings of the same length that differ by at most $\mathrm{d}$ substitutions. Partition both at the same boundaries into $\mathrm{d+1}$ nonempty blocks. Each substitution can spoil only one block. At least one block must match exactly. This is the pigeonhole principle.
 
 For a 30-base read with substitutions at zero-based offsets 4 and 16, an index of three 10-base blocks can recover the parent through the last block.
 
 ```text
-Offsets       0–9         10–19       20–29
-Parent        ACCTGATTAC  GAGTCCGTCA  TATGCCAGTA
-Child         ACCTAATTAC  GAGTCCATCA  TATGCCAGTA
-                  ^             ^     exact block
+Block      Parent       Child
+ 0–9       ACCTGATTAC   ACCTAATTAC
+10–19      GAGTCCGTCA   GAGTCCATCA
+20–29      TATGCCAGTA   TATGCCAGTA
 ```
 
 The index retrieves candidates. fqdup checks the bases before admitting an edge. A shared block alone says little in a low-complexity region. An insertion shifting the block boundaries falls outside this proof.
@@ -32,79 +32,79 @@ The three-block search counts a candidate once, at its first matching block. The
 
 ## Comparing a singleton with a founder
 
-The following calculation applies to `auto` and `capture`. Let $x$ be a singleton, $y$ a possible founder, $L$ their common length and $e_j$ the error probability from the child's quality at position $j$. Under a symmetric substitution model the odds of one specific wrong call relative to a correct call are
+The following calculation applies to `auto` and `capture`. Let $\mathrm{x}$ be a singleton, $\mathrm{y}$ a possible founder, $\mathrm{L}$ their common length and $\mathrm{e_j}$ the error probability from the child's quality at position $\mathrm{j}$. Under a symmetric substitution model the odds of one specific wrong call relative to a correct call are
 
 $$
-t_j=\frac{e_j}{3(1-e_j)}, \qquad
-R_y=\prod_{j:x_j\ne y_j} t_j.
+\mathrm{t_j=\frac{e_j}{3(1-e_j)}, \qquad
+R_y=\prod_{j:x_j\ne y_j} t_j.}
 $$
 
-$R_y$ compares the founder to a template identical to the child. One mismatch at Q10 contributes about 0.037. At Q30 it contributes about 0.000334. High-quality disagreements are much harder to explain as errors.
+$\mathrm{R_y}$ compares the founder to a template identical to the child. One mismatch at Q10 contributes about 0.037. At Q30 it contributes about 0.000334. High-quality disagreements are much harder to explain as errors.
 
 A second calculation asks whether one or two genuine differences could explain the data. Averaging over the three alternative bases at a site gives
 
 $$
-a_j=\begin{cases}
-t_j & x_j=y_j,\\
-(3-e_j)/(3e_j) & x_j\ne y_j.
-\end{cases}
+\mathrm{a_j=\begin{cases}
+\mathrm{t_j} & \mathrm{x_j=y_j},\\
+\mathrm{(3-e_j)/(3e_j)} & \mathrm{x_j\ne y_j}.
+\end{cases}}
 $$
 
 The stronger of the one-site and two-site alternatives has relative likelihood
 
 $$
-V=\max\left(\frac{\sum_j a_j}{L},
-\frac{2\sum_{j=2}^{L}a_j\sum_{i=1}^{j-1}a_i}{L(L-1)}\right).
+\mathrm{V=\max\left(\frac{\sum_j a_j}{L},
+\frac{2\sum_{j=2}^{L}a_j\sum_{i=1}^{j-1}a_i}{L(L-1)}\right).}
 $$
 
-The pair sum needs one pass. Before adding $a_j$ to the running sum, multiply it by the sum of earlier terms and add that product to the pair sum. All terms are nonnegative, so the first alternative can rule out attachment as soon as its sum reaches $L$.
+The pair sum needs one pass. Before adding $\mathrm{a_j}$ to the running sum, multiply it by the sum of earlier terms and add that product to the pair sum. All terms are nonnegative, so the first alternative can rule out attachment as soon as its sum reaches $\mathrm{L}$.
 
-Only one candidate may have adequate support. It must have $V<1$, win the relative likelihood comparison and satisfy
+Only one candidate may have adequate support. It must have $\mathrm{V<1}$, win the relative likelihood comparison and satisfy
 
 $$
-R_{\mathrm{best}}(1-V)>R_{\mathrm{second}}.
+\mathrm{R_{\mathrm{best}}(1-V)>R_{\mathrm{second}}.}
 $$
 
 Even a rival that fails another screen can narrow the margin. Substitution chemistry also matters. The search excludes transition explanations here and requires extra evidence for oxidation-like differences.
 
 ## Why composition matters
 
-A fragment made almost entirely of one base has very few distinct permutations. For counts $n_b$ of each base, define the log of that number and the size of the substitution neighborhood as
+A fragment made almost entirely of one base has very few distinct permutations. For counts $\mathrm{n_b}$ of each base, define the log of that number and the size of the substitution neighborhood as
 
 $$
-H=\log\frac{L!}{\prod_b n_b!},
-\qquad B_d=\sum_{r=0}^{d}\binom{L}{r}3^r.
+\mathrm{H=\log\frac{L!}{\prod_b n_b!},
+\qquad B_d=\sum_{r=0}^{d}\binom{L}{r}3^r.}
 $$
 
-For $T$ possible same-length comparisons including allowed orientations, both strings must satisfy $H\geq\log(TB_d/0.01)$. This screens chance neighbors under a composition-preserving null. Repeated genomic sequence can violate that null. Passing the screen cannot establish molecular identity.
+For $\mathrm{T}$ possible same-length comparisons including allowed orientations, both strings must satisfy $\mathrm{H\geq\log(TB_d/0.01)}$. This screens chance neighbors under a composition-preserving null. Repeated genomic sequence can violate that null. Passing the screen cannot establish molecular identity.
 
 ## Capture and recurrent variants
 
-In a capture library, independent molecules can share endpoints. After the founder competition, `capture` checks whether the evidence at a differing position could outweigh the founder support. For each founder copy $i$, take its worst base error probability $e_i^{\star}$ and accumulate the conservative support
+In a capture library, independent molecules can share endpoints. After the founder competition, `capture` checks whether the evidence at a differing position could outweigh the founder support. For each founder copy $\mathrm{i}$, take its worst base error probability $\mathrm{e_i^{\star}}$ and accumulate the conservative support
 
 $$
-D=\sum_i 2^{-24}\left\lfloor
+\mathrm{D=\sum_i 2^{-24}\left\lfloor
 2^{24}\left(1-\frac{e_i^{\star}}{3(1-e_i^{\star})}\right)
-\right\rfloor.
+\right\rfloor.}
 $$
 
-A difference with $a_j-1\geq D$ vetoes the attachment. The model also checks local recurrence. A veto retains the candidate as a separate observation. Neither abundance nor a shared endpoint alone identifies a PCR copy.
+A difference with $\mathrm{a_j-1\geq D}$ vetoes the attachment. The model also checks local recurrence. A veto retains the candidate as a separate observation. Neither abundance nor a shared endpoint alone identifies a PCR copy.
 
 ## What the original mates can establish
 
-The `guarded` path revisits proposed links using [evidence from merge](Derep.md#protecting-rare-changes-with-the-original-reads). Let $N$ be the family size before revision and $L$ the fragment length. At a differing site covered by both mates, the guard compares conservative whole bits of concordant support $b$ with the number of opportunities for a change.
+The `guarded` path revisits proposed links using [evidence from merge](Derep.md#protecting-rare-changes-with-the-original-reads). Let $\mathrm{N}$ be the family size before revision and $\mathrm{L}$ the fragment length. At a differing site covered by both mates, the guard compares conservative whole bits of concordant support $\mathrm{b}$ with the number of opportunities for a change.
 
 $$
-2^b>3LN
+\mathrm{2^b>3LN}
 $$
 
-For $L=60$ and $N=10$, the threshold is 1,800. Ten bits are insufficient. Eleven bits veto the link. A disagreement between mates cannot provide this concordant support.
+For $\mathrm{L=60}$ and $\mathrm{N=10}$, the threshold is 1,800. Ten bits are insufficient. Eleven bits veto the link. A disagreement between mates cannot provide this concordant support.
 
-When all differences have single coverage, let $k$ count child copies, $d$ count differences and $S$ sum the whole bits of support. An observation contributes a discretized version of $\log_2(3(1-e)/e)$. The guard uses a stricter multiplicity penalty
+When all differences have single coverage, let $\mathrm{k}$ count child copies, $\mathrm{d}$ count differences and $\mathrm{S}$ sum the whole bits of support. An observation contributes a discretized version of $\mathrm{\log_2(3(1-e)/e)}$. The guard uses a stricter multiplicity penalty
 
 $$
-S>\log_2\left[k(k+1)d(d+1)3^d
-\binom{N}{k}\binom{L}{d}\right].
+\mathrm{S>\log_2\left[k(k+1)d(d+1)3^d
+\binom{N}{k}\binom{L}{d}\right].}
 $$
 
 One single-covered difference on one child copy cannot veto the link. Two reads of the same molecule can corroborate a base call. They do not establish that the allele arose on two independent molecules.

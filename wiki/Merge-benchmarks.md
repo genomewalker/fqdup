@@ -271,11 +271,11 @@ once per pair, even when both mates cover it.
 * **Adapter** counts retained non-molecule bases in unmerged outputs.
   These bases have no molecule coordinate.
 
-With $C$ correct-only, $W$ wrong-only and $M$ mixed positions, the rate
+With $\mathrm{C}$ correct-only, $\mathrm{W}$ wrong-only and $\mathrm{M}$ mixed positions, the rate
 per million covered positions is
 
 $$
-\mathrm{wrong\text{-}only\ ppm}=10^6\,\frac{W}{C+W+M}.
+\mathrm{\mathrm{wrong\text{-}only\ ppm}=10^6\,\frac{W}{C+W+M}.}
 $$
 
 Omissions are outside that denominator. Rows follow the fragment ranking.

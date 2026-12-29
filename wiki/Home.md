@@ -7,9 +7,13 @@
 ## From read pairs to representatives
 
 ```bash
-fqdup merge -1 R1.fq.gz -2 R2.fq.gz -o paired --derep-evidence
-fqdup profile -i paired/merged.fq -o preview
-fqdup derep -i paired/merged.fq --evidence paired/evidence.bin -o dedup.fq.gz
+fqdup merge -1 R1.fq.gz -2 R2.fq.gz \
+    -o paired --derep-evidence
+fqdup profile -i paired/merged.fq \
+    -o preview
+fqdup derep -i paired/merged.fq \
+    --evidence paired/evidence.bin \
+    -o dedup.fq.gz
 ```
 
 Open `preview/profile.html` to check the library. The last command uses the original mates to assess rare differences. Keep `paired/merged.fq` in its original order so each read stays paired with its evidence. Unmerged reads remain separate.

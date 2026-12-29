@@ -103,8 +103,8 @@ heat-induced cytosine deamination. Potapov & Ong (2017) measured approximately
 The search indexes the unmasked interior of potential parent groups.
 With the default unlimited buckets, it omits the least abundant groups
 at each interior length from the parent index. If the minimum count is
-$m$, every child has count at least $m$ and a parent must have strictly
-more copies. A group of count $m$ can still be a child. When a bucket
+$\mathrm{m}$, every child has count at least $\mathrm{m}$ and a parent must have strictly
+more copies. A group of count $\mathrm{m}$ can still be a child. When a bucket
 cap is configured, all groups enter the index before capping so that
 the cap sees the same candidates in the same order.
 
@@ -113,7 +113,7 @@ the cap sees the same candidates in the same order.
 Encode A, C, G and T by 00, 01, 10 and 11. For each interior base compute
 
 $$
-w(b)=b_0\oplus b_1.
+\mathrm{w(b)=b_0\oplus b_1.}
 $$
 
 A and T have value zero. C and G have value one. An eligible
@@ -125,11 +125,11 @@ original bases. The search makes no decision about shared ancestry.
 
 For classes with more than 16 IDs, compute a lower bound before fetching
 a parent sequence. Keep the low bit of each base and combine positions
-64 bases apart by exclusive OR. Write $F(s)$ for the resulting 64-bit
+64 bases apart by exclusive OR. Write $\mathrm{F(s)}$ for the resulting 64-bit
 word. Each substitution flips at most one bit, so
 
 $$
-\mathrm{popcount}(F(x)\oplus F(y)) \leq d_H(x,y).
+\mathrm{\mathrm{popcount}(F(x)\oplus F(y)) \leq d_H(x,y).}
 $$
 
 A value above two rules out both one- and two-substitution matches. Two
@@ -164,8 +164,8 @@ checks still determine whether the groups collapse.
 
 ### Complexity
 
-For $n$ indexed parents in one length class, the default search stores
-$n$ IDs and sorts $n$ keys. If any bucket is crowded it also allocates
+For $\mathrm{n}$ indexed parents in one length class, the default search stores
+$\mathrm{n}$ IDs and sorts $\mathrm{n}$ keys. If any bucket is crowded it also allocates
 one 64-bit word per posting in that length class. The default uses one
 lookup per orientation, compared with six for explicitly capped lists.
 Scanning a large bucket can still take quadratic work across all queries.
@@ -178,27 +178,27 @@ The default substitution rule combines empirical recurrence, quality and
 abundance. Its score is a heuristic in natural-log units. It has no
 calibrated interpretation as a probability of a PCR error.
 
-Let $D$ count the distinct candidate bundles and $b_j$ the number observed
-in bin $j$. For a fitted bin the baseline frequency is
+Let $\mathrm{D}$ count the distinct candidate bundles and $\mathrm{b_j}$ the number observed
+in bin $\mathrm{j}$. For a fitted bin the baseline frequency is
 
 $$
-p_j = \mathrm{clamp}\left(
+\mathrm{p_j = \mathrm{clamp}\left(
 \frac{b_j+1}{D+1+\max(9999,100D)},10^{-6},1-10^{-6}
-\right).
+\right).}
 $$
 
-For an ordinary candidate with $m$ mismatches, parent and child support
-$P,C$, and child qualities $Q_j$ clamped to 1 through 60, the fitted score
+For an ordinary candidate with $\mathrm{m}$ mismatches, parent and child support
+$\mathrm{P,C}$, and child qualities $\mathrm{Q_j}$ clamped to 1 through 60, the fitted score
 takes the form
 
 $$
-S=3+\sum_{j=1}^m \log\left(\frac{10^{-Q_j/10}}{3p_j}\right)
-+m\log\left(\frac{P+1}{C+1}\right)+J.
+\mathrm{S=3+\sum_{j=1}^m \log\left(\frac{10^{-Q_j/10}}{3p_j}\right)
++m\log\left(\frac{P+1}{C+1}\right)+J.}
 $$
 
 The fitted intercept is fixed at 3 in each occupancy bin. The abundance
-term enters twice for two mismatches. $J$ is the joint dispersion adjustment.
-The general scoring routine can replace $p_j$ by $p_j+d_j(1-p_j)$ for
+term enters twice for two mismatches. $\mathrm{J}$ is the joint dispersion adjustment.
+The general scoring routine can replace $\mathrm{p_j}$ by $\mathrm{p_j+d_j(1-p_j)}$ for
 damage-compatible evidence. Ordinary protected substitutions are filtered
 before scoring. A positive score is necessary and the vetoes below still apply.
 
@@ -234,15 +234,15 @@ damage-normalized interior. Candidates undergo a separate check of the
 bases, change directions and fitted damage probabilities.
 
 By default a candidate must have three to five compatible differences
-and parent support at least five times child support. For $m$ differences
-and parent and child counts $P,C$, the count statistic must satisfy
+and parent support at least five times child support. For $\mathrm{m}$ differences
+and parent and child counts $\mathrm{P,C}$, the count statistic must satisfy
 
 $$
-P\log\frac{1-f_0}{1-f_1} + (C+m-1)\log\frac{f_0}{f_1} > \log T,
+\mathrm{P\log\frac{1-f_0}{1-f_1} + (C+m-1)\log\frac{f_0}{f_1} > \log T,}
 $$
 
-with $f_0=0.1$, $f_1=0.5$ and $T=10$. Each additional difference
-reduces the score by $\log 5$. This statistic is a decision rule.
+with $\mathrm{f_0=0.1}$, $\mathrm{f_1=0.5}$ and $\mathrm{T=10}$. Each additional difference
+reduces the score by $\mathrm{\log 5}$. This statistic is a decision rule.
 The recurrence veto can still block absorption if a child base at the
 same absolute position occurs in two eligible endpoint groups. The
 check can include unrelated sequences. An H=2 near-boundary counter

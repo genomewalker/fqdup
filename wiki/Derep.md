@@ -216,12 +216,12 @@ to keep the sequence groups from Pass 1.
 
 Parents are considered in descending order of original copy count.
 When several parents at the same count pass, `derep` compares how well
-each explains the child's observed bases. At mismatch $i$ let
-$p_i = \min(0.75,10^{-Q_i/10})$, where $Q_i$ is the child's Phred score.
+each explains the child's observed bases. At mismatch $\mathrm{i}$ let
+$\mathrm{p_i = \min(0.75,10^{-Q_i/10})}$, where $\mathrm{Q_i}$ is the child's Phred score.
 Relative to a perfect match the likelihood is
 
 $$
-L = \prod_{i \in \mathrm{mismatches}} \frac{p_i}{3(1-p_i)}.
+\mathrm{L = \prod_{i \in \mathrm{mismatches}} \frac{p_i}{3(1-p_i)}.}
 $$
 
 This assumes independent calls and equally likely alternative bases.
@@ -323,8 +323,8 @@ when its score is at least the effective threshold. When both the fitted
 includes a prevalence adjustment.
 
 $$
-\pi = \mathrm{clamp}(d_5/d_{\mathrm{anc}},10^{-6},1-10^{-6}),
-\qquad \tau_{\mathrm{eff}} = \tau-\log\frac{\pi}{1-\pi}.
+\mathrm{\text{π} = \mathrm{clamp}(d_5/d_{\mathrm{anc}},10^{-6},1-10^{-6}),
+\qquad \text{τ}_{\mathrm{eff}} = \text{τ}-\log\frac{\text{π}}{1-\text{π}}.}
 $$
 
 Otherwise the threshold is `--split-threshold` without adjustment. The

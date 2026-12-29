@@ -23,8 +23,11 @@ Each command uses named inputs and outputs. Replace the filenames below with you
 ### From pairs with mate support
 
 ```bash
-fqdup merge -1 R1.fq.gz -2 R2.fq.gz -o paired --derep-evidence
-fqdup derep -i paired/merged.fq --evidence paired/evidence.bin -o dedup.fq.gz
+fqdup merge -1 R1.fq.gz -2 R2.fq.gz \
+    -o paired --derep-evidence
+fqdup derep -i paired/merged.fq \
+    --evidence paired/evidence.bin \
+    -o dedup.fq.gz
 ```
 
 Keep the FASTQ unchanged. The evidence describes a specific sequence of records. Sorting or trimming between these commands breaks that contract. The surviving unmerged mates stay in separate files.
@@ -32,7 +35,8 @@ Keep the FASTQ unchanged. The evidence describes a specific sequence of records.
 ### From merged reads alone
 
 ```bash
-fqdup sort -i merged.fq.gz -o sorted.fq.gz --max-memory 8G
+fqdup sort -i merged.fq.gz \
+    -o sorted.fq.gz --max-memory 8G
 fqdup derep -i sorted.fq.gz -o dedup.fq.gz
 ```
 
@@ -41,7 +45,9 @@ If a profile suggests residual adapter stubs, [trim](Trim.md) **before** sorting
 ### Reuse existing extensions
 
 ```bash
-fqdup derep -i sorted.fq.gz --extended extended.sorted.fq.gz -o dedup.fq.gz
+fqdup derep -i sorted.fq.gz \
+    --extended extended.sorted.fq.gz \
+    -o dedup.fq.gz
 ```
 
 The two files must contain the same IDs in the same order. For automatic extension use `--extend` instead of `--extended FILE`.

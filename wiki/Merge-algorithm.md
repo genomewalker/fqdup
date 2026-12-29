@@ -21,14 +21,14 @@ reverse complement R2              [--------------------------]
                                    <--- 30 --->
 ```
 
-For an end-to-end overlap of width $w$ with no adapter read-through, the
+For an end-to-end overlap of width $\mathrm{w}$ with no adapter read-through, the
 fragment length is
 
 $$
-L = n_1 + n_2 - w.
+\mathrm{L = n_1 + n_2 - w.}
 $$
 
-Here $n_1$ and $n_2$ are the mate lengths. If the fragment is shorter
+Here $\mathrm{n_1}$ and $\mathrm{n_2}$ are the mate lengths. If the fragment is shorter
 than a read, sequencing can continue into adapter. The aligner also
 considers placements with adapter sequence beyond the fragment boundary.
 Those bases do not belong in the reconstructed molecule.
@@ -36,12 +36,12 @@ Those bases do not belong in the reconstructed molecule.
 Trimming both reads first could remove the only evidence for an overlap.
 fqdup checks the original reads first. A fast path handles exact agreement.
 The general path compares ungapped placements using the AdapterRemoval
-alignment code. For its ordinary overlap test, let $c$ count aligned
-columns with two called bases and $d$ count mismatches among them. The
+alignment code. For its ordinary overlap test, let $\mathrm{c}$ count aligned
+columns with two called bases and $\mathrm{d}$ count mismatches among them. The
 alignment must support a merge, have positive score and satisfy
 
 $$
-c \ge 11, \qquad d \le \lfloor 0.08c \rfloor.
+\mathrm{c \ge 11, \qquad d \le \lfloor 0.08c \rfloor.}
 $$
 
 For 30 called columns this permits two mismatches. Equal scores favor the
@@ -55,39 +55,39 @@ The short-overlap rules below use different evidence.
 
 A short exact match can occur by chance. For the 10-base test, fqdup
 compares that placement with **all** other end overlaps and with no
-overlap. Write $n=\min(n_1,n_2)$. At a called column, convert each Phred
-score $Q$ to an error probability $e(Q)=\min(0.75,10^{-Q/10})$.
+overlap. Write $\mathrm{n=\min(n_1,n_2)}$. At a called column, convert each Phred
+score $\mathrm{Q}$ to an error probability $\mathrm{e(Q)=\min(0.75,10^{-Q/10})}$.
 Assuming independent errors and equal probabilities for the three wrong
 bases, the probability of agreement given a common source base is
 
 $$
-p=(1-e_1)(1-e_2)+\frac{e_1e_2}{3}.
+\mathrm{p=(1-e_1)(1-e_2)+\frac{e_1e_2}{3}.}
 $$
 
 The first term covers two correct calls. The second covers two errors
 that select the same wrong base. Unrelated uniform bases agree with
-probability $1/4$. Thus the likelihood ratio for a width $k$ is
+probability $1/4$. Thus the likelihood ratio for a width $\mathrm{k}$ is
 
 $$
-B_k=\prod_{i=1}^{k} b_i,\qquad
+\mathrm{B_k=\prod_{i=1}^{k} b_i,\qquad
 b_i=\begin{cases}
-4p_i & \text{agreement},\\
-4(1-p_i)/3 & \text{disagreement},\\
+\mathrm{4p_i} & \text{agreement},\\
+\mathrm{4(1-p_i)/3} & \text{disagreement},\\
 1 & \text{either call is N}.
-\end{cases}
+\end{cases}}
 $$
 
 The model gives equal prior weight to overlap and no overlap, then splits
-the overlap weight equally across the $n$ placements. The 10-base proposal
+the overlap weight equally across the $\mathrm{n}$ placements. The 10-base proposal
 must satisfy
 
 $$
-B_{10} \ge 999\left(n+\sum_{k\ne 10} B_k\right).
+\mathrm{B_{10} \ge 999\left(n+\sum_{k\ne 10} B_k\right).}
 $$
 
-Here the sum runs over widths 1 through $n$ other than 10.
-The $n$ term represents no overlap after multiplying all prior weights
-by $2n$. This is a 999:1 odds requirement **under this model**. Repeats
+Here the sum runs over widths 1 through $\mathrm{n}$ other than 10.
+The $\mathrm{n}$ term represents no overlap after multiplying all prior weights
+by $\mathrm{2n}$. This is a 999:1 odds requirement **under this model**. Repeats
 and correlated errors can violate its assumptions. The two terminal
 words must also match exactly, occur uniquely in their respective reads
 and lack a shorter periodic pattern. A longer exact overlap rules out
@@ -110,7 +110,7 @@ supply the output sequence.
 Where only one mate covers a position, it supplies the base. In the
 ordinary overlap, a called base takes precedence over `N`. If two called
 bases disagree and have different qualities, the higher-quality call
-wins with initial quality $|Q_1-Q_2|$. For example, A at Q32 against G
+wins with initial quality $\mathrm{|Q_1-Q_2|}$. For example, A at Q32 against G
 at Q20 gives A at Q12. Equal-quality disagreements need separate handling.
 On the fallback path a tied pair of distinct called bases can retain R1
 at Q1 pending further checks. For a short join accepted after trimming,
@@ -130,12 +130,12 @@ Both may carry the same change from an earlier amplification cycle.
 A genuine rare variant can also produce this pattern.
 
 For each eligible pair of bases, the check combines the original mate
-likelihoods across copies. Let $L_d$ and $L_s$ be the integrated support
+likelihoods across copies. Let $\mathrm{L_d}$ and $\mathrm{L_s}$ be the integrated support
 for the proposed and current bases, respectively, after normalizing each
 observation by its larger likelihood. A change requires
 
 $$
-L_d \ge 99 (L_s + 10^{-5}).
+\mathrm{L_d \ge 99 (L_s + 10^{-5}).}
 $$
 
 This threshold is necessary but insufficient. Repeat and competing-sequence
@@ -153,13 +153,13 @@ for the likelihood calculation.
 
 ### Initial interval
 
-For each mate, the Mott rule scores a contiguous interval $[a,b)$ by
+For each mate, the Mott rule scores a contiguous interval $\mathrm{[a,b)}$ by
 
 $$
-S(a,b)=\sum_{i=a}^{b-1}\left(0.01-10^{-\max(3,Q_i)/10}\right).
+\mathrm{S(a,b)=\sum_{i=a}^{b-1}\left(0.01-10^{-\max(3,Q_i)/10}\right).}
 $$
 
-An `N` enters with $Q_i=0$. The scanner keeps the first strictly best
+An `N` enters with $\mathrm{Q_i=0}$. The scanner keeps the first strictly best
 positive interval and restarts after a negative running sum. If no
 interval has positive score, the mate has no Mott span.
 
@@ -179,10 +179,10 @@ stop the extension, as do A↔G or C↔T disagreements with a called base
 in the original read. These transitions can reflect ancient DNA damage.
 
 For this rule, if the successive proposed calls have calibrated risks
-$r_1,\ldots,r_k$, fqdup keeps the longest eligible extension satisfying
+$\mathrm{r_1,\ldots,r_k}$, fqdup keeps the longest eligible extension satisfying
 
 $$
-\sum_{i=1}^{k}r_i \le 0.0003\,k.
+\mathrm{\sum_{i=1}^{k}r_i \le 0.0003\,k.}
 $$
 
 This particular recovery pass accepts mates of 24–151 bases and only
@@ -200,17 +200,17 @@ support, original trimming decision, base, mate and distance to an end.
 Bases must form a prefix from the fixed start. A good base beyond a poor
 one therefore costs both positions. fqdup pools adjacent blocks whenever
 their estimated error per base would decrease going outward. The resulting
-blocks have increasing marginal costs. For a block $A$ with fitted
-probabilities $\hat e_i$, its cost and cost per base are
+blocks have increasing marginal costs. For a block $\mathrm{A}$ with fitted
+probabilities $\mathrm{\hat e_i}$, its cost and cost per base are
 
 $$
-C(A)=\sum_{i\in A}\hat e_i,\qquad
-\rho(A)=\frac{C(A)}{|A|}.
+\mathrm{C(A)=\sum_{i\in A}\hat e_i,\qquad
+\text{ρ}(A)=\frac{C(A)}{|A|}.}
 $$
 
-Let $E_0$ be the sum of predicted errors at the optional positions in
+Let $\mathrm{E_0}$ be the sum of predicted errors at the optional positions in
 the original paired spans. The pass takes blocks across the library in
-order of increasing $\rho$ up to a total cost of $0.95E_0$. It keeps
+order of increasing $\mathrm{\text{ρ}}$ up to a total cost of $\mathrm{0.95E_0}$. It keeps
 equal-cost-per-base blocks together. The mandatory first bases are outside
 this budget.
 

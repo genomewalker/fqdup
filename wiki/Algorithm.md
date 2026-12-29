@@ -6,10 +6,10 @@ A **pair** consists of two observations of one library fragment. A **family** is
 
 ## fqdup merge
 
-Reverse complement the second mate. For read lengths $n_1,n_2$ and proposed fragment length $L$, R1 covers $[0,n_1)$ and the reversed mate covers $[L-n_2,L)$. Intersect both with the proposed fragment. Their shared length in the ungapped case is
+Reverse complement the second mate. For read lengths $\mathrm{n_1,n_2}$ and proposed fragment length $\mathrm{L}$, R1 covers $\mathrm{[0,n_1)}$ and the reversed mate covers $\mathrm{[L-n_2,L)}$. Intersect both with the proposed fragment. Their shared length in the ungapped case is
 
 $$
-o(L)=\max\{0,\min(n_1,L)-\max(0,L-n_2)\}.
+\mathrm{o(L)=\max\{0,\min(n_1,L)-\max(0,L-n_2)\}.}
 $$
 
 With two 75-base reads, a 110-base insert gives 40 bases of overlap. A 50-base insert gives 50 bases of overlap and 25 bases beyond each insert end. Counting the read-through sequence as overlap would inflate support for the short placement.
@@ -26,7 +26,7 @@ With two 75-base reads, a 110-base insert gives 40 bases of overlap. A 50-base i
 
 ## fqdup extend
 
-Two copies trimmed to different lengths can share a path through a de Bruijn graph. [Extend](Extend.md) counts observed words of length $k$ and follows supported continuations. A read of length $L$ supplies at most $\max(0,L-k+1)$ words. Repeated sequence can make a continuation ambiguous.
+Two copies trimmed to different lengths can share a path through a de Bruijn graph. [Extend](Extend.md) counts observed words of length $\mathrm{k}$ and follows supported continuations. A read of length $\mathrm{L}$ supplies at most $\mathrm{\max(0,L-k+1)}$ words. Repeated sequence can make a continuation ambiguous.
 
 ## Extension grouping inside fqdup derep
 
@@ -41,13 +41,13 @@ Extended sequences serve as grouping keys. For each group, fqdup carries the lon
 
 ## Canonical hashing
 
-Let $H$ denote the 128-bit hash and $r$ reverse complementation. In the ordinary unmasked mode the key is
+Let $\mathrm{H}$ denote the 128-bit hash and $\mathrm{r}$ reverse complementation. In the ordinary unmasked mode the key is
 
 $$
-K(s)=\min\{H(s),H(r(s))\}.
+\mathrm{K(s)=\min\{H(s),H(r(s))\}.}
 $$
 
-Since $r(r(s))=s$ on A/C/G/T, reversing a read exchanges the two arguments and leaves the minimum unchanged. `--no-revcomp` retains orientation. Identical keys are evidence of sequence identity under those transformations. Even two truly identical fragments may have different molecular origins.
+Since $\mathrm{r(r(s))=s}$ on A/C/G/T, reversing a read exchanges the two arguments and leaves the minimum unchanged. `--no-revcomp` retains orientation. Identical keys are evidence of sequence identity under those transformations. Even two truly identical fragments may have different molecular origins.
 
 ## Memory model
 
