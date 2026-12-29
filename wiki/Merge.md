@@ -190,3 +190,5 @@ process RSS alone will underestimate that budget.
 | Scratch or publication fails | Check both filesystems for free space and write permissions. Verify the process exit status before using results. |
 
 For other builds, check `fqdup merge --help` on the installed binary.
+
+[How overlap decisions work](Merge-algorithm.md) · [Compare programs](Merge-benchmarks.md)

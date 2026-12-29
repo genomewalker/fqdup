@@ -85,3 +85,5 @@ The full payload consists of a u64 cluster ID, four u32 fields for flags,
 The footer CRC checks the offset array only. The representative fingerprint
 links records during replay. Keep independent file checksums for archival
 integrity.
+
+[Inspect a cluster](View.md) · [Family decisions](Family-models.md)

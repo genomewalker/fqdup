@@ -1,6 +1,8 @@
 # Paired-end merge benchmarks
 
-[Run fqdup merge](Merge.md) · [How it works](Merge-algorithm.md) · [Per-library counts](../benchmarks/merge/holdout-m/evidence/scores.tsv)
+[Run fqdup merge](Merge.md) · [How it works](Merge-algorithm.md) · [Per-library counts](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/evidence/scores.tsv)
+
+[Independent holdout](#independent-holdout-m) · [Speed and memory](#speed-and-memory) · [Reproduce the comparison](#check-the-numbers)
 
 ## Retest on 27 December 2026
 
@@ -13,13 +15,13 @@ PEAR default missed 101 fewer targets and made 252 false joins. Both
 leeHom versions missed 85 fewer and made two false joins each. They
 omitted 604 positions compared with fqdup's 1,000,593. Their wrong-only
 rates exceeded 2,150 per million. Trimming can remove both correct and
-incorrect bases. The [profile settings](../benchmarks/merge/profiles.tsv)
+incorrect bases. The [profile settings](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/profiles.tsv)
 show which methods trim ends. See [position accounting](#base-retention-and-error)
 for definitions.
 
 We reran all 19 competitor configurations against Balanced Ends
 `8becc7d63974b7e5`. The updated package produced identical FASTQ to
-`13a0b3cd9bd70204` in all 16 development files. The [run record](../benchmarks/merge/retest/README.md)
+`13a0b3cd9bd70204` in all 16 development files. The [run record](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/README.md)
 contains the commands, checksums and runtime recovery for leeHom 1.3.1.
 The F jobs ran on a busy shared host. Use the separate 10-million-pair
 test to compare throughput.
@@ -29,28 +31,80 @@ test to compare throughput.
 
 Each profile saw 400,000 pairs including 361,351 merge targets. Rank counts exact reconstructions. Wrong-only ppm uses covered positions across all output channels. Omissions and excluded pairs are separate. The time column sums four library medians, each from three runs. RSS is the largest process-tree sample across those runs.
 
-| Profile | Rank | Exact | Missed | False | Length errors | Substitutions | Wrong-only ppm | Omitted | Adapter bases | Excluded pairs | Seconds | RSS MiB |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| fqdup | 1 | 349,033 | 2,997 | 0 | 0 | 9,321 | 558.40 | 1,000,593 | 0 | 0 | 4.14 | 88 |
-| SeqPrep | 2 | 345,989 | 3,710 | 0 | 4 | 11,648 | 2136.37 | 16,095 | 124 | 0 | 89.67 | 4 |
-| leeHom-1.3.1 | 3 | 345,759 | 2,912 | 2 | 0 | 12,680 | 2150.51 | 604 | 0 | 0 | 6.08 | 179 |
-| leeHom-1.2.15 | 4 | 345,740 | 2,912 | 2 | 0 | 12,699 | 2151.34 | 604 | 0 | 0 | 66.66 | 224 |
-| PEAR-default | 5 | 345,336 | 2,896 | 252 | 17 | 13,102 | 2164.58 | 81,178 | 0 | 0 | 9.64 | 156 |
-| AR2-no-trim | 6 | 345,335 | 4,056 | 0 | 0 | 11,960 | 2143.57 | 0 | 64,266 | 0 | 4.01 | 12 |
-| vsearch | 7 | 345,153 | 3,767 | 0 | 0 | 12,431 | 2160.63 | 0 | 14,138 | 0 | 1.24 | 29 |
-| PEAR-strict | 8 | 345,125 | 3,344 | 1 | 3 | 12,879 | 2167.69 | 1,175 | 0 | 0 | 9.15 | 156 |
-| AR2-Q20 | 9 | 344,818 | 4,056 | 0 | 921 | 11,556 | 2050.49 | 163,652 | 63,548 | 0 | 4.13 | 12 |
-| NGmerge | 10 | 344,193 | 5,230 | 0 | 0 | 11,928 | 2144.23 | 0 | 282,756 | 0 | 0.75 | 3 |
-| AR3-speed | 11 | 343,912 | 4,056 | 0 | 0 | 13,383 | 2191.83 | 0 | 64,266 | 0 | 1.11 | 61 |
-| fastp | 12 | 343,572 | 4,892 | 0 | 0 | 12,887 | 2171.46 | 749 | 13,743 | 0 | 21.06 | 1460 |
-| fastp-correction | 12 | 343,572 | 4,892 | 0 | 0 | 12,887 | 2171.46 | 749 | 13,743 | 0 | 16.53 | 1461 |
-| AR3-default | 14 | 343,565 | 2,963 | 3 | 2,312 | 12,511 | 1945.10 | 339,889 | 0 | 0 | 1.06 | 65 |
-| AR3-Mott-0.05 | 15 | 343,172 | 4,056 | 0 | 2,205 | 11,918 | 1941.44 | 319,289 | 57,047 | 0 | 1.22 | 63 |
-| AR3-t29 | 16 | 342,132 | 2,963 | 3 | 8,042 | 8,214 | 618.00 | 3,067,983 | 0 | 0 | 1.06 | 63 |
-| AR3-Mott-0.01 | 17 | 339,476 | 4,056 | 0 | 9,833 | 7,986 | 618.96 | 3,135,348 | 23,747 | 4 | 1.33 | 62 |
-| FLASH2 | 18 | 317,474 | 30,158 | 0 | 0 | 13,719 | 2205.91 | 0 | 6,206,398 | 0 | 0.82 | 32 |
-| BBMerge-strict-ecct | 19 | 201,539 | 150,297 | 0 | 0 | 9,515 | 2151.27 | 0 | 31,779,458 | 0 | 11.35 | 803 |
-| BBMerge-strict | 20 | 162,512 | 190,861 | 0 | 0 | 7,978 | 2137.43 | 0 | 39,334,472 | 0 | 8.00 | 254 |
+#### Fragment reconstruction
+
+| Profile | Rank | Exact | Missed | False | Length errors | Substitutions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| fqdup | 1 | 349,033 | 2,997 | 0 | 0 | 9,321 |
+| SeqPrep | 2 | 345,989 | 3,710 | 0 | 4 | 11,648 |
+| leeHom-1.3.1 | 3 | 345,759 | 2,912 | 2 | 0 | 12,680 |
+| leeHom-1.2.15 | 4 | 345,740 | 2,912 | 2 | 0 | 12,699 |
+| PEAR-default | 5 | 345,336 | 2,896 | 252 | 17 | 13,102 |
+| AR2-no-trim | 6 | 345,335 | 4,056 | 0 | 0 | 11,960 |
+| vsearch | 7 | 345,153 | 3,767 | 0 | 0 | 12,431 |
+| PEAR-strict | 8 | 345,125 | 3,344 | 1 | 3 | 12,879 |
+| AR2-Q20 | 9 | 344,818 | 4,056 | 0 | 921 | 11,556 |
+| NGmerge | 10 | 344,193 | 5,230 | 0 | 0 | 11,928 |
+| AR3-speed | 11 | 343,912 | 4,056 | 0 | 0 | 13,383 |
+| fastp | 12 | 343,572 | 4,892 | 0 | 0 | 12,887 |
+| fastp-correction | 12 | 343,572 | 4,892 | 0 | 0 | 12,887 |
+| AR3-default | 14 | 343,565 | 2,963 | 3 | 2,312 | 12,511 |
+| AR3-Mott-0.05 | 15 | 343,172 | 4,056 | 0 | 2,205 | 11,918 |
+| AR3-t29 | 16 | 342,132 | 2,963 | 3 | 8,042 | 8,214 |
+| AR3-Mott-0.01 | 17 | 339,476 | 4,056 | 0 | 9,833 | 7,986 |
+| FLASH2 | 18 | 317,474 | 30,158 | 0 | 0 | 13,719 |
+| BBMerge-strict-ecct | 19 | 201,539 | 150,297 | 0 | 0 | 9,515 |
+| BBMerge-strict | 20 | 162,512 | 190,861 | 0 | 0 | 7,978 |
+
+#### Base errors and omissions
+
+| Profile | Wrong-only ppm | Omitted | Adapter bases | Excluded pairs |
+| --- | ---: | ---: | ---: | ---: |
+| fqdup | 558.40 | 1,000,593 | 0 | 0 |
+| SeqPrep | 2136.37 | 16,095 | 124 | 0 |
+| leeHom-1.3.1 | 2150.51 | 604 | 0 | 0 |
+| leeHom-1.2.15 | 2151.34 | 604 | 0 | 0 |
+| PEAR-default | 2164.58 | 81,178 | 0 | 0 |
+| AR2-no-trim | 2143.57 | 0 | 64,266 | 0 |
+| vsearch | 2160.63 | 0 | 14,138 | 0 |
+| PEAR-strict | 2167.69 | 1,175 | 0 | 0 |
+| AR2-Q20 | 2050.49 | 163,652 | 63,548 | 0 |
+| NGmerge | 2144.23 | 0 | 282,756 | 0 |
+| AR3-speed | 2191.83 | 0 | 64,266 | 0 |
+| fastp | 2171.46 | 749 | 13,743 | 0 |
+| fastp-correction | 2171.46 | 749 | 13,743 | 0 |
+| AR3-default | 1945.10 | 339,889 | 0 | 0 |
+| AR3-Mott-0.05 | 1941.44 | 319,289 | 57,047 | 0 |
+| AR3-t29 | 618.00 | 3,067,983 | 0 | 0 |
+| AR3-Mott-0.01 | 618.96 | 3,135,348 | 23,747 | 4 |
+| FLASH2 | 2205.91 | 0 | 6,206,398 | 0 |
+| BBMerge-strict-ecct | 2151.27 | 0 | 31,779,458 | 0 |
+| BBMerge-strict | 2137.43 | 0 | 39,334,472 | 0 |
+
+#### Time and memory on panel F
+
+| Profile | Seconds | RSS MiB |
+| --- | ---: | ---: |
+| fqdup | 4.14 | 88 |
+| SeqPrep | 89.67 | 4 |
+| leeHom-1.3.1 | 6.08 | 179 |
+| leeHom-1.2.15 | 66.66 | 224 |
+| PEAR-default | 9.64 | 156 |
+| AR2-no-trim | 4.01 | 12 |
+| vsearch | 1.24 | 29 |
+| PEAR-strict | 9.15 | 156 |
+| AR2-Q20 | 4.13 | 12 |
+| NGmerge | 0.75 | 3 |
+| AR3-speed | 1.11 | 61 |
+| fastp | 21.06 | 1460 |
+| fastp-correction | 16.53 | 1461 |
+| AR3-default | 1.06 | 65 |
+| AR3-Mott-0.05 | 1.22 | 63 |
+| AR3-t29 | 1.06 | 63 |
+| AR3-Mott-0.01 | 1.33 | 62 |
+| FLASH2 | 0.82 | 32 |
+| BBMerge-strict-ecct | 11.35 | 803 |
+| BBMerge-strict | 8.00 | 254 |
 
 ### Real libraries, 10 million pairs each
 
@@ -106,7 +160,7 @@ This follow-up used 16 physical cores on one shared node. We rotated
 the three commands within each input. Compare times within a row
 because node load differed from the earlier AR3 comparison. Default
 and parallel used package `fdffacffdcebf36f`. Serial used
-`8becc7d63974b7e5`. The [reproduction files](https://github.com/genomewalker/fqdup/tree/main/benchmarks/merge/retest/writer)
+`8becc7d63974b7e5`. The [reproduction files](https://github.com/genomewalker/fqdup/tree/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/writer)
 include all 48 runs, the output checksums and the table generator.
 
 ### Computing support during merge
@@ -133,7 +187,7 @@ Inline reduced CPU time and process memory in every row. It used
 roughly one GiB more temporary storage per 10 million pairs. That
 space also consumes memory on tmpfs. The small differences in elapsed
 time on a shared node give no evidence of a speedup. See the
-[measurements and method](https://github.com/genomewalker/fqdup/tree/main/benchmarks/merge/retest/inline).
+[measurements and method](https://github.com/genomewalker/fqdup/tree/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/inline).
 
 ## Independent holdout M
 
@@ -293,7 +347,7 @@ This was a new draw from familiar simulation profiles. The model and
 settings were fixed before generation. The simulator checks covered
 120.8 million input bases and found no coordinate or truth-base mismatches.
 There were no simulated indels. Copies within a library can be related.
-On a separate [repeat-rich development panel](../benchmarks/merge/holdout-m/dev/paired.tsv)
+On a separate [repeat-rich development panel](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/dev/paired.tsv)
 of 400,000 pairs, the same merger made 5,757 false joins and 2,661
 wrong-length merges. The zero counts on
 holdout M should not be extrapolated to repetitive libraries.
@@ -356,15 +410,15 @@ default length and N filters. The raw tables call the untrimmed profile
 
 ## Check the numbers
 
-The [per-library table](../benchmarks/merge/holdout-m/evidence/scores.tsv)
+The [per-library table](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/evidence/scores.tsv)
 contains all 84 results. `fqdup56` is the holdout candidate and `fqdup`
-is the control. In the [plain](../benchmarks/merge/holdout-m/real/plain.tsv),
-[gzip](../benchmarks/merge/holdout-m/real/gzip.tsv) and
-[memory](../benchmarks/merge/holdout-m/real/memory.tsv) tables, `bundle`
+is the control. In the [plain](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/real/plain.tsv),
+[gzip](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/real/gzip.tsv) and
+[memory](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/real/memory.tsv) tables, `bundle`
 is the holdout build. `scan` is a development build, separate from the
 accuracy control.
 
-From the repository root, rebuild the [archived tables](../benchmarks/merge/holdout-m/RESULTS.md)
+From the repository root, rebuild the [archived tables](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/RESULTS.md)
 with Ruby and the CSV library. This compares the aggregates without
 rerunning the tools or downloading reads.
 
@@ -373,11 +427,11 @@ cd benchmarks/merge/holdout-m
 ruby tables.rb | diff -u RESULTS.md -
 ```
 
-The [protocol](../benchmarks/merge/holdout-m/protocol/protocol.md) specifies
+The [protocol](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/protocol/protocol.md) specifies
 the acceptance criteria against the earlier control. The
-[tool commands](../benchmarks/merge/holdout-m/protocol/predict),
-[channel mappings](../benchmarks/merge/holdout-m/protocol/score-all.rb)
-and [scorer](../benchmarks/merge/holdout-m/protocol/score.rb) document
+[tool commands](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/protocol/predict),
+[channel mappings](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/protocol/score-all.rb)
+and [scorer](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/protocol/score.rb) document
 how the counts were obtained. Repeating the original experiment requires
 the simulator, quality profiles, pinned tools and input reads.
 
@@ -413,4 +467,4 @@ medians, including startup. Peak memory is the largest observed RSS.
 | 20 | BBMerge-strict | 162,512 | 190,861 | 0 | 2137.43 | 10.417 | 252.0 |
 <!-- end merge table -->
 
-[Full results](../benchmarks/merge/LEADERBOARD.md) · [Reproduction instructions](../benchmarks/merge/README.md)
+[Full results](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/LEADERBOARD.md) · [Reproduction instructions](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/README.md)

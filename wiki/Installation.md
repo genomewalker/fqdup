@@ -157,3 +157,5 @@ conda install -c conda-forge cxx-compiler
 export CXX=$CONDA_PREFIX/bin/x86_64-conda-linux-gnu-g++
 cmake ..
 ```
+
+[Next, work through a library](Shotgun-and-capture.md) · [Command reference](Usage.md)

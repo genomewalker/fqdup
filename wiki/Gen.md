@@ -1,22 +1,18 @@
 # fqdup gen
 
-Line references are to `src/gen.cpp` at `fb62967`.
+`fqdup gen` generates independent single reads with known damage labels. Use it to check a profile or the effect of a library setting. It does not simulate capture enrichment, paired overlap or the genealogy of a PCR family.
 
-## Status
+```bash
+fqdup gen -o sim.fq.gz -n 10000 --seed 17
+fqdup profile -i sim.fq.gz -o simulated
+```
 
-Internal/dev tool: a synthetic FASTQ generator for testing and benchmarking
-against a known ground truth. It is listed as a subcommand
-(`fqdup --help`, `src/main.cpp:36`: "Generate synthetic FASTQ with
-configurable damage patterns") but does not appear in the typical pipeline
-workflow (`src/main.cpp:42-49`) — it produces test input, not pipeline
-output.
+## Generating a read
 
-## Purpose
-
-Generates IID reads at a fixed length and GC content, split into an "ancient"
+The generator draws independent reads at a fixed length and GC content, split into an "ancient"
 and a "modern" class (`--f-damaged` sets the ancient fraction), then applies
 three independent damage channels to the ancient reads plus background
-substitution noise to all reads (file header comment, `gen.cpp:1-9`):
+substitution noise to all reads.
 
 - **Channel A — deamination**: 5' C→T, exponential decay from position 0
   (amplitude `--dmg5-max`, rate `--dmg5-lambda`). For `ds` libraries also 3'
@@ -25,15 +21,12 @@ substitution noise to all reads (file header comment, `gen.cpp:1-9`):
   (`--oxog`), independent of read position.
 - **Channel E — depurination**: with probability `--depur`, a pyrimidine
   (C/T) at position 0 of an ancient read is replaced by a purine (A or G,
-  drawn in proportion to base composition) (`gen_main` :221-225).
+  drawn in proportion to base composition).
 
 Every read's header records its ground-truth class:
-`@SYN:<index>:damaged` or `@SYN:<index>:undamaged` (:248-250).
+`@SYN:<index>:damaged` or `@SYN:<index>:undamaged`.
 
 ## CLI flags
-
-`print_usage` :21-50. All arguments take a value; `-h`/`--help` prints this
-and exits 0.
 
 | Flag | Effect | Default |
 |---|---|---|
@@ -59,11 +52,11 @@ and exits 0.
 Validation: `--read-len` must be ≥1, `--q-score` in `[0,93]`, all
 probability flags (`--gc`, `--f-damaged`, `--bg-ct`, `--bg-ga`, `--oxog`,
 `--depur`, `--dmg5-max`, and any explicitly-set `--dmg3-*-max`) in `[0,1]`,
-and all resolved lambda rates `>0` (:119-165).
+and all resolved lambda rates `>0`.
 
 ## Input / output
 
 No input file — sequence and damage are drawn from the seeded PRNG. Output
 is a single FASTQ file (gzip level 6 if `-o` ends in `.gz`, plain text
 otherwise); a one-line run summary (fraction damaged, library type, damage
-parameters) is printed to stdout on completion (:266-273).
+parameters) is printed to stdout on completion.

@@ -1,89 +1,63 @@
 # fqdup split
 
-Classifies reads as damaged/undamaged without deduplicating (`split.cpp:0-2`).
-Estimates a damage profile, builds a per-read LLR split model, then streams the
-input once routing each read to `--out-damaged` / `--out-undamaged`.
+[Profile the library](Damage.md) · [Joint evidence](#joint-evidence) · [Model files](#model-files)
 
-Line references are to `src/split.cpp` on `feat/merge-indel-dimer-qc` at `aa3d27f`.
+`fqdup split` partitions reads by evidence of terminal damage. A read from an ancient molecule can have no informative terminal bases. Keep the unresolved records when estimating how much of the library the classifier could evaluate.
 
-## Pipeline
+## Preview and separate
 
-**1. Obtain a `DamageProfile`** — three mutually exclusive tiers, selected by flag:
+Run both commands on the same input. Choose fresh output directories.
 
-- **Tier 0** `--model-bin FILE` — loads a full split model
-  (`fqdup_model_io::read_split_model_bin` :132), produced by
-  `fqdup profile --model-bin-out`. Skips both Pass-0 estimation and the LSD
-  scan entirely.
-- **Tier 1** `--damage-json FILE` — loads a scalar model
-  (`load_damage_model_json` :148), produced by `fqdup profile --damage-json-out`.
-  Skips Pass-0; one LSD pass still builds the length-stratified bins.
-- **Tier 2** (default) — self-estimate via `estimate_damage_with_qc` (:164),
-  capped at `--damage-deam-sample` reads (default 5,000,000). Adaptive
-  escalation (:171-188): if the profile is inconclusive
-  (`pi_state` not `DETECTED`/`LOW_ABUNDANCE`) and the strongest signal
-  `d_max > 0.02` at the read cap, rescans at full depth (`max_reads = 0`).
+```bash
+fqdup profile -i dedup.fq.gz -o preview
+fqdup split -i dedup.fq.gz -o separated
+```
 
-**2. Digest guard** (`guard_digest` :118) — for Tier 0/1, compares the model's
-stored input digest against a freshly computed digest of `-i`; refuses a
-mismatched pairing unless `--allow-model-mismatch` is set.
+Read `preview/report.json` first. If you know the preparation, supply the same `--library-type ds` or `--library-type ss` to both commands. The library type determines which patterns the classifier looks for at each end.
 
-**3. Build the empirical LLR scorer** (skipped if Tier 0 already loaded a full
-model). Whether to run the length-stratified scan is `--split-model`-gated
-(:198-201): `bulk` forces it off, `empirical` forces it on, `auto` (default)
-runs it iff `max(d_max_5prime, d_max_3prime) > 0.01`. If run,
-`estimate_damage_split_model` (:206) builds a `LengthStratifiedDamageProfile`,
-reusing Tier 2's Pass-0 histogram when available. `split_model =
-DamageSplitModel::build(lsd_data, profile)` (:214).
+| File in `separated/` | Meaning |
+|---|---|
+| `selected.fq.gz` | Reads satisfying the selection rule |
+| `remainder.fq.gz` | Reads evaluated and retained outside the selected set |
+| `unresolved.fq.gz` | Reads for which the method abstained |
+| `report.json` | Decision and counts for the run |
 
-**4. Threshold selection** — `split_policy(pi_est)` (:228) gates on the
-confidence state of the estimated damage fraction `pi`:
+The three FASTQ counts should add up to the input count. If the library cannot be classified, all reads can be unresolved. Report that count separately. Treating every unselected read as modern would bias the estimate.
 
-- **not splittable** (`ABSTAIN`/`BELOW_FLOOR`) — threshold set to `+inf`; every
-  read routes to undamaged (:240-242).
-- **`LOW_ABUNDANCE`** ("yield-locked") — an extra full pass scores every read
-  into a 20001-bin LLR histogram over `[-100, 100]`; the cut is placed where
-  the upper-tail count matches `pi * n_scan`, i.e. the top-`pi`-fraction
-  best-ranked reads are routed as damaged (:243-267).
-- **`DETECTED`** (posterior-threshold) — `effective_threshold = split_threshold
-  - log_prior_odds` (:268-277).
+## Joint evidence
 
-**5. Streaming pass** (:308-321) — reads the input once, scores each read with
-`split_model.score(seq)` (LLR), and writes it to the damaged or undamaged
-output by comparing the score to `effective_threshold`.
+For merged, deduplicated fragments with a known preparation, the optional joint method looks for other fragments that establish the precursor base. The following example uses a double-stranded library.
 
-## Score dump (debug)
+```bash
+fqdup split -i dedup.fq.gz -o joint --joint-split --library-type ds
+```
 
-`FQDUP_SPLIT_SCORES` env var (not a CLI flag) — if set, dumps
-`header<TAB>split_model_llr<TAB>shared_lsd_llr` per read to the given path, for
-computing a per-read ROC/AUC against synthetic-data ground truth (:298-313).
+The implementation accepts up to one million query fragments and 100 million query bases. It fits the signal in five folds so a query does not determine its own calibration.
 
-## CLI flags
+1. For a test in the first five terminal positions, look immediately inward for an exact 16-base seed with qualities of at least Q20. Discard overly repetitive seeds with more than 64 occurrences.
+2. Check the surrounding sequence. Require 19 usable positions including the tested site and unanimous precursor support from compatible witnesses at Q30 or better at that site.
+3. Estimate background mismatches at internal offsets 9–13. The pooled end excess must reach four standard errors. At the fifth position, the signal must have fallen to at most half the positive peak.
+4. Compare the fold-averaged local intensity $q$ with the peak $q_{\max}$ and the smoothed control mismatch rate $b$.
 
-(`usage` :22-48)
+$$
+q\geq\max\left(\frac{q_{\max}}4,\ 4(1-q)b\right).
+$$
 
-| Flag | Effect | Default |
-|---|---|---|
-| `-i, --input FILE` | Input FASTQ (raw or `.gz`); need not be sorted | required |
-| `--out-damaged FILE` | Write damaged reads here | one of the two `--out-*` required |
-| `--out-undamaged FILE` | Write undamaged reads here | one of the two `--out-*` required |
-| `--library-type STR` | `ds`, `ss`, or `auto` (inferred) | `ds` |
-| `--split-model STR` | `auto`, `bulk`, or `empirical` | `auto` |
-| `--split-threshold F` | LLR threshold for a damaged call | `0.0` |
-| `--damage-deam-sample N` | Max reads for the Pass-0 damage scan | `5000000` |
-| `--model-bin FILE` | Reuse a full split model (Tier 0) | — |
-| `--damage-json FILE` | Reuse a scalar model (Tier 1) | — |
-| `--allow-model-mismatch` | Accept a model with a mismatched input digest | off |
-| `-t, --threads N` | Threads | all available, capped at 16 for I/O |
+For $b=0.01$, the second term requires $q\geq 0.04/1.04$, or about 3.85%. A peak of 20% raises the actual requirement to 5%. An informative site must clear both conditions.
 
-## Output caveat
+A separate `--witness-fastq` supplies additional evidence for recovery. Account for `recovered.fq.gz` separately when using this mode. See the [joint split specification](https://github.com/genomewalker/fqdup/blob/v2.3.0/JOINT_SPLIT.md) for the controls and output accounting.
 
-Every threshold branch logs that the split is a **pi-calibrated enrichment, not a
-pure partition** (:266, :276): reference-free per-read damage separation is weak, so
-`--out-damaged` is enriched for damage, not a clean partition. To measure the actual
-per-read separation for a given run, set `FQDUP_SPLIT_SCORES` on a synthetic dataset
-(see Score dump above) — the log no longer quotes a fixed AUC number.
+## Model files
 
-## User-facing
+The explicit-output interface supports `--out-damaged`, `--out-undamaged` and `--out-unresolved`. Use `--model-bin` when reusing a fitted model and keep its corresponding `--damage-json` and input provenance together. Check the model and library match before interpreting the calls.
 
-Yes — top-level subcommand (`main.cpp:34,64`), not part of the short
-documented workflow list (`main.cpp:42-49`) but listed in the subcommand table.
+In the detected-signal likelihood path, the log likelihood ratio compares the read under damaged and background models. With prior damaged fraction $\pi$, a posterior log-odds threshold $\tau$ implies
+
+$$
+\log\frac{P(x\mid\mathrm{damaged})}{P(x\mid\mathrm{background})}
+\geq \tau-\log\frac{\pi}{1-\pi}.
+$$
+
+Lower prior abundance requires stronger read evidence. The low-abundance ranking path instead selects from the upper tail of the score distribution. A rank in that tail is specific to the fitted library.
+
+[Return to the tutorial](Shotgun-and-capture.md) · [All commands](Usage.md)

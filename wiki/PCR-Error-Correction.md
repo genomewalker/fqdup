@@ -1,11 +1,13 @@
 # PCR error correction (Phase 3)
 
+[Run derep](Derep.md) · [Candidate search](#finding-parents-without-losing-eligible-matches) · [Decision score](#decision-score) · [Other family models](Family-models.md)
+
 `fqdup derep` groups identical reads and optionally masks damage-prone ends
 before looking for likely copying errors. A rare sequence one base away
 from an abundant sequence could be a copying error or an independent
 variant. Phase 3 uses abundance, quality and recurrence to decide which
-groups to combine. Read [[Damage-Aware-Deduplication]] for the masking
-step and [[Derep]] for command options.
+groups to combine. Read [Damage Aware Deduplication](Damage-Aware-Deduplication.md) for the masking
+step and [Derep](Derep.md) for command options.
 
 ## Standard family model
 
@@ -127,7 +129,7 @@ a parent sequence. Keep the low bit of each base and combine positions
 word. Each substitution flips at most one bit, so
 
 $$
-\operatorname{popcount}(F(x)\oplus F(y)) \leq d_H(x,y).
+\mathrm{popcount}(F(x)\oplus F(y)) \leq d_H(x,y).
 $$
 
 A value above two rules out both one- and two-substitution matches. Two
@@ -180,7 +182,7 @@ Let $D$ count the distinct candidate bundles and $b_j$ the number observed
 in bin $j$. For a fitted bin the baseline frequency is
 
 $$
-p_j = \operatorname{clamp}\left(
+p_j = \mathrm{clamp}\left(
 \frac{b_j+1}{D+1+\max(9999,100D)},10^{-6},1-10^{-6}
 \right).
 $$

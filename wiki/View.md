@@ -1,59 +1,37 @@
 # fqdup view
 
-Line references are to `src/view.cpp` at `fb62967`.
+Use `fqdup view` to inspect the cluster history saved by [derep](Derep.md). You need the `.fqcl` file. The representative FASTQ alone does not contain the family tree.
 
-## Purpose
+```bash
+fqdup view -i clusters.fqcl
+fqdup view -i clusters.fqcl --top-members 10
+fqdup view -i clusters.fqcl -o clusters.html
+```
 
-`fqdup view` inspects `.fqcl` cluster genealogy files — the binary format
-written by the derep clustering stage (read via `cf::Reader` /
-`fqdup/cluster_format.hpp`). It is a read-only debug/reporting tool: header
-summary, single-cluster trees, cross-cluster bundling, and a FASTQ-to-cluster
-lookup, in plain text, JSON, or a static HTML viz.
+Start with the header and metadata. Choose a cluster ID from the ranked output before opening its tree. The HTML report defaults to the 50 largest clusters by member count.
 
-User-facing (listed as a subcommand in `fqdup --help`, `src/main.cpp:37`).
+## Read the tree
 
-## Modes
+```bash
+fqdup view -i clusters.fqcl --cluster 0
+fqdup view -i clusters.fqcl --staircase 0
+```
 
-`usage()` at `view.cpp:899`. Exactly one mode applies per invocation; default
-is the header summary.
+The root is the retained sequence. An edge records the position and base change linking a child to its parent. The staircase aligns those changes by position. If the root has ten reads in its subtree and a child has three, those three are already part of the ten. Summing subtree counts double-counts descendants.
 
-- **(no flags)** — header summary: `n_clusters` and the file's `metadata`
-  JSON blob (`print_header` :117).
-- **`--cluster N`** — ASCII tree of cluster `N`: walks the edge list from the
-  root (parent) outward, printing each node's position, from→to base, and
-  `n_reads` (subtree size) (`print_tree` :122).
-- **`--staircase N`** — per-node mismatch grid for cluster `N`: one row per
-  node, `.` where a base matches the parent, the differing base otherwise
-  (`print_staircase` :154, edits applied via `apply_edits` :96).
-- **`--bundle [--end-k K]`** — groups all clusters by a hash of their first
-  and last K bases (`fqdup::bundlekey::from_cluster`, `bundle_key.hpp`),
-  default `K=16`. Prints one row per bundle: key, cluster count, member
-  cluster IDs (`print_bundles` :187).
-- **`--bundle-staircase HEX`** — renders `--staircase` for every cluster
-  sharing bundle key `HEX` (`print_bundle_staircase` :210).
-- **`--min-bundle-size N`** (default `2`) — with `--bundle`, hides bundles
-  with fewer than `N` member clusters.
-- **`--top-members N`** / **`--top-edges N`** — top-`N` clusters by member
-  count or edge count, via a bounded heap over all clusters (`print_top`
-  :224).
-- **`--dump-members`** — TSV `cluster_id\tmember_id`, one row per member,
-  for every cluster.
-- **`--member-of FASTQ`** — for every record in `FASTQ`, emits TSV
-  `read_name\tcluster_id` (`cluster_id=-1` if unmapped). Matching is by exact
-  canonical (strand-agnostic) sequence fingerprint (xxhash3-128 over the
-  sequence and its reverse complement, `mo_canonical_fp` :783); it indexes
-  every reconstructed node sequence of every cluster (`emit_member_of` :803).
-  Damage-mask-merged twins whose exact base sequence differs from any indexed
-  node report `-1` — this is an exact-match lookup, not damage-aware.
-- **`--json`** — emit structured JSON instead of plain text. Envelope:
-  `{"schema":"fqdup.view.v1","fqcl":{path,n_clusters,metadata},"query":{mode,args},"data":...}`
-  (`emit_envelope_open` :76). Exception: `--dump-members --json` emits NDJSON
-  (one cluster object per line, no envelope).
-- **`--html PATH`** — writes a self-contained HTML visualization of the top
-  50 clusters by member count to `PATH` (`emit_html_static` :538). Combine
-  with `--top-members N` / `--top-edges N` to change the count and ranking.
+| Question | Option |
+|---|---|
+| Which clusters have the most members? | `--top-members N` |
+| Which have the most edges? | `--top-edges N` |
+| Which records belong to each cluster? | `--dump-members` |
+| Which cluster contains an exact sequence? | `--member-of reads.fq.gz` |
+| Which clusters share an end signature? | `--bundle` with optional `--end-k K` and `--min-bundle-size N` |
+| How do the clusters in a bundle differ? | `--bundle-staircase HEX` |
 
-## Input / output
+## Why a lookup can return −1
 
-Input: one `.fqcl` file (positional argument). Output: stdout (plain text,
-JSON, or NDJSON depending on mode/flags) or the file at `--html PATH`.
+The membership lookup compares canonical sequence fingerprints against reconstructed nodes in either orientation. A read grouped by a damage mask can differ from every stored sequence. A result of `-1` means the exact lookup found no match. Use the membership export to investigate how records were grouped.
+
+Add `--json` for structured output. Most queries use the `fqdup.view.v1` envelope. The member dump with `--json` emits a stream of JSON objects, one per cluster.
+
+[Cluster file format](cluster-format.md) · [Family decisions](Family-models.md)

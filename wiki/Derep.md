@@ -1,5 +1,7 @@
 # fqdup derep
 
+[Choose an input](#choose-an-input) · [Family models and mate evidence](Family-models.md) · [Standard correction](PCR-Error-Correction.md)
+
 ## Purpose
 
 `fqdup derep` selects one original FASTQ record per sequence cluster. Identical
@@ -321,7 +323,7 @@ when its score is at least the effective threshold. When both the fitted
 includes a prevalence adjustment.
 
 $$
-\pi = \operatorname{clamp}(d_5/d_{\mathrm{anc}},10^{-6},1-10^{-6}),
+\pi = \mathrm{clamp}(d_5/d_{\mathrm{anc}},10^{-6},1-10^{-6}),
 \qquad \tau_{\mathrm{eff}} = \tau-\log\frac{\pi}{1-\pi}.
 $$
 

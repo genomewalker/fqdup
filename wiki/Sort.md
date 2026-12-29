@@ -1,71 +1,28 @@
 # fqdup sort
 
-External merge sort of a FASTQ file by read ID: parallel chunk creation + sort,
-then a k-way streaming merge. Sort originals before `derep`.
-Precomputed extensions must have the same IDs in the same order.
+`fqdup sort` orders FASTQ records by read identifier. Use it before joining files by ID or when starting the [merged-only workflow](Shotgun-and-capture.md#start-from-merged-reads-alone). With a saved `evidence.bin`, keep the original merge order and skip this step.
 
-Line references are to `src/sort.cpp` on `feat/merge-indel-dimer-qc` at `aa3d27f`.
+```bash
+fqdup sort -i merged.fq.gz -o sorted.fq.gz --max-memory 8G -t . -p 4
+```
 
-## Pipeline
+Use `-t` to put the temporary files on a filesystem with room for uncompressed reads. The working memory budget controls chunking. Allow additional room for decompression buffers, worker queues and the output writer.
 
-**Phase 1 — chunk creation** (`create_chunks` :830). A single `SortReaderBridge`
-(:58, dispatches to rapidgzip/ISA-L/zlib via `make_fastq_reader`) reads records
-into a pool of arena-backed chunk buffers. `num_writers = threads/2` (min 2)
-worker threads pull filled buffers off a queue, sort each in place, and write
-it to an uncompressed temp file (`write_sorted_chunk` :1059). The reader blocks
-on backpressure until a buffer returns to the pool.
+## Which records come first?
 
-**Phase 2 — k-way merge** (`merge_chunks` :1133). Opens every sorted chunk file
-via `make_fastq_reader`, merges with a min-heap keyed on read ID, and writes the
-output (compressed if `-o` ends in `.gz`). Ties break by chunk index so equal
-keys from different chunks always emerge in chunk order — deterministic output
-regardless of which writer thread finished a chunk first (:1176-1191).
+The key excludes the leading `@` and stops at the first space or tab. Header comments stay in the output.
 
-## Sort key
-
-`trim_id` (:209): strips a leading `@` and everything from the first
-space/tab.
-
-- Default — lexicographic byte comparison of the trimmed ID.
-- `-N` (natural order) — key is `(alpha prefix, numeric suffix)`; the trailing
-  digit run is parsed into a `uint64_t` so `read_2` sorts before `read_10`
-  (`write_sorted_chunk` :1077-1100, `merge_chunks` `make_nat_key` :1159-1167).
-
-Both chunk sort and merge use `stable_sort` / index tie-break, so equal-key
-reads keep their original relative order end to end.
-
-## Chunk sizing
-
-`--max-memory` drives `chunk_size_bytes_` via `adjust_chunk_size_for_input`
-(:778): estimates uncompressed size assuming a 3.5x gzip ratio, then targets
-`threads/2` chunks below 10GB estimated size, `threads` between 10-100GB, and
-`threads*2` above 100GB, clamped to `[2GB, max_memory/20]` per chunk.
-`create_chunks` additionally caps `chunk_size_bytes_` to
-`max_memory / (num_writers+2) / 3` so the preallocated buffer pool stays inside
-the memory budget (:843-852).
-
-## Compression backends
-
-Read: ISA-L igzip if built `HAVE_ISAL`, else zlib — same for write. `sort.cpp`
-cannot link rapidgzip directly (`fastq_io_backend.cpp` owns those symbols;
-ODR constraint, :741-742); rapidgzip reads only happen indirectly through
-`SortReaderBridge` → `make_fastq_reader` (:833-834).
-
-## CLI flags
-
-(`print_usage` :1248-1267)
-
-| Flag | Effect | Default |
+| Order | First | Second |
 |---|---|---|
-| `-i FILE` | Input FASTQ (`.gz` supported) | required |
-| `-o FILE` | Output FASTQ (`.gz` compresses) | required |
-| `--max-memory SIZE` | Memory budget, e.g. `64G` | required |
-| `-p THREADS` | Sorting threads | `hardware_concurrency()` |
-| `-t DIR` | Temp directory | `.` |
-| `-N` | Natural-order sort (numeric suffix) | off (lexicographic) |
-| `--fast` | Uncompressed intermediate chunks | off |
+| Default, lexicographic | `read10` | `read2` |
+| `-N`, numeric suffix | `read2` | `read10` |
 
-## User-facing
+Equal keys retain input order. For synchronized joins, use the same ordering on every input. Check that the identifier sets match. Sorting cannot replace a missing mate or distinguish identifiers that differ only after whitespace.
 
-Yes — top-level subcommand, first step of the documented workflow
-(`main.cpp:43-48`).
+## External merge sort
+
+The reader fills a bounded chunk, sorts its records and writes the sorted run to temporary storage. The merge keeps the next record of each run in a heap. After emitting the smallest key, it replaces that entry from the same run. Earlier runs win ties.
+
+With $n$ records and $C$ sorted runs, the merge uses $O(n\log C)$ comparisons and keeps $O(C)$ run heads. Increasing the chunk budget reduces the number of runs. It cannot remove the need to read and write the records.
+
+[Extend for grouping](Extend.md) · [Group duplicates](Derep.md)

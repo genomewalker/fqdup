@@ -1,26 +1,21 @@
 # fqdup profile
 
-## Purpose
-
-`fqdup profile` profiles ancient DNA deamination damage and computes the
-per-position mask that would be applied by `fqdup extend` and `fqdup derep
---damage collapse`. It is a standalone diagnostic command, run it before the
-full pipeline to inspect the damage profile, verify that library-type
-auto-detection is correct, and decide whether `--damage collapse` is warranted.
-
----
-
-## Usage
+`fqdup profile` measures terminal composition without a reference genome. Run it on one physical library. Compare the ends to the interior before interpreting a high terminal T frequency as evidence of damage.
 
 ```bash
-fqdup profile (-i FILE | -1 R1.fq -2 R2.fq) [options]
+fqdup profile -i merged.fq.gz -o preview
 ```
 
-`-i` and `-1`/`-2` can be combined: the merged stream carries both termini and
-the raw pairs add extra 5'/3' depth, finalized as separate accumulators (not
-pooled). At least one input mode is required.
+Open `preview/profile.html` for the plots. Use `preview/profile.json` for estimates and `preview/report.json` for the [split](Split.md) preview. To export selected tables instead, use explicit destinations.
 
-### Options
+```bash
+fqdup profile -i merged.fq.gz --json profile.json --tsv profile.tsv
+```
+
+[Interpret a curve](#reading-a-terminal-curve) · [Paired inputs](#paired-end-mode) · [Ancient fraction](#ancient-fraction-estimation-json-only) · [Context tables](#context-resolved-damage-blocks-json-only)
+
+## Options
+
 
 | Flag | Description | Default |
 |------|-------------|---------|
@@ -43,141 +38,47 @@ pooled). At least one input mode is required.
 
 ---
 
-## Algorithm
+## Reading a terminal curve
 
-`fqdup profile` is a fully multi-threaded single-pass profiler. The producer
-streams the FASTQ into batches of 8,192 sequences; N worker threads each
-own their own `SampleDamageProfile` (no locking). After all reads are
-processed, the per-thread profiles are merged and finalized in a single call.
+Let $j=0$ denote the terminal base and count inward. Among reads covering the position, the 5′ statistic is
 
-The profiling and finalization logic is provided by
-[libtaph](https://github.com/genomewalker/libtaph). It measures
-four biological channels per position:
+$$
+f_5(j)=\frac{T_j}{C_j+T_j}.
+$$
 
-- **5' C→T**, T/(T+C) at positions 0–14 from the 5' end
-- **3' G→A decay**, A/(A+G) at positions 0–14 from the 3' end
-- **3' G→A spike**, amplitude at 3' position 0 (ligation-site signal in SS libraries)
-- **3' C→T**, T/(T+C) at 3' positions 0–14 (SS-original reads only)
+If there are 60 T and 40 C observations, $f_5=0.60$. A background frequency of 0.48 leaves an excess of 0.12. This is a difference of 12 percentage points. The true precursor base is unknown, so 60% is not the fraction of cytosines that deaminated.
 
-Background rates are **tail-anchored**: estimated from positions 20..49 of
-the terminal accumulator (denom ≥ 100), where the exponential damage
-component has decayed by 1–2 orders of magnitude. This avoids the bias of a
-global-mean baseline, which leaks deamination signal into `b` and collapses
-`d_max` in damaged libraries.
+An exponential curve describes how a terminal excess fades with distance. With background $b$, initial amplitude $A$ and positive decay rate $\lambda$,
 
-Alongside `d_max` libtaph reports a per-channel **area-excess** statistic
-(sum of `rate − bg` over the first 10 positions) and a likelihood-ratio
-score against the bg-only null. These are non-parametric companions used by
-the classifier when the exponential fit is noisy.
+$$
+f(j)=b+A\exp(-\lambda j),\qquad j_{1/2}=\frac{\log 2}{\lambda}.
+$$
+
+An amplitude of 0.12 and a half-distance of two bases predict an excess of 0.06 at $j=2$. Inspect the counts as well as the curve. Unequal read lengths, very low coverage or a recurrent terminal adapter can all change the observed fractions.
 
 ### Paired-end mode
 
-When `fqdup profile` is given `-1/-2`, the profiler runs in native PE mode:
-`R1[i]` maps to top-strand 5'-end position `i` and the complement of `R2[i]`
-maps to top-strand 3'-end position `i` of the **same fragment**. Running SE
-on each mate separately would attribute R2's 5'-end signal to a non-existent
-second 5' damage process and would pollute ct5 with bottom-strand G→A.
+```bash
+fqdup profile -1 R1.fq.gz -2 R2.fq.gz -o paired-preview
+```
 
-Pairs whose insert length is shorter than the read length read into the
-sequencing adapter; their bases would otherwise imprint adapter composition
-onto the terminal channels (the failure mode that produced the
-`LV7001884491` v8 SS_orig misclassification of a DS library). libtaph
-detects short-insert pairs by R1/R2 overlap (15 bp window, ≤3 mismatches)
-and skips them. The skip count is reported as `pe_short_insert_skipped`.
+R1 contributes the 5′ end. Complemented R2 contributes the 3′ end of the same fragment. Profiling each mate separately would treat both ends as 5′ observations. Check `pe_short_insert_skipped` for pairs excluded because adapter read-through could distort the end counts.
 
 ### Library-type detection
 
-A 7-model BIC competition determines whether the library is double-stranded
-(DS) or single-stranded (SS, complement-only or original-strand). The models
-jointly evaluate which combination of channels explains the data better than
-the null (no damage). The winning model is reported along with individual BIC
-scores and channel amplitudes.
+The profiler compares candidate end patterns, including a no-damage model. To interpret the reported Bayesian information criterion, let $k$ count fitted parameters, $n$ denote the sample size and $\ell$ the fitted log likelihood.
 
-See [[Damage-Aware-Deduplication]] for a full description of the classifier.
+$$
+\mathrm{BIC}=k\log n-2\ell
+$$
+
+Lower values favor a model after accounting for its additional parameters. A small gap gives little separation. Use preparation metadata where available. See [terminal masking](Damage-Aware-Deduplication.md) for the downstream effect of the 3′ channel.
 
 ### Mask computation
 
-After finalization, positions where the observed excess deamination rate
-exceeds `--mask-threshold` are flagged for masking. The mask is reported in
-the human-readable output and, if `--tsv` is specified, in the per-position
-table.
-
----
+The mask records positions whose excess exceeds `--mask-threshold`. Inspect the per-position counts in the TSV before enabling collapse in `derep`.
 
 ## Output
-
-### Human-readable report
-
-```
-=== fqdup damage ===
-Input:   merged.fq.gz
-Threads: 16
-Reads:   5,582,073 scanned
-Length:  min=30  mean=91.2  max=150
-
-Library: DS (auto-detected)
-  BIC  bias=0.0  DS=125432.1  SS=42.0  SS_full=89.3
-  winner=DS  second=SS_full  margin=125342.8
-  post p_ds=1.000  p_ss=0.000  p_bias=0.000  p_winner=1.000
-  fit  CT5_amp=0.1928  ΔBIC=125432.1  GA3_amp=0.0403  ΔBIC=1248.7  GA0_amp=0.0201  ΔBIC=22.3  CT3_amp=0.0012  ΔBIC=0.1
-  5' terminal shift: +0.0193  (z=18.4)
-  3' terminal shift: +0.0040  (z=3.9)
-
-5'-end   d_max=0.1928  lambda=0.246  bg=0.4872
-3'-end   d_max=0.0403  lambda=0.069  bg=0.5091
-combined d_max=0.1928  (source=5prime) [validated]
-
-Mask threshold: 0.05 → 1 position masked (pos 0)
-
-pos  5'_CT   5'_GA   3'_GA
----  ------  ------  ------
-  0  0.2194  0.4895  0.0521  *
-  1  0.1571  0.4888  0.0458
-  2  0.1048  0.4891  0.0432
-  ...
-```
-
-The banner reads `=== fqdup damage ===` regardless of the `profile` subcommand
-name — a leftover from the tool's pre-rename internals, not a typo in your
-invocation.
-
-Fields:
-
-- **Library**, DS or SS, auto-detected or forced. Composition-bias warnings are printed if the read-end base composition makes library-type detection unreliable.
-- **BIC**, BIC scores for the null model (bias), DS, SS, and SS-full (diagnostic). Higher means better fit.
-- **winner / second / margin**, The two best-scoring models by BIC and the gap between them; `[artifact-contaminated: ...]` is appended when the library-artifact checks flag the winner.
-- **post p\_ds / p\_ss / p\_bias / p\_winner**, Posterior model probabilities; `[low confidence]` when `p_winner` is below the classifier's confidence threshold.
-- **fit**, Amplitude and ΔBIC for each of the four biological channels.
-- **terminal shift / z-score**, Observed minus background T/(T+C) or A/(A+G) at the terminal positions; the z-score indicates significance.
-- **d_max / lambda / bg**, Exponential decay parameters for each end, and the combined d_max (the larger of the two, used as the aggregate damage indicator).
-- **\[validated\] / \[mixture\] / \[ARTIFACT\]**, Additional flags from the libtaph classifier. `[ARTIFACT]` signals the damage pattern is inconsistent with genuine ancient DNA.
-- **Mask threshold**, Which positions exceed the threshold and would be masked in `fqdup extend` / `fqdup derep --damage collapse`.
-- **Per-position table**, Observed T/(T+C) and A/(A+G) frequencies at each of the first 15 positions; `*` marks masked positions.
-- **adapter stubs** (when detected), Per-end read fraction over all reads:
-  `adapter stubs: 5'=CTCTTC (1.2% of reads) 3'=TTTCCC (1.6% of reads)`.
-  If stubs are present at > ~0.5% run `fqdup trim` before `fqdup extend` to
-  remove them. The same fractions appear in `--json` as
-  `adapter_stub5_read_fraction`, `adapter_stub3_read_fraction`, and
-  `adapter_stub_reads_checked`. Stubs are a **DS-only** phenomenon; SS
-  libraries have no P5 adapter at the 5′ end and will never show a 5′ stub.
-
-- **`NOTE: adapter artifact — 5' fit start=posN  3' fit start=posN (d_max corrected to peak of pos1-5)`** (when present), printed when base-composition at the ligation junction suppresses the expected damage signal at position 0. This is **not** an untrimmed adapter stub. The adapter's terminal bases set the nucleotide composition at the first (5′) or last (3′) sequenced position of a read, creating a systematic deviation from the interior baseline that is unrelated to deamination chemistry.
-
-  Two patterns trigger the 5′ flag:
-  - *Classic*: pos-0 C→T rate is below the interior baseline while pos-1 is above — the adapter's terminal base is predominantly not a C, suppressing T at pos-0.
-  - *Jump*: pos-1 is clearly elevated (> 2%) and the pos-0 → pos-1 jump exceeds 3 percentage points — the ligation composition masks the depletion against an elevated baseline.
-
-  For the 3′ end, two patterns set `position_0_artifact_3prime`:
-  - *SS ligation spike*: pos-0 A/(A+G) is more than 5 percentage points above
-    the pos-1–4 mean — the CircLigase ligation junction elevates A at the
-    terminal position unrelated to deamination.
-  - *DS blunting gap*: pos-0 G→A is depleted (shift < −0.005 vs interior)
-    while pos-1 is clearly elevated (shift > 0.01) and the pos-0 → pos-1 jump
-    exceeds 3 percentage points — adapter-mediated blunting suppresses the
-    terminal G→A signal in DS libraries. Only detectable by comparing pos-0
-    to pos-1 directly; averaging pos-1–4 dilutes the signal below threshold.
-
-  When flagged, libtaph searches for the BIC-optimal decay start position (1–10) and `d_max` is set to the peak damage rate over positions 1–5. The `fit start=posN` value is the position where the exponential decay fit begins. Reported d_max values remain biologically meaningful; only the fit anchor shifts.
 
 ### TSV output (`--tsv`)
 
@@ -241,28 +142,13 @@ The `--json` output also includes a `damage_types` array with one entry per chan
 
 ## Ancient fraction estimation (JSON only)
 
-`fqdup profile --json` includes an `ancient_fraction` block when bulk d_max > 0.01.
-It decomposes reads into a damaged and non-damaged class using
-a soft-EM approach rather than a hard LLR threshold.
+The estimate is conditional on the assumed damage in the damaged component. If its expected excess is $d$ and the remaining component has no excess, the mixture gives
 
-### Method
+$$
+E_{\mathrm{library}}=\pi d.
+$$
 
-A per-read log-odds score (LLR) is computed from the per-position C→T and G→A
-rates. Instead of hard-classifying reads at LLR > 0, each read contributes to
-the fraction accumulators with a **posterior weight**:
-
-```
-P(damaged | read) = sigmoid(LLR + log(π / (1 − π)))
-```
-
-where π is a prior estimate derived from the ratio of bulk d_max to the
-per-fraction LSD d_max. This weighting is applied over the first `N_SOFT_POS`
-terminal positions for both 5′ and 3′ accumulators.
-
-The result is that at **high endogenous fractions** (high PPV), soft-EM and
-hard-call estimates agree closely. At **low endogenous fractions** where the
-hard-call damaged pool is dominated by false positives, soft-EM yields a
-lower, more accurate π and d_max.
+A measured excess of 0.03 is compatible with a fraction of 0.30 at $d=0.10$ or 0.60 at $d=0.05$. The observed excess alone cannot distinguish the two explanations. Interpret the estimate alongside preparation, read length, uncertainty and independent controls. Do not equate it with an independently measured contamination fraction.
 
 ### JSON fields
 
@@ -296,45 +182,6 @@ lower, more accurate π and d_max.
 
 `d_max_3prime_fit = 0` when the 3′ fit cannot converge (e.g. DS libraries with
 pos-0 artifact and insufficient gradient across positions 1–7).
-
----
-
-## Typical workflow
-
-Run `fqdup profile` first to inspect the profile before committing to
-`--damage collapse`:
-
-```bash
-fqdup profile -i merged.fq.gz --tsv damage_profile.tsv
-```
-
-Then use the output to decide:
-
-1. **d_max_5 < 0.02 and d_max_3 < 0.02**, no meaningful damage; skip
-   `--damage collapse` in `fqdup derep` entirely.
-
-2. **Library type looks wrong**, override with `--library-type ds|ss` in
-   `fqdup profile` first to confirm, then pass the same flag to `fqdup extend`
-   and `fqdup derep`.
-
-3. **mask-threshold produces too many / too few masked positions**, adjust
-   `--mask-threshold` and re-run `fqdup profile` until the masked zone matches
-   the damage plot. Then pass the same threshold to `fqdup extend` and
-   `fqdup derep`.
-
-4. **Supply manual parameters**, use the printed d_max and lambda values
-   directly:
-
-```bash
-fqdup derep \
-  -i nonext.deduped.fq.gz -o nonext.final.fq.gz \
-  --min-length 30 --damage collapse \
-  --damage-dmax5 0.193 --damage-lambda5 0.246 \
-  --damage-dmax3 0.040 --damage-lambda3 0.069 \
-  --mask-threshold 0.05
-```
-
-This skips Pass 0 in `fqdup derep` and uses the pre-computed parameters.
 
 ---
 
@@ -377,3 +224,80 @@ inflating z-scores for channels F and G without affecting A/T-context
 channel H. Extraction negative controls showing this pattern should be
 checked for known lab contaminant taxa before interpreting F/G elevation
 as oxidative aDNA signal.
+
+---
+
+## Context-resolved damage blocks (JSON only)
+
+These blocks provide finer-grained, context-specific views of damage beyond
+the scalar channel statistics above. All are computed reference-free from raw
+FASTQ and are present in every `--json` output.
+
+### `deam_context_spectrum` — 16-channel trinucleotide C→T spectrum
+
+Reports the C→T terminal excess (terminal rate − interior rate) for each of
+the 16 N[C→T]N contexts. Channel order: `ACA ACC ACG ACT CCA CCC CCG CCT GCA GCC GCG GCT TCA TCC TCG TCT`.
+
+| Field | Description |
+|-------|-------------|
+| `channels` | Channel labels (string[16]) in the order used by all arrays |
+| `ct_5prime_excess[16]` | 5′ terminal C→T excess per context |
+| `ct_3prime_excess[16]` | 3′ terminal C→T excess per context |
+| `ga_3prime_rc_excess[16]` | 3′ G→A reverse-complement excess (independent check) |
+| `primary_arm` | `"5prime"` or `"3prime"` — which terminus dominates |
+| `sum_positive_excess` | Scalar sum of positive 5′ entries |
+
+The four CpG channels (next = G: ACG, CCG, GCG, TCG) are driven by
+5-methylcytosine deamination; the twelve non-CpG channels reflect unmethylated
+hydrolytic C→T. Comparing CpG vs non-CpG excess indicates methylation state
+of the source.
+
+### `deam_stratified_channels` — ancient vs modern damage strata
+
+Summarises methylation and depurination signals per deamination stratum.
+
+| Stratum | Reads selected |
+|---------|----------------|
+| `modern` | No terminal C→T at either end (stratum 0) |
+| `bulk` | All reads |
+| `ancient` | Maximum terminal C→T at both ends (stratum 4) |
+
+Per stratum: `n_reads`, `methylation_next_cond_logodds` (log-odds CpG-context
+enrichment among terminal C→T events; positive = methylated source),
+`depurination_index` (terminal A+G enrichment, Channel E, restricted to stratum).
+
+### `trinuc_spectrum_by_deam` — raw trinucleotide counts per stratum
+
+Raw context counts underlying `deam_context_spectrum`, split by deamination
+stratum. Shape: `[n_strata][64]` (64 = all trinucleotide contexts, indexed as
+`prev×16 + mid×4 + next`). Four arrays: `tri_5prime_terminal`,
+`tri_5prime_interior`, `tri_3prime_terminal`, `tri_3prime_interior`. Used to
+compute per-stratum excess rates for any context without EM.
+
+### `damage_channel_stats` — per-channel terminal/interior summary
+
+Reports terminal excess, interior fraction, exponential decay constant, and
+strand-balance (`coupled_balance`) for all 12 substitution channels at both
+5′ and 3′ ends. Useful for detecting terminal G→T enrichment relative to C→T:
+a `coupled_balance` ≫ 1 for the GT channel indicates a strand-asymmetric OxoG
+library-prep artefact (Costello 2013); values near 1 support in-situ oxidation.
+
+### `tetranuc_damage_rates` — 4-mer C→T and G→T context rates
+
+Extends to 4-mer resolution (prev + central + next1 + next2). Four keys:
+`ct_5prime`, `gt_5prime`, `ct_5prime_by_deam[5]`, `gt_5prime_by_deam[5]`.
+Context keys are 4-character strings `PGNN`. Per-context fields:
+`terminal_rate`, `interior_rate`, `excess`, `terminal_n`, `interior_n`.
+
+**Stratum-monotonicity test for G→T authenticity.** The `gt_5prime_by_deam`
+array (strata 0–4, where 4 = most damaged reads) should show monotonically
+increasing pool-weighted G→T excess if the signal is genuine ancient oxidation —
+because oxidised molecules co-occur with deaminated molecules in the ancient
+fraction. An OxoG library-prep artefact introduced during sonication produces
+G→T that is uncorrelated with deamination stratum and therefore gives a flat
+or non-monotone stratum profile.
+
+**GG-adjacent enrichment** (G→T elevated for 4-mer keys where prev = G or
+next1 = G) is the chemical fingerprint of one-electron guanine oxidation
+via oxidative hole-transport along the DNA helix, as distinct from diffuse
+free-radical damage which elevates all contexts uniformly.

@@ -1,168 +1,54 @@
 # Algorithm
 
+[Tutorial](Shotgun-and-capture.md) · [Command index](Usage.md) · [Benchmark definitions](Merge-benchmarks.md#fragment-recovery)
+
+A **pair** consists of two observations of one library fragment. A **family** is a set of records grouped by sequence evidence. A **molecule count** requires assumptions about amplification and coincident sequences. The distinction matters when many fragments cover the same captured target.
+
 ## fqdup merge
 
-The [merge algorithm](Merge-algorithm.md) explains how fqdup places
-overlapping reads, checks short matches against alternative placements,
-calls consensus bases and selects the 3′ ends of surviving mates.
-The [merge benchmarks](Merge-benchmarks.md) measure both fragment
-recovery and per-base errors across all output files.
+Reverse complement the second mate. For read lengths $n_1,n_2$ and proposed fragment length $L$, R1 covers $[0,n_1)$ and the reversed mate covers $[L-n_2,L)$. Intersect both with the proposed fragment. Their shared length in the ungapped case is
 
-## fqdup extend
+$$
+o(L)=\max\{0,\min(n_1,L)-\max(0,L-n_2)\}.
+$$
 
-`fqdup extend` builds a self-referential de Bruijn k-mer graph from the merged
-reads and extends each read outward from both ends. It runs three passes:
+With two 75-base reads, a 110-base insert gives 40 bases of overlap. A 50-base insert gives 50 bases of overlap and 25 bases beyond each insert end. Counting the read-through sequence as overlap would inflate support for the short placement.
 
-**Pass 0: damage estimation.** Samples the first 500k reads (configurable via
-`--damage-sample`) to fit an exponential decay model to C→T and G→A frequencies.
-Identifies terminal positions where excess damage exceeds `--mask-threshold`
-(default 0.05). These positions are masked in Pass 1 to exclude damaged k-mers
-from the graph. Pass 0 is skipped when `--no-damage` or `--mask-5`/`--mask-3` are
-given.
+[Placement and consensus](Merge-algorithm.md) explains how candidates compete, how qualities enter the call and what happens when no placement wins. Save [mate evidence](Derep.md#protecting-rare-changes-with-the-original-reads) if the next step needs to distinguish a disagreement from two concordant observations.
 
-**Pass 1: k-mer graph construction.** Streams all reads and inserts every
-interior k-mer (excluding masked terminal positions) into an oriented k-mer
-store. Oriented storage: for each canonical k-mer K, both K and RC(K) are
-inserted so that left-extension is equivalent to a right-walk on the reverse
-complement. This avoids separate forward/reverse traversal logic.
+## Profile and split
 
-Key properties of the graph:
-- **Exact 2-bit k-mer keys** (no hashing, no collision risk). k≤31 fits in a
-  single `uint64_t`. Two separate stores are NOT kept, one canonical store
-  covers all orientations.
-- **Low-complexity filter**: k-mers with fewer than 3 distinct 2-mers (e.g.
-  homopolymers) are discarded. This prevents spurious extensions in repetitive
-  regions.
-- **Minimum count filter**: k-mers with edge support below `--min-count`
-  (default 2) are discarded after counting.
-- **KMC3-in-RAM approach**: k-mer observations are accumulated in sharded
-  append buffers, then sorted and reduced in place. Sorting uses an LSB
-  radix sort (8-bit digits, ceil((2k+7)/8) passes) — 3–5× faster than
-  `std::sort` for large uint64_t arrays where memory bandwidth dominates.
-  On DS4 (198 M reads): 6.7 B observations × 8 bytes demand-paged during
-  accumulation; after finalize: 1.644 B distinct k-mers × 16 bytes = 26 GB.
-  Peak RSS 41 GB.
-- **Per-shard prefix index**: 2^12 bucket directory reduces binary search
-  depth from 19 to 7 during Pass 2 lookups (default). BBHash MPHF lookup
-  is available via `--bbhash` but is slower for typical dataset sizes due
-  to cache-miss overhead; use it only when RAM is critically constrained.
-
-**Pass 2: extension and output.** Extends each read via a 3-stage pipeline:
-reader → work queue → N worker threads → done queue → writer with reorder
-buffer (to preserve input order).
-
-Each worker applies the following algorithm to one read:
-1. Find the rightmost clean (unmasked) k-mer as the right anchor; find the
-   leftmost clean k-mer as the left anchor.
-2. Walk right from the right anchor along the k-mer graph. A step is taken only
-   when the transition is **reciprocally unique**: K→K' is unique AND the
-   back-edge K'→K is also unique (unitig walk). Walk stops at `--max-extend`
-   bases added.
-3. Repeat in the reverse direction for left extension (implemented as a
-   right-walk on the reverse complement).
-4. n_skip logic: anchoring at position p re-derives L−(p+k) in-read bases
-   before producing new sequence, anchoring never extends past the read end.
-5. Reads with no clean interior k-mer are written unchanged.
-
-Added bases receive quality `#` (Phred 2). Original base qualities are
-preserved.
-
----
+[Profile](Damage.md) estimates end-specific substitution patterns from the library. [Split](Split.md) asks which records support that pattern. Capture changes sampling depth. Double- versus single-stranded preparation changes the substitution model. A captured library can have either preparation.
 
 ## fqdup sort
 
-The sort is a standard external merge sort. The input is streamed and
-accumulated into memory-limited chunks; each chunk is sorted in-place using
-parallel `std::sort` and written to disk. Once all chunks are flushed, a
-priority-queue k-way merge produces the single sorted output stream.
+[Sort](Sort.md) orders records by the header identifier. A synchronized join between two files requires matching keys in the same order. This differs from grouping by sequence. With `evidence.bin`, retain merge order and skip sorting.
 
-Chunks are gzip-compressed on disk by default. With `--fast`, chunks stay
-uncompressed, roughly 3× faster I/O at the cost of 3× more temporary disk
-space. For a 25 M-read library on NFS, the sort completes in about 20 seconds
-with `--fast`; without it, closer to 60 seconds.
+## fqdup extend
 
-Reads are sorted lexicographically by read ID (the portion of the `@` header
-line before the first space). Natural-numeric sort (`-N`) is also supported for
-IDs with numeric suffixes.
-
----
+Two copies trimmed to different lengths can share a path through a de Bruijn graph. [Extend](Extend.md) counts observed words of length $k$ and follows supported continuations. A read of length $L$ supplies at most $\max(0,L-k+1)$ words. Repeated sequence can make a continuation ambiguous.
 
 ## Extension grouping inside fqdup derep
 
-With `--extend` the built-in extension graph first creates an ordered FASTQ.
-With `--extended FILE` that FASTQ comes from the caller. The grouping pass
-checks paired IDs and record counts, then indexes the canonical 128-bit
-extension hash and length. It stores a count, original length and row index
-per group. A strictly longer original replaces the representative.
+Extended sequences serve as grouping keys. For each group, fqdup carries the longest original read forward, breaking length ties by input order. The group count accompanies it. If three reads become one representative at this step, that representative contributes three observations to subsequent grouping. Inferred flanks never enter the final FASTQ.
 
-The second pass emits the chosen original records in input order to a private
-file. Each row has a 32-bit weight. Carrying these weights by row avoids
-overwriting group counts when different extensions choose identical originals.
-Both serial and parallel indexing sum the weights of surviving representatives.
-The extension index is released before biological deduplication.
 ## fqdup derep
 
-The [input route](Shotgun-and-capture.md) determines record order. With
-`--evidence`, keep the exact order produced by `merge`. With merged FASTQ
-alone, sort by read ID. For the three-file route, sort all inputs by matching ID.
-[Derep](Derep.md#choose-an-input) lists the restrictions for each model.
-
-**Damage estimation.** The default `--damage report` collects quality-control
-statistics during indexing. With `--damage collapse`, fqdup sets the terminal mask before indexing.
-It estimates damage first unless you supply the parameters. `--damage off` skips the fit.
-See [the damage model](Damage-Aware-Deduplication.md) for the calculation.
-
-**Index the reads.** With `--damage collapse`, fqdup masks C/T at selected
-5′ positions and G/A at selected 3′ positions before hashing. The index
-counts reads with the same canonical fingerprint. For error correction,
-fqdup also stores each distinct sequence in a packed two-bit array.
-
-**Correct PCR errors.** [Error correction](PCR-Error-Correction.md) compares the
-indexed families. The standard model evaluates nearby sequences using their
-abundance and recurrence. With [mate support](Derep.md#protecting-rare-changes-with-the-original-reads),
-the guarded model also checks the bases observed by the original reads.
-
-**Write representatives.** A second read of the input recovers the original
-FASTQ record selected for each surviving family.
-
----
+1. Apply length filters and build exact sequence groups under the chosen [strand and masking rules](Damage-Aware-Deduplication.md).
+2. Retrieve plausible parents. The [search proof](Family-models.md#why-the-search-finds-a-candidate) depends on the permitted substitutions and family model.
+3. Evaluate the original bases, qualities, support and rivals. A retrieved candidate may fail the [PCR decision](PCR-Error-Correction.md#decision-score).
+4. Write observed representatives. Inspect counts and recorded joins with [view](View.md).
 
 ## Canonical hashing
 
-All three subcommands use the same canonical hash:
+Let $H$ denote the 128-bit hash and $r$ reverse complementation. In the ordinary unmasked mode the key is
 
-```
-canonical_hash(seq) = min(XXH3_128(seq), XXH3_128(revcomp(seq)))
-```
+$$
+K(s)=\min\{H(s),H(r(s))\}.
+$$
 
-Taking the minimum of the two 128-bit hashes means that a molecule sequenced
-from either strand maps to the same fingerprint, forward and reverse-complement
-reads collapse into the same cluster. The fingerprint key also includes the
-sequence length to reduce false collisions between reads of different lengths
-that happen to share a hash value. Using the full 128-bit hash reduces the
-collision probability to ~1.5×10⁻²³ at 100 M reads.
-
-[XXH3](https://github.com/Cyan4973/xxHash) exceeds 20 GB/s on modern
-hardware with excellent distribution. The hash map is `ska::flat_hash_map`
-(open-addressing, robin-hood probing), giving cache-friendly O(1) average-case
-lookup and insert.
-
----
+Since $r(r(s))=s$ on A/C/G/T, reversing a read exchanges the two arguments and leaves the minimum unchanged. `--no-revcomp` retains orientation. Identical keys are evidence of sequence identity under those transformations. Even two truly identical fragments may have different molecular origins.
 
 ## Memory model
 
-The index grows with unique clusters, not total reads. For libraries with high
-duplication rates this makes a substantial difference.
-
-| Component | Size | Example (5.6 M reads, 37% dup) |
-|-----------|------|-------------------------------|
-| `derep` index | ~40 bytes × N_unique | ~140 MB (3.5 M unique) |
-| SeqArena (default on) | ~0.25 × L_avg bytes × N_unique | ~80 MB (3.5 M × 91 bp) |
-
-The SeqArena uses 2-bit packed encoding (A=00, C=01, G=10, T=11), storing
-each base in 2 bits rather than 8, approximately 4× more compact than ASCII.
-Sequences containing ambiguous bases (N) are stored but flagged ineligible;
-they participate in deduplication but are skipped during PCR error correction.
-Use `--no-error-correct` to skip correction and avoid allocating the arena entirely.
-
-For extension grouping, the index similarly grows with unique pairs, not total pairs.
+External sorting trades temporary space for resident memory. Deduplication retains an index of distinct groups, so the number and length of distinct sequences matter as well as total depth. Extension adds a graph whose size depends on distinct words. [Memory and runtime](Performance.md#memory) separates those costs.

@@ -1,82 +1,40 @@
 # fqdup trim
 
-Detects and removes 5'/3' adapter stubs (short adapter remnants left on collapsed/merged
-reads) via hexamer frequency analysis, then clips all reads through a parallel pipeline.
-User-facing subcommand (`main.cpp:68`), registered as `fqdup trim`.
+Use `fqdup trim` to remove residual adapter fragments from merged reads or to process single-end reads. For raw paired reads, start with [merge](Merge.md) so the overlap can inform clipping.
 
-Line references are to `src/trim.cpp` on `feat/merge-indel-dimer-qc` at `aa3d27f`.
+## Residual stubs in merged reads
 
-## Pipeline (`trim_main` :167)
+```bash
+fqdup trim -i merged.fq.gz -o cleaned.fq.gz
+```
 
-1. **Stub detection** (or manual override via `--stub5`/`--stub3`) — scan the first
-   `--scan-reads` reads.
-2. **Parallel clip pass** — producer → bounded clip queue → N clip workers → ordered
-   output queue → writer thread (:249-337), same producer/worker/writer shape as
-   `fqdup extend`.
-3. **Report** — reads in/out, 5'/3' clip counts, drop count to stderr (:339-345).
+Run this before [sorting](Sort.md) if you are starting from a merged FASTQ. Do not trim reads between `merge --derep-evidence` and `derep --evidence`. Evidence belongs to the original merged records.
 
-## Stub detection (:210-247)
+The detector compares the frequency of each six-base word $w$ at a read end and in the interior. For positive frequencies, the enrichment criterion is
 
-Reads up to `--scan-reads` records (default 1,000,000; 0 = all), buffering them in
-`scan_buf` so the same reader is reused for the trim pass (single file open, no rescan).
-While scanning:
+$$
+\log_2\frac{f_{\mathrm{end}}(w)}{f_{\mathrm{interior}}(w)}>3.
+$$
 
-- Reads ≥30bp (`LSD_L_MIN` :24) feed a `taph::SampleDamageProfile` via
-  `taph::FrameSelector::update_sample_profile` — 5' hexamer composition and background
-  damage context.
-- Reads ≥12bp contribute their terminal 3' hexamer (`taph::encode_hex_at(seq, L-6)`) to a
-  4096-bucket histogram (`hex3_terminal`).
+A word at 1% at the end and 0.1% inside passes the eightfold threshold. A word at exactly 0.8% with the same background does not. The detector excludes 5′ words starting in T and 3′ words ending in A because deamination can enrich those bases. It looks for 3′ stubs only when it finds 5′ stubs and retains up to five words per end.
 
-`taph::detect_adapter_stubs` (libtaph, `library_interpretation_hex.cpp:130`) then compares
-terminal vs. interior hexamer frequencies:
+The clipper removes one matching word at the start, then repeatedly removes matching words at the end. It trims the quality string by the same amounts. A 24-base read losing one six-base word at each end has 12 bases left and fails the default length filter.
 
-- **5' stubs**: hexamers with terminal/interior log2FC > 3.0 whose first base is not `T`
-  (a `T`-leading 5' enrichment is the expected C→T deamination signal, not adapter).
-  Up to 5 kept as `stubs5`.
-- **3' stubs**: only computed if 5' stubs were found (gates against false positives on
-  single-stranded libraries, where 3' hexamer enrichment can be genuine G→A damage).
-  Same log2FC > 3.0 threshold vs. interior; hexamers ending in `A` are excluded (G→A
-  deamination enriches 3'-terminal `A` on real molecules). Up to 5 kept as `stubs3`.
+| Option | Effect |
+|---|---|
+| `--scan-reads N` | Sample the first million reads by default. Zero scans all reads and increases buffering. |
+| `--stub5 SEQ` or `--stub3 SEQ` | Supply a literal six-base word and bypass detection. |
+| `--min-length N` | Keep at least this many bases after clipping. The default is 15. |
 
-If neither list is populated, the run reports "No adapter stubs detected" and the clip
-pass is a no-op copy.
+## Raw single-end reads
 
-`--stub5`/`--stub3` skip detection entirely and force a single literal 6bp stub each
-(:202-209).
+```bash
+fqdup trim --single-end -i raw.fq.gz -o cleaned.fq.gz \
+    --min-length 30 --quality-trim ends --min-phred 10
+```
 
-## Clip pass (`clip_worker` :103)
+This example removes low-quality ends and then filters by retained length. A low-quality interior base alone will not shorten the read.
 
-Per read, per batch (`BATCH_SZ` = 4096, :25):
+When providing adapters, set `--adapter-min-overlap` explicitly. Fixed end clips come first. At the 5′ end the matcher looks for the longest adapter suffix matching the start of the read. At the 3′ end it finds the first full match or a terminal prefix long enough to qualify. Matches are exact. Quality trimming follows the adapter cuts.
 
-- **5' clip**: if the first 6bp match any `stubs5` entry, erase them (:110-119). One clip
-  max per read.
-- **3' clip**: if the last 6bp match any `stubs3` entry, erase them, then repeat while a
-  match remains (:120-136) — 3' stubs can chain (e.g. adapter-dimer readthrough), so this
-  strips them iteratively until none match or the read drops below 12bp.
-- **Length gate**: reads shorter than `--min-length` (default 15bp) after clipping have
-  `seq` cleared as a drop sentinel (:137-140); the writer thread skips empty-`seq` records
-  (:274).
-
-Ordering is preserved end-to-end: batches carry a sequence id (`TrimBatch::id` :29),
-workers pull from a bounded queue (`ClipQueue`, depth `2 * clip_threads`) and push results
-into a `std::map`-backed reorder buffer (`OutQueue::pop_ordered` :85), so output read order
-matches input regardless of which worker finished a batch first.
-
-## CLI flags
-
-| Flag | Effect | Default |
-|---|---|---|
-| `-i, --input FILE` | Input FASTQ (`.gz` or plain), required | — |
-| `-o, --output FILE` | Output FASTQ (`.gz` if extension matches), required | — |
-| `-p, --threads N` | Total threads; `N-1` used for clipping, 1 reserved for the writer | all cores |
-| `--scan-reads N` | Reads sampled for stub detection; `0` = scan all | 1,000,000 |
-| `--min-length N` | Drop trimmed reads shorter than N bp | 15 |
-| `--stub5 SEQ` | Force a 5' stub, skip detection | none |
-| `--stub3 SEQ` | Force a 3' stub, skip detection | none |
-| `-h, --help` | Show usage | — |
-
-## Output
-
-Standard FASTQ (BGZF via `FastqWriter` if `-o` ends in `.gz`, plain otherwise). Records
-dropped by the length gate are omitted from the output; all others are written with
-their (possibly clipped) sequence and quality, in input order.
+[Check end composition](Damage.md) · [Choose a deduplication route](Derep.md#choose-an-input)

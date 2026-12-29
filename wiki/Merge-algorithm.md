@@ -234,3 +234,5 @@ for every pair.
 The [benchmark](Merge-benchmarks.md) counts exact fragments and retained
 positions separately. The distinction matters when two methods make
 similar numbers of joins but keep different parts of the unmerged mates.
+
+[Run merge](Merge.md) · [Check reconstruction and errors](Merge-benchmarks.md)
