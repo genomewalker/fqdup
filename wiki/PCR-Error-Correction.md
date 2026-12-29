@@ -58,11 +58,11 @@ doublings gives
 
 $$
 \mathrm{D_{\mathrm{eff}}=n\times\log_2(1+E),\qquad
-\varepsilon_{\mathrm{total}}=\phi\times D_{\mathrm{eff}}.}
+\varepsilon_{\mathrm{total}}=\text{φ}\times D_{\mathrm{eff}}.}
 $$
 
 Here $\mathrm{0\leq E\leq 1}$ and $\mathrm{E=1}$ means ideal doubling.
-The polymerase rate $\mathrm{\phi}$ is measured in substitutions per base
+The polymerase rate $\mathrm{\text{φ}}$ is measured in substitutions per base
 per doubling. With Q5 at the default rate, 16 ideal doublings give
 $\mathrm{16\times 5.3\times 10^{-7}=8.48\times 10^{-6}}$ substitutions per base.
 
@@ -72,7 +72,7 @@ after Pass 1.
 
 $$
 \mathrm{\widehat D_{\mathrm{eff}}=\log_2\left(
-\frac{\mathrm{retained~records}}{\mathrm{Pass~1~groups}}\right).}
+\frac{\text{retained records}}{\text{Pass 1 groups}}\right).}
 $$
 
 For 25 million records and 5.6 million groups, the log reports about

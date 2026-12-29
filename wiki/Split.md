@@ -58,15 +58,15 @@ Use `-o DIR` to reproduce the profile preview. Naming `--out-damaged`, `--out-un
 
 To reuse a fit with that classifier, pass **one** model input. `--model-bin` reads the full model from `profile --model-bin-out`. `--damage-json` reads the scalar model from `profile --damage-json-out`. Keep the originating read set with the model. By default, split checks the input digest and rejects a mismatch.
 
-For a read $\mathrm{x}$, the likelihood ratio measures how strongly its sequence favors the damaged model over background. Let $\mathrm{\pi}$ be the prior damaged fraction used for scoring and $\mathrm{\tau}$ the posterior log-odds threshold set by `--split-threshold`. The rule is
+For a read $\mathrm{x}$, the likelihood ratio measures how strongly its sequence favors the damaged model over background. Let $\mathrm{\text{π}}$ be the prior damaged fraction used for scoring and $\mathrm{\text{τ}}$ the posterior log-odds threshold set by `--split-threshold`. The rule is
 
 $$
 \mathrm{\log\frac{P(x\mid\mathrm{damaged})}{P(x\mid\mathrm{background})}
-\geq \tau-\log\frac{\pi}{1-\pi}.}
+\geq \text{τ}-\log\frac{\text{π}}{1-\text{π}}.}
 $$
 
-At the default $\mathrm{\tau=0}$, a prior of 0.10 requires a likelihood ratio of at least 9. At a prior of 0.50, a ratio of 1 suffices.
+At the default $\mathrm{\text{τ}=0}$, a prior of 0.10 requires a likelihood ratio of at least 9. At a prior of 0.50, a ratio of 1 suffices.
 
-For `LOW_ABUNDANCE`, the classifier ranks the $\mathrm{N}$ eligible reads by score and selects the top $\mathrm{\lfloor\pi\times N\rfloor}$. Ties at the cutoff are resolved in input order. A nonzero `--split-threshold` is incompatible with this rule.
+For `LOW_ABUNDANCE`, the classifier ranks the $\mathrm{N}$ eligible reads by score and selects the top $\mathrm{\lfloor\text{π}\times N\rfloor}$. Ties at the cutoff are resolved in input order. A nonzero `--split-threshold` is incompatible with this rule.
 
 [Return to the tutorial](Shotgun-and-capture.md) · [All commands](Usage.md)

@@ -10,7 +10,7 @@ Two 75-base reads overlap by 30 bases. Together they cover a 120-base fragment. 
 
 **Where do the reads overlap?** fqdup reverse-complements R2 so both reads face the same way, then tests possible fragment lengths **before quality trimming**. A weak base at the end of one mate may have a strong call in the other.
 
-In a **120-base fragment**, the mates share 30 bases. Count positions from the first base of R1.
+Take two **75-base reads** from a **120-base fragment**. Together they cover 150 bases, so 30 positions must have been read twice. Numbering the fragment from the first base of R1 gives the following layout.
 
 | Fragment positions | Observations | Bases in the initial consensus |
 |---|---|---|

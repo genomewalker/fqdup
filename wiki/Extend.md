@@ -49,35 +49,41 @@ The output uses four-line FASTQ records in input order. Headers and original qua
 
 ## CLI reference
 
-```
+```text
 fqdup extend -i INPUT -o OUTPUT [options]
-
-Required files
-  -i FILE                     Input merged FASTQ (.gz or plain)
-  -o FILE                     Output extended FASTQ
-
-K-mer graph
-  -k INT                      K-mer size, odd, 5-31 (default 17)
-  --min-count INT             Minimum edge support (default 2)
-  --max-extend INT            Maximum bases added per side, 1-255 (default 100)
-  --min-qual INT              Exclude bases below this Phred quality (default 20)
-  --threads INT               Worker threads (default 1)
-  --bbhash                    Use a BBHash minimal perfect hash for word lookup
-                              (default is binary search)
-
-Damage handling
-  --library-type auto|ds|ss   Library type for damage model (default auto)
-  --no-damage                 Skip damage estimation and terminal masking
-  --mask-5 N                  Exclude N bases at the 5′ end when building the graph
-  --mask-3 N                  Exclude N bases at the 3′ end. Supply both masks.
-  --mask-threshold F          Excess damage threshold for masking (default 0.05)
-  --damage-sample INT         Reads to sample for damage estimation (default 1000000, 0 samples all reads)
-  --no-damage-qc              Disable the adapter-stub/hexamer QC pass
-  --damage-qc-scan-reads INT  Reads sampled for adapter-stub detection (default 1000000, 0 samples all reads)
-  --damage-clip-pass MODE     off|report|refit (default is report)
-                              report flags detected adapter stubs
-                              refit excludes affected positions and repeats the fit
 ```
+
+**Required files**
+
+| Option | Meaning |
+|---|---|
+| `-i FILE` | Input merged FASTQ (.gz or plain) |
+| `-o FILE` | Output extended FASTQ |
+
+**K-mer graph**
+
+| Option | Meaning |
+|---|---|
+| `-k INT` | K-mer size, odd, 5-31 (default 17) |
+| `--min-count INT` | Minimum edge support (default 2) |
+| `--max-extend INT` | Maximum bases added per side, 1-255 (default 100) |
+| `--min-qual INT` | Exclude bases below this Phred quality (default 20) |
+| `--threads INT` | Worker threads (default 1) |
+| `--bbhash` | Use a BBHash minimal perfect hash for word lookup (default is binary search) |
+
+**Damage handling**
+
+| Option | Meaning |
+|---|---|
+| `--library-type auto\|ds\|ss` | Library type for damage model (default auto) |
+| `--no-damage` | Skip damage estimation and terminal masking |
+| `--mask-5 N` | Exclude N bases at the 5′ end when building the graph |
+| `--mask-3 N` | Exclude N bases at the 3′ end. Supply both masks. |
+| `--mask-threshold F` | Excess damage threshold for masking (default 0.05) |
+| `--damage-sample INT` | Reads to sample for damage estimation (default 1000000, 0 samples all reads) |
+| `--no-damage-qc` | Disable the adapter-stub/hexamer QC pass |
+| `--damage-qc-scan-reads INT` | Reads sampled for adapter-stub detection (default 1000000, 0 samples all reads) |
+| `--damage-clip-pass MODE` | off\|report\|refit (default is report) report flags detected adapter stubs refit excludes affected positions and repeats the fit |
 
 An even-length word can equal its reverse complement, making the edge orientation ambiguous. This is why `k` must be odd. Supply a file path because the graph and extension passes reread the input. Standard input cannot be rewound.
 

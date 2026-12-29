@@ -352,18 +352,18 @@ threshold appear in no output FASTQ.
 
 All three `--split-model` settings use the same libtaph sample
 log-likelihood ratio as `profile`. A read enters the damaged file when
-its score reaches the effective threshold. Let $\mathrm{\tau}$ be
+its score reaches the effective threshold. Let $\mathrm{\text{τ}}$ be
 `--split-threshold`, $\mathrm{d_5}$ the 5′ amplitude and
 $\mathrm{d_{\mathrm{anc}}}$ the ancient-component amplitude.
 When both amplitudes exceed 0.01, the estimated prevalence shifts the
 threshold according to
 
 $$
-\mathrm{\pi = \mathrm{clamp}(d_5/d_{\mathrm{anc}},10^{-6},1-10^{-6}),
-\qquad \tau_{\mathrm{eff}} = \tau-\log\frac{\pi}{1-\pi}.}
+\mathrm{\text{π} = \mathrm{clamp}(d_5/d_{\mathrm{anc}},10^{-6},1-10^{-6}),
+\qquad \tau_{\mathrm{eff}} = \text{τ}-\log\frac{\text{π}}{1-\text{π}}.}
 $$
 
-For example, with $\mathrm{\pi=0.2}$ and a requested threshold of zero,
+For example, with $\mathrm{\text{π}=0.2}$ and a requested threshold of zero,
 the effective threshold rises to about 1.39. If either amplitude is
 at most 0.01, the requested threshold applies unchanged.
 

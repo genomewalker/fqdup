@@ -51,10 +51,10 @@ $$
 
 With 60 T and 40 C observations, $\mathrm{f_5(0)=0.60}$. Against a background of 0.48, the excess is 0.12, or 12 percentage points. The FASTQ records tell us which bases were sequenced. They cannot tell us how many of those 60 T bases were originally C.
 
-An exponential curve describes how that excess can fade. Let $\mathrm{b}$ be the background frequency, $\mathrm{A}$ the initial excess and $\mathrm{\lambda}$ the positive decay rate per base. The half-distance is the number of bases over which the excess halves.
+An exponential curve describes how that excess can fade. Let $\mathrm{b}$ be the background frequency, $\mathrm{A}$ the initial excess and $\mathrm{\text{λ}}$ the positive decay rate per base. The half-distance is the number of bases over which the excess halves.
 
 $$
-\mathrm{f(j)=b+A\exp(-\lambda j),\qquad j_{1/2}=\frac{\log 2}{\lambda}.}
+\mathrm{f(j)=b+A \cdot \exp(-\text{λ} j),\qquad j_{1/2}=\frac{\log 2}{\text{λ}}.}
 $$
 
 With $\mathrm{A=0.12}$ and a half-distance of two bases, the predicted excess at $\mathrm{j=2}$ is 0.06. The predicted frequency is therefore 0.54. Check the denominator at each offset. When short fragments drop out, the reads contributing to the curve can change with distance.
@@ -73,7 +73,7 @@ R1 contributes the 5′ end. Complementing R2 places the other end in the same f
 At the 3′ end, a double-stranded preparation (DS) is assessed through G→A enrichment and a single-stranded preparation (SS) through C→T enrichment. The profiler compares candidate patterns, including a model without damage. For $\mathrm{k}$ fitted parameters, sample size $\mathrm{n}$ and fitted log likelihood $\mathrm{\ell}$, the Bayesian information criterion is
 
 $$
-\mathrm{\mathrm{BIC}=k\log n-2\ell.}
+\mathrm{\mathrm{BIC}=k \cdot \log(n)-2\ell.}
 $$
 
 Lower values favor a model after accounting for its additional parameters. In `library_call.bic` compare `library_bic_winner_model` with `library_bic_second_model` and check `library_bic_margin`. A small gap gives little separation. If the preparation is documented, pass the same `--library-type` to profiling and splitting.
@@ -117,10 +117,10 @@ jq '.characterization.damage_context' profile.json
 
 ## Ancient fraction estimation (JSON only)
 
-How much of the library carries a detectable damage signal? A simple mixture explains why the height of a terminal curve alone cannot answer this question. Suppose a fraction $\mathrm{\pi}$ of reads has expected excess $\mathrm{d}$ and the rest has zero excess. Then
+How much of the library carries a detectable damage signal? A simple mixture explains why the height of a terminal curve alone cannot answer this question. Suppose a fraction $\mathrm{\text{π}}$ of reads has expected excess $\mathrm{d}$ and the rest has zero excess. Then
 
 $$
-\mathrm{E_{\mathrm{library}}=\pi\times d.}
+\mathrm{E_{\mathrm{library}}=\text{π}\times d.}
 $$
 
 An excess of 0.03 fits both $\mathrm{0.30\times0.10}$ and $\mathrm{0.60\times0.05}$. The profiler also looks at whether signals occur together within reads. Even when that information supports a fraction estimate, the estimate describes damage. An ancient fragment can lack an informative terminal base, so subtracting the estimate from one does not give a contamination fraction.
