@@ -1,11 +1,13 @@
 # fqdup gen
 
-Use `fqdup gen` to check how a profile responds to a known mixture of simulated reads. Each read is independent. The simulation omits paired overlap, capture enrichment and shared PCR ancestry.
+Use `fqdup gen` to check how [`fqdup profile`](Damage.md) responds to a known mixture of simulated reads. Each read is independent. The simulation omits paired overlap, capture enrichment and shared PCR ancestry.
 
 ```bash
 fqdup gen -o sim.fq.gz -n 10000 --seed 17
 fqdup profile -i sim.fq.gz -o simulated
 ```
+
+Open `simulated/profile.html` to compare the estimated terminal curves with the settings used to generate the reads. The curves vary across finite samples, even at the same damage rates.
 
 ## Generating a read
 
@@ -13,7 +15,7 @@ The generator first assigns the read to the ancient class with probability `--f-
 
 The header records this initial draw as `@SYN:<index>:damaged` or `@SYN:<index>:undamaged`. For example, an ancient read can carry the `damaged` label even if none of its bases change. A modern read can still acquire a background substitution.
 
-The order of the draws matters when two processes can change the same base.
+The order of the draws matters when two processes can change the same base. The letters below identify the [damage channels in the profile JSON](Damage.md#damage-type-channels-json-only).
 
 1. **Depurination (channel E).** At position zero of an ancient read, `--depur` gives the probability of replacing C or T with a purine. The relative frequencies of A and G determine which purine is drawn.
 2. **Background substitutions.** At each C or G in either class, the generator first tries C→T or G→A. Once a substitution succeeds, processing moves to the next base.
@@ -48,3 +50,5 @@ Use a read length of at least 1, a Phred score from 0 to 93 and probabilities fr
 ## Input / output
 
 The seeded generator needs no input file. A `.gz` output name selects gzip level 6. Other names produce plain FASTQ. The summary on standard output reports the requested ancient fraction, library type and damage settings. Count the header labels to measure the fraction actually drawn.
+
+[Inspect a damage profile](Damage.md) · [Command reference](Usage.md)

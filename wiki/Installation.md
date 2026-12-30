@@ -6,21 +6,11 @@ For another fqdup revision, use the commit recorded in its `LIBTAPH_PIN` file.
 
 ## Requirements
 
-### Balanced Ends package
+### Merger requirements
 
-The default merger runs on Linux x86-64 with AVX2, POPCNT and the glibc loader. It uses Bash, Perl, awk, grep and GNU core utilities. Keep the unpacked `bin/` directory together so the executable can find its versioned helpers. The host also needs the shared libraries linked to the executable.
+The default merger runs on Linux x86-64 with AVX2, POPCNT and the glibc loader. It uses Bash, Perl, awk, grep and GNU core utilities. The host also needs the shared libraries linked to the executable.
 
-From the unpacked package directory, check the merger before processing a library.
-
-```bash
-export PATH="$PWD/bin:$PATH"
-fqdup merge --check
-fqdup merge --version
-```
-
-The [merge guide](Merge.md) describes `balanced-ends fdffacffdcebf36f`. The CLI locates the merger
-relative to `/proc/self/exe`. Keep `fqdup-balanced-fdffacffdcebf36f/`
-beside the executable when copying an installation.
+If you already have `fqdup` on your path, [check the installation](#check-the-installation). To install v2.3.0 from scratch, choose the dependencies for your platform below, then [build from source](#build-from-source).
 
 ### Required for a source build
 
@@ -71,14 +61,17 @@ binaries from `src/balanced/`.
 
 CMake fetches flat_hash_map and BBHash from GitHub by default, even with a local libtaph checkout. The default compiler target is `x86-64-v3`. Check that the machine where you will run fqdup supports that target.
 
-Use a clean libtaph checkout at the commit in `LIBTAPH_PIN`. From the fqdup repository root, replace the example path and run the following commands.
+Start in a directory where you can create two sibling checkouts. The commands below select the libtaph commit recorded in `fqdup/LIBTAPH_PIN`. CMake checks that the checkout is clean and matches that commit.
 
 ```bash
-cmake -S . -B build -DFETCHCONTENT_SOURCE_DIR_LIBTAPH=/path/to/libtaph
+git clone --branch v2.3.0 --depth 1 https://github.com/genomewalker/fqdup.git
+git clone --no-checkout https://github.com/genomewalker/libtaph.git
+git -C libtaph checkout --detach "$(cat fqdup/LIBTAPH_PIN)"
+cd fqdup
+cmake -S . -B build -DFETCHCONTENT_SOURCE_DIR_LIBTAPH="$PWD/../libtaph"
 cmake --build build --target fqdup -j 4
 cmake --install build --component fqdup --prefix "$HOME/.local"
 export PATH="$HOME/.local/bin:$PATH"
-fqdup merge --check
 ```
 
 To fetch the pinned libtaph revision, replace the local libtaph option
@@ -97,7 +90,18 @@ cmake -S . -B build 2>&1 | grep -E "htslib|jemalloc|xxhash|ISA-L|zstd"
 
 ---
 
+## Check the installation
+
+```bash
+fqdup merge --check
+fqdup merge --version
+```
+
+For this release, look for `balanced-ends fdffacffdcebf36f`. If you move the installation, copy the entire `bin/` directory. The CLI uses `/proc/self/exe` to find `fqdup-balanced-fdffacffdcebf36f/` beside the executable.
+
 ## Verify a source build
+
+Run the smoke test from the fqdup repository root.
 
 ```bash
 bash tests/smoke.sh "$PWD/build/fqdup"

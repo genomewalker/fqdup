@@ -47,17 +47,14 @@ If you merged the reads earlier, replace `paired` with the directory
 containing `merged.fq` and `evidence.bin`.
 
 ```bash
-fqdup profile -i paired/merged.fq -p 3 \
-    --json profile.json \
-    --tsv profile.tsv
+fqdup profile -i paired/merged.fq -p 3 -o preview
 ```
 
-Compare the inferred library preparation with the lab record. Check how many fragments contributed to the fit before interpreting the damage estimate. Of the 131,618 merged horse fragments, 120,432 contributed and 11,186 were shorter than the default 30-base cutoff. Those shorter fragments remain available to `derep`.
+Open `preview/profile.html`. Check how many fragments contributed to the fit before interpreting the damage estimate. Of the 131,618 merged horse fragments, 120,432 contributed and 11,186 fell below the default 30-base cutoff. Those shorter fragments remain available to `derep`.
 
-The [profile](Damage.md) suggests a double-stranded preparation for the mammoth
-and a single-stranded preparation for the horse. These labels describe how
-the library was made. Capture describes how fragments were selected.
-Either preparation can undergo capture.
+Compare the inferred preparation with the lab record. The mammoth profile suggests a double-stranded preparation and the horse profile a single-stranded one. Either preparation can undergo capture. If the call is unexpected, [check how well the two models separate](Damage.md#library-type-detection) before choosing a [damage mask](Damage-Aware-Deduplication.md).
+
+Profiling leaves `paired/merged.fq` unchanged. Use the report to check your assumptions. The next command reads the original merge files directly.
 
 ## Deduplicate with mate support
 
@@ -104,6 +101,8 @@ Use this route if you have the original merged reads without `evidence.bin`. Rep
 
 If you still have both raw mates and full, ungapped inserts, check whether the [three-file input](Derep.md#choose-an-input) fits your data before sorting.
 
+With only a merged FASTQ, you can [inspect the terminal profile](Damage.md) before sorting. If you identify residual adapter sequence, [trim the stubs](Trim.md#residual-stubs-in-merged-reads) and substitute the cleaned file for `merged.fq` below. The example counts use the original merged reads without additional trimming.
+
 ```bash
 fqdup sort -i merged.fq \
     -o sorted.fq.gz -p 3 \
@@ -112,7 +111,9 @@ fqdup derep -i sorted.fq.gz -p 3 \
     -o standard.fq.gz
 ```
 
-[Sort](Sort.md) orders the reads by ID. The standard model uses abundance and recurrence to decide which nearby sequences to group. On the same merged files it retained 565,457 mammoth records and 124,413 horse records. Compared with the guarded workflow, that is 709 fewer mammoth records and 173 more horse records. The two models can change the count in either direction.
+[Sort](Sort.md) puts records in read ID order for the merged-only workflow. The `1G` budget controls the size of each sorting chunk. Allow extra memory for decompression, queues and output.
+
+The standard model uses abundance and recurrence to decide which nearby sequences to group. On the same merged files it retained 565,457 mammoth records and 124,413 horse records. Compared with the guarded workflow, that is 709 fewer mammoth records and 173 more horse records. The two models can change the count in either direction.
 
 ## Interpreting capture libraries
 

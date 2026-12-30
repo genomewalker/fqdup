@@ -35,8 +35,13 @@ fqdup trim --single-end -i raw.fq.gz -o cleaned.fq.gz \
     --min-length 30 --quality-trim ends --min-phred 10
 ```
 
-Single-end mode requires an explicit `--min-length`. The example trims bases below Phred 10 from either end, then keeps reads with at least 30 bases. A low-quality interior base alone will not shorten a read. The default `ends` policy requires `--min-phred`. To keep all qualities, use `--quality-trim none` and omit `--min-phred`.
+This example trims bases below Q10 from both ends and keeps reads with at least 30 bases left. A low-quality base between two passing bases stays in the read.
 
-Supply adapters with `--adapter5` or `--adapter3` and set `--adapter-min-overlap` explicitly. After fixed end clips, the matcher looks for the longest 5′ adapter suffix matching the start of the read. At the 3′ end it finds the first full match or a terminal prefix long enough to qualify. Matches are exact. Quality trimming follows the adapter cuts.
+Single-end mode processes each read in this order.
+
+1. **Clip fixed lengths.** `--clip5 N` and `--clip3 N` remove up to `N` bases from the corresponding ends. Both default to zero.
+2. **Match adapters.** If you supply `--adapter5` or `--adapter3`, set `--adapter-min-overlap` too. Matches are exact. At the 5′ end, the longest qualifying adapter suffix must match the start of the read. At the 3′ end, the first full match or a qualifying terminal prefix sets the cut.
+3. **Trim by quality.** The default is `--quality-trim none`. To trim low-quality ends, use `--quality-trim ends` and supply `--min-phred`. Omit `--min-phred` when quality trimming is off.
+4. **Filter by length.** Set `--min-length` explicitly. Add `--max-length` if you also want an upper limit. Both limits apply to the bases left after trimming.
 
 [Check end composition](Damage.md) · [Choose a deduplication route](Derep.md#choose-an-input)
