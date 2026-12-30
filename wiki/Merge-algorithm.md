@@ -234,9 +234,9 @@ At the disputed position let *s* be the current base and *d* the proposed replac
 
 For a Beta(*a*, 1) prior the density and mean alternative fraction are
 
-$
+$$
 \mathrm{f(t)=a t^{a-1},\qquad E[1-t]=\frac{1}{a+1}.}
-$
+$$
 
 With *a* = 299 the density is $\mathrm{299t^{298}}$. The first copy has prior weights 299/300 and 1/300. After assigning *i* copies, of which *k* carry *s*, the next copy has weights
 
@@ -248,15 +248,15 @@ The code sums over the possible assignments. It fixes 299 for every library. The
 
 For copy *i*, multiply the probabilities of the two raw mate calls given base *b*, using the [Phred error model](#how-much-does-one-matching-base-tell-us). Divide the products for *s* and *d* by the larger product. Write the two scaled likelihoods as $\mathrm{u_i(s)}$ and $\mathrm{u_i(d)}$. Averaging over the unknown copy fraction gives
 
-$
+$$
 \mathrm{L_d=\int_0^1 a t^{a-1}\prod_i\left[t u_i(d)+(1-t)u_i(s)\right]dt.}
-$
+$$
 
 Exchange *s* and *d* to obtain $\mathrm{L_s}$. The [correction rule](https://github.com/genomewalker/fqdup/blob/f08f2068ba89b64bef314b0a0308ef8a3b8ccd33/src/balanced/guard.cpp#L454-L467) requires
 
-$
+$$
 \mathrm{R=\frac{L_d}{L_s+10^{-5}}\ge 99.}
-$
+$$
 
 The cutoff 99 and the additive term are separate settings. The additive term prevents a tiny denominator from deciding the comparison on its own. Even if $\mathrm{L_s=0}$, the proposed base needs $\mathrm{L_d\ge 0.00099}$. The score therefore depends on the scaling of the mate likelihoods and has no direct interpretation as a posterior probability.
 
@@ -264,9 +264,9 @@ The cutoff 99 and the additive term are separate settings. The additive term pre
 
 Consider three copies with effectively certain calls. Two support *d* and one supports *s*. In the limit of perfect calls the likelihood products reduce to $\mathrm{t^2(1-t)}$ and $\mathrm{t(1-t)^2}$. Integrating gives
 
-$
+$$
 \mathrm{L_d=\frac{a}{(a+2)(a+3)},\qquad L_s=\frac{2L_d}{a+1}.}
-$
+$$
 
 | Prior | Mean alternative fraction | Score *R* | Passes the score cutoff? |
 |---|---:|---:|---|
