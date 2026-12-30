@@ -1,16 +1,23 @@
 # Algorithm
 
-[Run the tutorial](Shotgun-and-capture.md) · [Command reference](Usage.md) · [Merge benchmarks](Merge-benchmarks.md)
+Two measurements of the same DNA fragment can disagree for different reasons. The sequencer may misread a base in one mate. A PCR error can appear in both mates and in several copies. Damage that predates amplification can recur throughout a family.
 
-Two 75-base reads overlap by 30 bases. Together they cover a 120-base fragment. If ten read pairs give the same 120-base sequence, did they come from one molecule or several?
+**What counts as independent evidence depends on the decision.** A second observation in the overlap helps resolve a sequencing error. Agreement between mates tells us much less about a change that was already present when the fragment was copied.
 
-`merge` reconstructs a fragment from each pair. `derep` groups likely copies across pairs. Identical sequences alone cannot tell us how many molecules entered the library.
+| Decision | Evidence | Method |
+|---|---|---|
+| Do the mates share a fragment position? | Placement and base qualities | [Overlap likelihood](Merge-algorithm.md#what-probability-are-we-estimating) |
+| Is a terminal difference common in this library? | Frequencies by distance from the end | [Profile](Damage.md#reading-a-terminal-curve) and [masking](Damage-Aware-Deduplication.md#from-terminal-frequencies-to-a-mask) |
+| Could clipping explain different endpoints? | Unique sequence continuations | [Extension](#fqdup-extend) |
+| Should a rare sequence join a larger family? | Abundance, substitutions and mate support | [Standard correction](PCR-Error-Correction.md#decision-score) and [family models](Family-models.md) |
+
+To run these steps on public data, follow the [shotgun and capture tutorial](Shotgun-and-capture.md).
 
 ## fqdup merge
 
-**Where do the reads overlap?** fqdup reverse-complements R2 so both reads face the same way, then tests possible fragment lengths **before quality trimming**. A weak base at the end of one mate may have a strong call in the other.
+fqdup reverse-complements R2 so both reads face the same way, then tests possible fragment lengths before quality trimming. A weak base at the end of one mate may have a strong call in the other.
 
-Take two **75-base reads** from a **120-base fragment**. Together they cover 150 bases, so 30 positions must have been read twice. Numbering the fragment from the first base of R1 gives the following layout.
+Two 75-base reads from a 120-base fragment give 150 observations across 120 positions. Number the fragment from the first base of R1. The middle 30 positions have two observations each.
 
 | Fragment positions | Observations | Bases in the initial consensus |
 |---|---|---|
@@ -18,9 +25,9 @@ Take two **75-base reads** from a **120-base fragment**. Together they cover 150
 | 46–75 | Both mates | 30 calls, one per position |
 | 76–120 | Reverse complement of R2 alone | 45 from R2 in R1 orientation |
 
-**Would one disagreement rule out this placement?** Suppose both mates call a base at all 30 shared positions. The [ordinary alignment test](Merge-algorithm.md#place-the-mates-before-quality-trimming) requires at least 11 such positions and allows up to 8% mismatches. At 30 positions, two mismatches pass and three fail. The alignment must also score above zero and place the mates in a configuration that can be joined. A competing placement in a repeat can still rule it out.
+Suppose both mates call a base at all 30 shared positions. The [ordinary alignment test](Merge-algorithm.md#place-the-mates-before-quality-trimming) requires at least 11 such positions and allows up to 8% mismatches. At 30 positions, two mismatches pass and three fail. The alignment must also score above zero and place the mates in a configuration that can be joined. A competing placement in a repeat can still rule it out.
 
-**Which base wins?** At position 60, suppose R1 calls A at Q32 and the reverse complement of R2 calls G at Q20. The initial consensus takes A at **Q12**, the difference between the two scores. Evidence from other copies can change a call later. The [consensus rules](Merge-algorithm.md#call-bases-in-a-merged-fragment) explain when this can happen, even for two agreeing mates.
+At position 60, suppose R1 calls A at Q32 and the reverse complement of R2 calls G at Q20. The initial consensus takes A at **Q12**, the difference between the two scores. Evidence from other copies can change a call later. The [consensus rules](Merge-algorithm.md#call-bases-in-a-merged-fragment) explain when this can happen, even for two agreeing mates.
 
 ### Short fragments and adapter read-through
 
@@ -87,3 +94,5 @@ Taking the reverse complement simply exchanges the two hashes. With `--no-revcom
 ## Memory model
 
 Two libraries with the same number of reads can need very different amounts of RAM. [Sorting](Sort.md) limits memory by spilling sorted runs to disk. Dereplication indexes distinct groups, so a library with many unique fragments can require more memory than a highly duplicated one. Extension also stores distinct words in its graph. See [memory and runtime](Performance.md#memory) for the components of each estimate.
+
+[Inspect a family](View.md) · [Plan memory use](Performance.md#memory) · [Compare merger results](Merge-benchmarks.md)

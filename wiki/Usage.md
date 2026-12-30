@@ -1,8 +1,6 @@
 # Command guide
 
-[Install](Installation.md) · [Worked examples](Shotgun-and-capture.md) · [Methods](Algorithm.md)
-
-Choose a workflow by the files you have. If `merge` saved mate evidence, preserve the order of the merged reads. If you have only a merged FASTQ, start with [sorting](#from-merged-reads-alone).
+Use the commands below for one physical library at a time. Choose the row for the operation you need. The [worked tutorial](Shotgun-and-capture.md) follows a library through several commands and gives counts to check at each step.
 
 ## Command index
 
@@ -20,7 +18,11 @@ Choose a workflow by the files you have. If `merge` saved mate evidence, preserv
 
 ## Before deduplication
 
+Pick one of the following recipes. The way you match records depends on which files you kept.
+
 ### From pairs with mate support
+
+Use this route for synchronized mates. To inspect damage before grouping, run `fqdup profile -i paired/merged.fq -o preview` between the two commands and open `preview/profile.html`.
 
 ```bash
 fqdup merge -1 R1.fq.gz -2 R2.fq.gz \
@@ -31,9 +33,11 @@ fqdup derep -i paired/merged.fq \
     -o dedup.fq.gz
 ```
 
-Each entry in `evidence.bin` describes one merged record. Sorting or trimming can break that correspondence. You can run [profile](Damage.md) on `paired/merged.fq` before deduplication because it leaves the file unchanged. Use [view](View.md) on `clusters.fqcl` to inspect the resulting families. Surviving unmerged mates stay in separate files.
+Each entry in `evidence.bin` describes one merged record. Sorting or trimming can break that correspondence. Use [view](View.md) on `clusters.fqcl` to inspect the resulting families. Surviving unmerged mates stay in separate files.
 
 ### From merged reads alone
+
+If you identify residual adapter stubs, [trim](Trim.md) before sorting and use the cleaned FASTQ as input to `sort`.
 
 ```bash
 fqdup sort -i merged.fq.gz \
@@ -41,7 +45,7 @@ fqdup sort -i merged.fq.gz \
 fqdup derep -i sorted.fq.gz -o dedup.fq.gz
 ```
 
-If a profile suggests residual adapter stubs, [trim](Trim.md) **before** sorting. For reads with variable clipping boundaries consider [extension grouping](Extend.md).
+If clipping left different endpoints on copies of the same fragment, [extension grouping](Extend.md) can give those reads a common key.
 
 ### Reuse existing extensions
 

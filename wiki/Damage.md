@@ -1,6 +1,6 @@
 # fqdup profile
 
-Run `fqdup profile` on one physical library at a time. If the first base is often T, the first question is how often T occurs farther inside the same fragments. A terminal excess that fades over several bases merits a closer look. A spike confined to the first base is a reason to check adapter sequence and preparation before choosing a mask.
+`fqdup profile` measures how base frequencies change from the ends of the reads toward the interior. Run it on one physical library at a time. A terminal excess of T can support a damage model even when the original base of any individual read is unknown.
 
 ```bash
 fqdup profile -i merged.fq.gz -o preview
@@ -16,7 +16,7 @@ fqdup profile -i merged.fq.gz \
     --tsv profile.tsv
 ```
 
-[Interpret a curve](#reading-a-terminal-curve) · [Paired inputs](#paired-end-mode) · [Damaged fraction](#ancient-fraction-estimation-json-only) · [Context tables](#context-resolved-damage-blocks-json-only)
+[Terminal curve](#reading-a-terminal-curve) · [Library call](#library-type-detection) · [Paired inputs](#paired-end-mode) · [Damaged fraction](#ancient-fraction-estimation-json-only) · [Context tables](#context-resolved-damage-blocks-json-only) · [Output fields](#output)
 
 ## Options
 
@@ -206,3 +206,5 @@ A read in bin 0 may still carry 5′ damage. Use the bin numbers when reporting 
 In `diagnostics.tetranuc_damage_rates`, the second base is C in `ct_5prime` and G in `gt_5prime`. For example, compare ACGT with AGGT to keep the flanking bases fixed. Each entry gives `terminal_rate`, `interior_rate`, `excess`, `terminal_n` and `interior_n`. Check both counts before interpreting an excess. A missing denominator produces a rate of `-1`.
 
 The arrays `ct_5prime_by_deam` and `gt_5prime_by_deam` use the five cross-end bins above. A rising G→T excess across bins suggests an association with 3′ damage. A flat profile can still occur when oxidation affects reads across all bins. Neither the trend nor enrichment next to another G establishes when or how oxidation occurred.
+
+[Split by damage evidence](Split.md) · [Choose a masking policy](Damage-Aware-Deduplication.md) · [Return to the tutorial](Shotgun-and-capture.md#check-the-profile)

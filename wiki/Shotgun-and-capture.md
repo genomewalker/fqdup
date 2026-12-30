@@ -1,6 +1,8 @@
 # Shotgun and capture tutorial
 
-Follow one library from paired reads to a FASTQ with one representative per retained family. The mammoth shotgun and horse capture examples use the same commands. Their counts illustrate how much of each library reaches the final file.
+This tutorial takes one library from paired FASTQ files to `dedup.fq.gz`, a file of representatives ready for alignment. The example uses only fragments reconstructed from overlapping pairs. The surviving unmerged reads stay in separate files.
+
+**First run?** [Download one example library](#choose-an-example) and follow the steps in order. With your own data, start at the row that matches your files.
 
 | Your input | Start here |
 |---|---|
@@ -87,7 +89,16 @@ gzip -dc dedup.fq.gz | awk 'END {print NR/4}'
 | Mammoth · shotgun | 571,955 | 567,391 | 566,166 |
 | Horse · capture | 336,135 | 131,618 | 124,240 |
 
-In the horse library the count fell by 7,378. The default 16-base length filter in `derep` excluded 4,986 fragments. This filter is separate from the 30-base cutoff used to fit the damage profile. Grouping the remaining 126,632 fragments into 124,240 families accounts for the other 2,392. In the mammoth library, 105 fragments fell below the cutoff and grouping accounts for the remaining 1,120.
+### How many records did grouping remove?
+
+First subtract the fragments shorter than the default 16-base minimum for `derep`. Then subtract the representatives from the number that passed the filter.
+
+| Library | Below 16 bases | Passed length filter | Removed by grouping |
+|---|---:|---:|---:|
+| Mammoth | 105 | 567,286 | 1,120 |
+| Horse | 4,986 | 126,632 | 2,392 |
+
+In the horse library, the count fell by 7,378, but grouping accounts for only 2,392 of those records. The 30-base cutoff used to fit the damage profile has no effect on these counts.
 
 Use `dedup.fq.gz` for downstream work on the merged fraction. Keep the original pairs if you need to revisit a base
 call. The [merge algorithm](Merge-algorithm.md#when-other-copies-can-change-a-base) can revise a call supported by

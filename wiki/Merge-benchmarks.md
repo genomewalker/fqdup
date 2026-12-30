@@ -2,7 +2,16 @@
 
 [Run fqdup merge](Merge.md) · [How it works](Merge-algorithm.md) · [Per-library counts](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/evidence/scores.tsv)
 
-[Independent holdout](#independent-holdout-m) · [December timings](#real-libraries-10-million-pairs-each) · [Earlier timings](#speed-and-memory) · [Check the numbers](#check-the-numbers)
+## Which results apply to my data?
+
+| Question | Comparison | What it measures |
+|---|---|---|
+| How well did the method generalize? | [Independent holdout M](#independent-holdout-m) | Fragment and base accuracy of `57aaa2e94653c07d` on four simulated libraries held out from development |
+| What changed in December? | [Development panel F](#retest-on-27-december-2026) | Exact merges, errors and omissions for `8becc7d63974b7e5` and 19 competitor configurations |
+| How long will merging take? | [Real libraries](#real-libraries-10-million-pairs-each) | Time and memory for 10 million pairs with plain or compressed input |
+| What does saving evidence for `derep` cost? | [Evidence writer](#computing-support-during-merge) | Time and memory for different ways of recording mate support |
+
+The two simulated panels contain different fragments. A difference in exact counts between panels cannot measure the gain from a software update. [Check the numbers](#check-the-numbers) for a comparison within one panel.
 
 ## Retest on 27 December 2026
 

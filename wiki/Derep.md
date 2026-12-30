@@ -1,16 +1,15 @@
 # fqdup derep
 
-[Choose an input](#choose-an-input) · [Family models and mate evidence](Family-models.md) · [Standard correction](PCR-Error-Correction.md)
+`fqdup derep` selects one original FASTQ record per retained family. The choice of grouping rule determines which sequence differences survive. Two independent molecules can have identical sequences, especially after capture, so the family count alone cannot identify the original molecule count.
 
-## Purpose
+| What you want to preserve | How to run `derep` |
+|---|---|
+| Evidence that both mates support a rare base | [Use the original merge output](#protecting-rare-changes-with-the-original-reads) with `--evidence` |
+| Every distinct sequence that passes filtering, treating reverse complements as equivalent | Use plain input with `--damage report --no-error-correct` and leave extension off |
+| Both orientations as separate sequences | Use `--damage report --no-error-correct --no-revcomp` on plain input and leave extension off |
+| Family sizes and substitution paths | Save `--cluster-format clusters.fqcl` and inspect it with [view](View.md) |
 
-`fqdup derep` keeps one original FASTQ record per surviving cluster.
-If your analysis depends on a rare allele, decide first which differences
-may disappear. Use `--damage report --no-error-correct` to group by
-sequence with reverse complements treated as equivalent. Add `--no-revcomp`
-to keep the two orientations separate. Identical reads can come from
-independent molecules, so even this count can underestimate the number
-of molecules sampled.
+[Standard grouping](#standard-deduplication) · [Other family models](#other-family-models) · [Options](#cli-reference) · [Outputs](#output)
 
 ## Choose an input
 
