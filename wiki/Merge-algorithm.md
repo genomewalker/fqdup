@@ -46,56 +46,132 @@ With 30 called columns the allowance is two mismatches. With 12 it is zero. Equa
 
 ## Test short overlaps against competing placements
 
-A short exact match can occur by chance. For the 10-base test, fqdup
-compares that placement with **all** other end overlaps and with no
-overlap. Write $\mathrm{n=\min(n_1,n_2)}$. At a called column, convert each Phred
-score $\mathrm{Q}$ to an error probability $\mathrm{e(Q)=\min(0.75,10^{-Q/10})}$.
-Assuming independent errors and equal probabilities for the three wrong
-bases, the probability of agreement given a common source base is
+**Ten matching bases can support the wrong fragment length.** For two 75-base reads, a 10-base overlap gives a 140-base fragment. A 16-base overlap gives a 134-base fragment. If both placements fit the observations, choosing the wrong one changes which bases appear twice in the reconstruction.
+
+The ordinary alignment test starts at 11 called bases and allows up to 8% mismatches. Both limits are settings of the aligner. For pairs it leaves separate, fqdup can reconsider an exact 10-base overlap using the two mates alone. At 3–9 bases it requires another read across the junction. These boundaries are choices in the [v2.3.0 merger](https://github.com/genomewalker/fqdup/blob/f08f2068ba89b64bef314b0a0308ef8a3b8ccd33/src/balanced/native/short_join.hpp#L103-L160). The probability model explains how fqdup weighs the evidence within each test.
+
+### How much does one matching base tell us?
+
+At width $\mathrm{k}$, line up the last $\mathrm{k}$ bases of R1 with the first $\mathrm{k}$ bases of reverse-complemented R2. Compare two explanations for each column. The mates either read the same underlying base or they read unrelated bases drawn uniformly from A, C, G and T.
+
+A Phred score $\mathrm{Q}$ gives the model error probability
 
 $$
-\mathrm{p=(1-e_1)(1-e_2)+\frac{e_1e_2}{3}.}
+\mathrm{e(Q)=\min(0.75,10^{-Q/10}).}
 $$
 
-The first term covers two correct calls. The second covers two errors
-that select the same wrong base. Unrelated uniform bases agree with
-probability $1/4$. For a mismatch, the corresponding probabilities are $\mathrm{1-p_i}$ and $\mathrm{3/4}$. Divide the probability under a shared base by the probability under unrelated bases to get the evidence at each position.
+The divisor 10 in the exponent comes from the Phred scale. The cap of 0.75 makes a very poor call equivalent to a random guess. At that cap the correct base and each of the three alternatives have probability 1/4.
 
-| Mate observations at position *i* | Likelihood ratio |
-|---|---|
-| Same called base | $\mathrm{4p_i}$ |
-| Two different called bases | $\mathrm{4(1-p_i)/3}$ |
-| Either call is `N` | 1 |
-
-Multiplying these ratios over an overlap of width *k* gives $\mathrm{B_k}$. For example, two Q30 calls each have an error probability of 0.001. An agreement contributes about 3.99. A disagreement contributes about 0.0027. One high-quality disagreement can therefore erase the evidence from several matches.
-
-The model gives equal prior weight to overlap and no overlap, then splits
-the overlap weight equally across the $\mathrm{n}$ placements. The 10-base proposal
-must satisfy
+Let $\mathrm{x}$ and $\mathrm{y}$ be the two error probabilities at column $\mathrm{i}$. With independent errors and equally likely substitutions, both calls are correct with probability $\mathrm{(1-x)(1-y)}$. Both are wrong with probability $\mathrm{xy}$. In the latter case the second call has one chance in three of choosing the same wrong base as the first. Thus the probability of agreement at a shared position is
 
 $$
-\mathrm{B_{10} \ge 999\left(n+\sum_{k\ne 10} B_k\right).}
+\mathrm{p_i=(1-x)(1-y)+\frac{xy}{3}.}
 $$
 
-Here the sum runs over widths 1 through $\mathrm{n}$ other than 10.
-The $\mathrm{n}$ term represents no overlap after multiplying all prior weights
-by $\mathrm{2n}$. This is a 999:1 odds requirement **under this model**. Repeats
-and correlated errors can violate its assumptions. The two terminal
-words must also match exactly, occur uniquely in their respective reads
-and lack a shorter periodic pattern. A longer exact overlap rules out
-this proposal.
+Unrelated bases agree with probability 1/4 and disagree with probability 3/4. Dividing by those probabilities gives the evidence for a shared position.
 
-Shorter proposals need a separate read spanning the junction. One such
-test accepts widths of 3–9 bases only when a read with a different
-identifier matches the overlap and 20 bases beyond it on **each** side.
-The donor calls across that span must be at least Q10. Competing widths,
-too many matching candidates or a credible longer placement can rule out
-the join. A different read ID can still represent a PCR copy.
+| Observation | Likelihood ratio at column *i* | Both calls Q30 |
+|---|---|---|
+| Agreement | $\mathrm{4p_i}$ | 3.9920 |
+| Disagreement | $\mathrm{4(1-p_i)/3}$ | 0.002665 |
+| Either call is `N` | 1 | No evidence |
 
-Before emitting a late join, fqdup checks that the retained intervals
-cover the entire proposed fragment and agree at shared positions. The
-supporting read determines whether the join is plausible. The two mates
-supply the output sequence.
+Call the ratio in the table $\mathrm{r_i(k)}$. The Bayes factor for the whole placement is
+
+$$
+\mathrm{B_k=\prod_{i=1}^{k} r_i(k).}
+$$
+
+The [scoring code](https://github.com/genomewalker/fqdup/blob/f08f2068ba89b64bef314b0a0308ef8a3b8ccd33/src/balanced/trim/short_join.hpp#L54-L92) adds log ratios, then exponentiates the sum. One Q30 disagreement offsets a little more than four Q30 agreements. An `N` contributes zero to the log score, but it prevents the proposed overlap from qualifying as exact.
+
+### Why the 10-base test uses 999
+
+Let $\mathrm{n=\min(n_1,n_2)}$. The model assigns half the prior probability to no overlap and divides the other half equally among the $\mathrm{n}$ possible end overlaps. Each width starts with prior probability $\mathrm{1/(2n)}$. A particular width therefore starts at a disadvantage of $\mathrm{n}$ to one against no overlap.
+
+Use no overlap as the likelihood baseline. Multiplying all weights by $\mathrm{2n}$ gives weight $\mathrm{n}$ for no overlap and $\mathrm{B_k}$ for width $\mathrm{k}$. Write $\mathrm{S}$ for the combined weight of the competing widths.
+
+$$
+\mathrm{S=\sum_{1\le k\le n,\,k\ne 10}B_k.}
+$$
+
+The posterior probability of width 10 under this model is
+
+$$
+\mathrm{P_{10}=\frac{B_{10}}{B_{10}+n+S}.}
+$$
+
+fqdup requires at least 0.999. Rearranging gives
+
+$$
+\mathrm{B_{10}\ge 999(n+S).}
+$$
+
+The factor 999 follows from dividing 0.999 by 0.001. **The merger chooses the 0.999 threshold.** It assumes independent columns, uniform background bases and the stated prior. Repeated sequence and correlated errors can violate those assumptions, so the threshold gives no guarantee of one false join per thousand accepted pairs.
+
+### A perfect match that fails
+
+Take the two 75-base reads above. All calls shown are Q30. The brackets mark the ten bases that match exactly.
+
+```text
+R1 ends     TCGTAA[ACGTAAACGT]
+RC(R2) starts     [ACGTAAACGT]AAACGA
+```
+
+Ten agreements give $\mathrm{B_{10}\approx 1\,027\,806}$. Against no overlap alone the required weight would be only $\mathrm{999\times75=74\,925}$. But aligning all 16 bases gives a second explanation.
+
+```text
+R1        TCGTAAACGTAAACGT
+           ||||||||||||||
+RC(R2)    ACGTAAACGTAAACGA
+```
+
+The first and last bases disagree. The other fourteen agree. Two mismatches exceed the ordinary allowance of one at this width, yet this placement still contributes evidence against the shorter join.
+
+$$
+\mathrm{B_{16}\approx 3.992^{14}\times 0.002665^2\approx 1\,854.}
+$$
+
+Even before counting the other widths, the odds for the 10-base placement are at most
+
+$$
+\mathrm{\frac{B_{10}}{75+B_{16}}\approx 533.}
+$$
+
+That falls short of 999 to one. The pair fails the 10-base test. Adding more competing placements can only lower those odds.
+
+### How repeats can veto a join
+
+A high score alone cannot resolve a repeated word. Each terminal 10-base word must occur only once in its own read and have no period of one to five bases. A longer exact overlap rules out the proposal.
+
+fqdup also checks the seven adjacent bases on either side of the match. Together they form a 24-base word (7 + 10 + 7). The word must contain only called bases and differ from its reverse complement. If another read end has the same 10-base word with a conflicting seven-base flank, fqdup rejects the join. Repeated copies with identical flanks add no votes. See the [context check](https://github.com/genomewalker/fqdup/blob/f08f2068ba89b64bef314b0a0308ef8a3b8ccd33/src/balanced/trim/junction.inc#L77-L93).
+
+### What a spanning read adds at 3–9 bases
+
+A third read can place the junction by matching sequence on both sides. It must have a different read identifier, although it could still be a PCR copy. fqdup looks up a 24-base word from the end of R1. A repeated 12-base word in that anchor, in either orientation, disqualifies it. The matching word in the supporting read must have quality at least Q20 throughout. More than eight qualifying hits for the key make the lookup ambiguous and fqdup skips it.
+
+The [two spanning tests](https://github.com/genomewalker/fqdup/blob/f08f2068ba89b64bef314b0a0308ef8a3b8ccd33/src/balanced/trim/crossing.inc#L35-L127) ask different questions.
+
+**Does a high-quality extension select one width?** The supporting read must extend at least 16 called Q20 bases beyond the R1 anchor. Its extension and the start of reverse-complemented R2 must identify a single placement. For this test the final 16 bases of each original mate must also be Q10 or better. The mates must agree exactly at the chosen width and supply $\mathrm{B_w\ge 99}$ for that width $\mathrm{w}$. Each column contributes at most four, so
+
+$$
+\mathrm{B_w\le 4^w,\qquad 4^3=64<99.}
+$$
+
+This explains why this test begins at four bases. The 99 is a minimum evidence factor for a width proposed by the spanning read. It does not imply a 99% posterior probability. A competing width $\mathrm{k\ge 10}$ with $\mathrm{B_k\ge 999n}$ vetoes this route.
+
+**Does a read match both flanks exactly?** This alternative can accept widths from three through nine. The supporting read must match 20 bases to the left, the entire overlap and 20 bases to the right. The distinct positions total $\mathrm{20+w+20}$ because the two arms share the same overlap. At width three that requires 43 matching bases. The whole span must be Q10 or better, with the stricter Q20 requirement still applying to the lookup word. Conflicting widths, a longer exact overlap or a width $\mathrm{k\ge 11}$ with $\mathrm{B_k\ge 999n}$ veto the join. This test has no factor-of-99 requirement.
+
+Here $\mathrm{999n}$ compares **one rival width with no overlap**. The direct 10-base test compares **one width with all alternatives combined**. The flank lengths, quality cutoffs and hit limit are fixed safeguards in this release. They do not follow from the Phred equation.
+
+### Which bases reach the output?
+
+The [final check](https://github.com/genomewalker/fqdup/blob/f08f2068ba89b64bef314b0a0308ef8a3b8ccd33/src/balanced/trim/junction.inc#L94-L131) requires both mates to retain their original starts. If they retain $\mathrm{a}$ and $\mathrm{b}$ bases, the proposed fragment must have no gap.
+
+$$
+\mathrm{a+b\ge n_1+n_2-w.}
+$$
+
+The 10-base route must preserve the same 24-base junction word. The spanning routes require both mates to survive at full length and reject a reconstructed fragment with a repeated called 12-base word in either orientation. Wherever retained bases overlap, both calls must agree and neither can be `N`. The mates supply every output base and quality. The spanning read only helps decide where to join them.
 
 ## Call bases in a merged fragment
 
