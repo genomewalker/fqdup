@@ -50,6 +50,18 @@ With 30 called columns the allowance is two mismatches. With 12 it is zero. Equa
 
 The ordinary alignment test starts at 11 called bases and allows up to 8% mismatches. Both limits are settings of the aligner. For pairs it leaves separate, fqdup can reconsider an exact 10-base overlap using the two mates alone. At 3–9 bases it requires another read across the junction. These boundaries are choices in the [v2.3.0 merger](https://github.com/genomewalker/fqdup/blob/f08f2068ba89b64bef314b0a0308ef8a3b8ccd33/src/balanced/native/short_join.hpp#L103-L160). The probability model explains how fqdup weighs the evidence within each test.
 
+### What probability are we estimating?
+
+Let $\mathrm{D}$ denote the two observed sequences, with R2 reverse-complemented. Condition on the read lengths, quality scores and positions of missing calls. In this end-overlap model, $\mathrm{H_0}$ means the mates share no positions. Under $\mathrm{H_k}$ they share exactly $\mathrm{k}$ positions. Different positive widths imply different fragment lengths, so these explanations are mutually exclusive.
+
+Write $\mathrm{\pi_k}$ for the prior probability of each explanation and $\mathrm{L_k=P(D\mid H_k)}$ for its likelihood. With $\mathrm{n=\min(n_1,n_2)}$, Bayes' rule gives
+
+$$
+\mathrm{P(H_k\mid D)=\frac{\pi_k L_k}{\sum_{j=0}^{n}\pi_j L_j}.}
+$$
+
+This equation leaves the prior open. For example, if the library's fragment length distribution were known, the prior weight of a positive width would come from the probability of length $\mathrm{n_1+n_2-k}$. All lengths at least $\mathrm{n_1+n_2}$ contribute to no overlap. This example assumes the fragment spans at least the longer read. Adapter read-through belongs to a different placement model.
+
 ### How much does one matching base tell us?
 
 At width $\mathrm{k}$, line up the last $\mathrm{k}$ bases of R1 with the first $\mathrm{k}$ bases of reverse-complemented R2. Compare two explanations for each column. The mates either read the same underlying base or they read unrelated bases drawn uniformly from A, C, G and T.
@@ -61,6 +73,26 @@ $$
 $$
 
 The divisor 10 in the exponent comes from the Phred scale. The cap of 0.75 makes a very poor call equivalent to a random guess. At that cap the correct base and each of the three alternatives have probability 1/4.
+
+To score the **observed letters**, let $\mathrm{f_b}$ be the frequency of true base $\mathrm{b}$ and $\mathrm{E_j(u\mid b)}$ the probability that mate $\mathrm{j}$ reports $\mathrm{u}$ given that base. Assume that errors in the two calls are independent given the true base. For observed letters $\mathrm{u,v}$, the probability of the pair at a shared position is
+
+$$
+\mathrm{J(u,v)=\sum_b f_b E_1(u\mid b)E_2(v\mid b).}
+$$
+
+At unrelated positions each mate draws its own underlying base. Define the probability of a single observed letter as
+
+$$
+\mathrm{m_j(u)=\sum_b f_b E_j(u\mid b).}
+$$
+
+The evidence for sharing that position is the ratio
+
+$$
+\mathrm{r(u,v)=\frac{J(u,v)}{m_1(u)m_2(v)}.}
+$$
+
+**Why fqdup can use just agreement or disagreement.** The short-overlap model sets every $\mathrm{f_b}$ to 1/4. It assigns probability $\mathrm{1-e}$ to a correct call and $\mathrm{e/3}$ to each alternative. Under this symmetry all four matching letter pairs are equally likely, as are all twelve ordered mismatches. Grouping by agreement therefore gives exactly the same ratio as scoring the individual letters.
 
 Let $\mathrm{x}$ and $\mathrm{y}$ be the two error probabilities at column $\mathrm{i}$. With independent errors and equally likely substitutions, both calls are correct with probability $\mathrm{(1-x)(1-y)}$. Both are wrong with probability $\mathrm{xy}$. In the latter case the second call has one chance in three of choosing the same wrong base as the first. Thus the probability of agreement at a shared position is
 
@@ -76,17 +108,23 @@ Unrelated bases agree with probability 1/4 and disagree with probability 3/4. Di
 | Disagreement | $\mathrm{4(1-p_i)/3}$ | 0.002665 |
 | Either call is `N` | 1 | No evidence |
 
-Call the ratio in the table $\mathrm{r_i(k)}$. The Bayes factor for the whole placement is
+Call the ratio in the table $\mathrm{r_i(k)}$. Assume independent template positions. Any base covered by only one mate has the same single-call probability under $\mathrm{H_k}$ and $\mathrm{H_0}$, so those factors cancel. The likelihood ratio for the **whole pair** reduces to a product over the shared positions.
 
 $$
-\mathrm{B_k=\prod_{i=1}^{k} r_i(k).}
+\mathrm{B_k=\frac{L_k}{L_0}=\prod_{i=1}^{k} r_i(k).}
 $$
 
 The [scoring code](https://github.com/genomewalker/fqdup/blob/f08f2068ba89b64bef314b0a0308ef8a3b8ccd33/src/balanced/trim/short_join.hpp#L54-L92) adds log ratios, then exponentiates the sum. One Q30 disagreement offsets a little more than four Q30 agreements. An `N` contributes zero to the log score, but it prevents the proposed overlap from qualifying as exact.
 
 ### Why the 10-base test uses 999
 
-Let $\mathrm{n=\min(n_1,n_2)}$. The model assigns half the prior probability to no overlap and divides the other half equally among the $\mathrm{n}$ possible end overlaps. Each width starts with prior probability $\mathrm{1/(2n)}$. A particular width therefore starts at a disadvantage of $\mathrm{n}$ to one against no overlap.
+The [released scoring rule](https://github.com/genomewalker/fqdup/blob/f08f2068ba89b64bef314b0a0308ef8a3b8ccd33/src/balanced/native/short_join.hpp#L54-L92) fixes the prior instead of estimating a length distribution from the library.
+
+$$
+\mathrm{\pi_0=\frac{1}{2},\qquad \pi_k=\frac{1}{2n}\quad (1\le k\le n).}
+$$
+
+Each specific width therefore starts at a disadvantage of $\mathrm{n}$ to one against no overlap.
 
 Use no overlap as the likelihood baseline. Multiplying all weights by $\mathrm{2n}$ gives weight $\mathrm{n}$ for no overlap and $\mathrm{B_k}$ for width $\mathrm{k}$. Write $\mathrm{S}$ for the combined weight of the competing widths.
 
@@ -106,7 +144,15 @@ $$
 \mathrm{B_{10}\ge 999(n+S).}
 $$
 
-The factor 999 follows from dividing 0.999 by 0.001. **The merger chooses the 0.999 threshold.** It assumes independent columns, uniform background bases and the stated prior. Repeated sequence and correlated errors can violate those assumptions, so the threshold gives no guarantee of one false join per thousand accepted pairs.
+The factor 999 follows from dividing 0.999 by 0.001. The threshold itself is a choice about the cost of a mistake. To see the trade-off, let $\mathrm{C_F}$ be the cost of accepting width 10 when it is wrong and $\mathrm{C_M}$ the cost of declining it when it is right. In a two-action decision with zero cost for correct decisions, accepting has lower or equal expected cost when
+
+$$
+\mathrm{C_F(1-P_{10})\le C_M P_{10}.}
+$$
+
+The odds test corresponds to setting $\mathrm{C_F/C_M=999}$ in that decision. This is an interpretation of the threshold. The code does not estimate either cost. It also applies separate checks for repeats and retained bases.
+
+**What the probability can tell you.** A GC-rich library changes the frequencies in the letter model. Repeats make neighboring positions dependent. A library of short fragments changes the prior odds of overlap. Any of these can change the probability for the same observations. To claim a false-join rate of one in a thousand, measure the fraction of accepted 10-base joins with the wrong length on independent pairs of known origin. Count joins of nonoverlapping mates as errors too.
 
 ### A perfect match that fails
 
