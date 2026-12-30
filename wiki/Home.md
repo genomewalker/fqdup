@@ -6,19 +6,28 @@
 
 ## From read pairs to representatives
 
-Start with synchronized mates. Choose a new directory for `paired` and leave room for decompressed reads.
+Start with synchronized mates from one library. Use a new output directory
+for `paired` and leave room for decompressed reads. Run the first two
+commands, then open `preview/profile.html` and compare the inferred library
+preparation with your lab record.
+
 ```bash
 fqdup merge -1 R1.fq.gz -2 R2.fq.gz \
     -o paired --derep-evidence
 fqdup profile -i paired/merged.fq \
     -o preview
+```
+
+Keep `paired/merged.fq` in its original order. Each record must still
+match the support saved from the two mates in `paired/evidence.bin`.
+To select a representative for each retained family, run
+
+```bash
 fqdup derep -i paired/merged.fq \
     --evidence paired/evidence.bin \
     --cluster-format clusters.fqcl \
     -o dedup.fq.gz
 ```
-
-Open `preview/profile.html` and compare the inferred library preparation with your lab record. The profile reads the merged fragments without changing their order. Keep `paired/merged.fq` unchanged so that `derep` can match each fragment to the support recorded from both mates.
 
 Use `dedup.fq.gz` for alignment of the merged fraction. Keep `clusters.fqcl` if you want to inspect a family later. The [merge output](Merge.md#read-the-output) also includes surviving unmerged reads.
 

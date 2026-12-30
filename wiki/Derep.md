@@ -36,11 +36,15 @@ fqdup merge -1 R1.fq.gz -2 R2.fq.gz -o merged --derep-evidence
 fqdup derep -i merged/merged.fq -o guarded.fq.gz --evidence merged/evidence.bin
 ```
 
-`evidence.bin` uses one byte per merged base plus 16 bytes per file. Each
-byte records support from both mates, support from a single covering mate,
-or no support. If the final consensus introduces a base absent from both
-mates, it receives zero support. A checksum covers the headers, sequences,
-qualities and support bytes in order. Keep the raw data for reanalysis.
+`evidence.bin` uses one byte per merged base plus 16 bytes per file. The
+[mate guard](Family-models.md#what-the-original-mates-can-establish)
+reads a support score in whole bits derived from base qualities. The
+byte distinguishes agreement between overlapping mates from a call
+covered by only one mate. Disagreement in the overlap gives zero support. If [consensus across copies](Merge-algorithm.md#when-other-copies-can-change-a-base)
+introduces a base absent from both mates, the file records zero support
+for that base. The raw mate join below rejects such a call.
+
+A checksum covers the headers, sequences, qualities and support bytes in order. Keep the raw data for reanalysis.
 
 Both `--evidence` and the raw pair of options below select `guarded`.
 Choose one source. Without either source the default is `standard`. Use a
@@ -212,7 +216,7 @@ Each read contributes to a hash index. With masking active, only the
 [specified base pairs](Damage-Aware-Deduplication.md#from-terminal-frequencies-to-a-mask)
 share a comparison token at a marked position. By default the canonical
 hash `min(XXH3_128(seq), XXH3_128(revcomp(seq)))` places forward and
-reverse-complement reads land in the same cluster. The representative kept per
+reverse-complement reads in the same cluster. The representative kept per
 cluster is normally the first occurrence. In collapse mode, a stronger
 terminal damage signal can select a later representative of that same
 masked group. A PCR absorption preserves the winning parent representative.
@@ -238,8 +242,9 @@ The default correction tests each candidate with a fitted score and
 safeguards for high-quality differences and repeated alternate bases.
 A mismatch at Phred 25 or higher blocks ordinary correction. So does
 support from two or more reads for the same alternate at the same
-position among a parent's candidate children. Repeated copies of an
-error can therefore remain separate. Conversely, an isolated low-quality
+position among a parent's candidate children. The child's own copies
+count toward that limit. A two-copy child can enter the search, but only
+a singleton can pass the default [recurrence check](PCR-Error-Correction.md#singleton-high-quality-clamp). Conversely, an isolated low-quality
 variant may look exactly like a copying error. Use `--no-error-correct`
 to keep the sequence groups from Pass 1.
 

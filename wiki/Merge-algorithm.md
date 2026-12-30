@@ -142,8 +142,13 @@ query mates must disagree at equal quality and pass additional overlap
 and donor checks. This step caps a changed base at Q20. The final
 protection pass restores selected original calls.
 
-These operations preserve the record count. [Dereplication](Derep.md) groups
-the resulting records separately. The [decision in the source](https://github.com/genomewalker/fqdup/blob/f08f2068ba89b64bef314b0a0308ef8a3b8ccd33/src/balanced/guard.cpp#L446-L466) shows the additional checks on competing sequences.
+The [decision in the source](https://github.com/genomewalker/fqdup/blob/f08f2068ba89b64bef314b0a0308ef8a3b8ccd33/src/balanced/guard.cpp#L446-L466) shows the additional checks on competing sequences.
+
+A correction changes a base without removing a record. The merged FASTQ
+gives one call and one quality score per position. To keep track of which
+calls the original mates support, add `--derep-evidence` to `fqdup merge`.
+[Dereplication](Derep.md#choose-an-input) can then use `evidence.bin` when
+deciding whether two records belong to the same family.
 
 ## Trim mates that remain separate
 

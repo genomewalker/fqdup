@@ -232,8 +232,11 @@ and H=2 candidates, either of these observations blocks the join.
   Sum the counts of this parent's candidate children with the same alternate
   base at the same position, including the child under consideration.
 
-A child with two copies can therefore enter the H=2 search and trigger
-the default recurrence veto all by itself.
+The default `snp_min_count` is 1, so the veto threshold is 2. A child
+with two copies can enter the H=2 search, but its own copies already
+meet that threshold. Only a singleton can pass the ordinary H=1 or H=2
+recurrence check at the defaults. Even a singleton fails if another
+candidate carries the same alternate at that position.
 
 ### Joint dispersion adjustment
 

@@ -51,10 +51,10 @@ $$
 
 With 60 T and 40 C observations, $\mathrm{f_5(0)=0.60}$. Against a background of 0.48, the excess is 0.12, or 12 percentage points. The FASTQ records tell us which bases were sequenced. They cannot tell us how many of those 60 T bases were originally C.
 
-An exponential curve describes how that excess can fade. Let $\mathrm{b}$ be the background frequency, $\mathrm{A}$ the initial excess and $\mathrm{\text{λ}}$ the positive decay rate per base. The half-distance is the number of bases over which the excess halves.
+An exponential curve describes how that excess can fade. Let $\mathrm{b}$ be the background frequency, $\mathrm{A}$ the initial excess and $\mathrm{\text{λ}}$ the positive decay rate per base. Here $\mathrm{A=f(0)-b}$ is the excess on the frequency scale. A fitted amplitude can differ from the observed excess at offset zero, especially when the fit excludes the outermost base. The half-distance is the number of bases over which the excess halves.
 
 $$
-\mathrm{f(j)=b+A \cdot \exp(-\text{λ} j),\qquad j_{1/2}=\frac{\log 2}{\text{λ}}.}
+\mathrm{f(j)=b+A \cdot \exp(-\text{λ} j),\qquad j_{1/2}=\frac{\ln 2}{\text{λ}}.}
 $$
 
 With $\mathrm{A=0.12}$ and a half-distance of two bases, the predicted excess at $\mathrm{j=2}$ is 0.06. The predicted frequency is therefore 0.54. Check the denominator at each offset. When short fragments drop out, the reads contributing to the curve can change with distance.
@@ -80,7 +80,14 @@ Lower values favor a model after accounting for its additional parameters. In `l
 
 ### Mask computation
 
-At each offset, the profiler compares each sufficiently covered end with its background. The shared `mask` is 1 if **either** excess strictly exceeds `--mask-threshold`. At the default threshold, an excess of 0.05 alone leaves the offset unmasked. An excess of 0.06 at the other end changes the mask to 1. Check both ends before enabling [terminal masking in derep](Damage-Aware-Deduplication.md).
+At each offset, the profiler compares each sufficiently covered end with
+its background. The TSV `mask` is 1 if either excess is strictly above
+`--mask-threshold`. At the default threshold, 0.05 alone fails and 0.06 passes.
+
+Suppose the 5′ excesses at offsets 0, 1 and 2 are 0.12, 0.03 and 0.08,
+and the 3′ end never exceeds the threshold. The TSV shows `1 0 1`.
+When `derep --damage collapse` estimates the mask from these reads, it
+fills the single gap and uses `1 1 1`. See [how masking changes a family](Damage-Aware-Deduplication.md#what-changes-in-a-family).
 
 ## Output
 
@@ -117,10 +124,10 @@ jq '.characterization.damage_context' profile.json
 
 ## Ancient fraction estimation (JSON only)
 
-How much of the library carries a detectable damage signal? A simple mixture explains why the height of a terminal curve alone cannot answer this question. Suppose a fraction $\mathrm{\text{π}}$ of reads has expected excess $\mathrm{d}$ and the rest has zero excess. Then
+How much of the library carries a detectable damage signal? A simple mixture explains why the height of a terminal curve alone cannot answer this question. Suppose a fraction $\mathrm{\text{π}}$ of reads has expected terminal excess $\mathrm{A}$ and the rest has zero excess. Then
 
 $$
-\mathrm{E_{\mathrm{library}}=\text{π}\times d.}
+\mathrm{E_{\mathrm{library}}=\text{π}\times A.}
 $$
 
 An excess of 0.03 fits both $\mathrm{0.30\times0.10}$ and $\mathrm{0.60\times0.05}$. The profiler also looks at whether signals occur together within reads. Even when that information supports a fraction estimate, the estimate describes damage. An ancient fragment can lack an informative terminal base, so subtracting the estimate from one does not give a contamination fraction.

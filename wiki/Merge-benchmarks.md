@@ -166,9 +166,10 @@ both libraries with plain and gzip input.
 <!-- end writer -->
 
 Each time is the median of three runs after a warm-up. Saved seconds
-scratch. The parallel writer used about 42–62 MiB more than the serial writer.
-proportional memory use across the processes, excluding RAM-backed
-scratch. The parallel writer used 43–62 MiB more than the serial writer.
+are the serial median minus the parallel median, calculated before rounding.
+PSS is the peak sampled proportional memory use across the processes,
+excluding RAM-backed scratch. The parallel writer used 43–62 MiB more
+than the serial writer.
 
 This follow-up used 16 physical cores on one shared node. We rotated
 the three commands within each input. Compare times within a row
@@ -199,8 +200,9 @@ used experimental package `4e54a35f8fc4757f`.
 
 Inline reduced CPU time and process memory in every row. It used
 roughly one GiB more temporary storage per 10 million pairs. That
-space also consumes memory on tmpfs. The small differences in elapsed
-time on a shared node give no evidence of a speedup. See the
+space also consumes memory on tmpfs. Inline took 0.09–0.33 s longer than replay
+at the median in all four comparisons. Three runs on a shared node give
+little precision for differences this small. See the
 [measurements and method](https://github.com/genomewalker/fqdup/tree/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/inline).
 
 ## Independent holdout M
@@ -284,7 +286,9 @@ position.
 * **Correct only** and **wrong only** mean that every retained copy is
   correct or every copy is incorrect, respectively.
 * **Mixed** means that at least one correct and one incorrect copy survive.
-* **Omitted** means no copy survives at a scored position.
+* **Omitted** means the scorer credits no copy at a molecule position.
+  This includes positions absent from all outputs and every input molecule
+  position in a false or wrong-length merge, even if some bases survive.
 * **Adapter** counts retained non-molecule bases in unmerged outputs.
   These bases have no molecule coordinate.
 
@@ -327,8 +331,11 @@ tell you how much usable sequence survived. Rows follow the fragment ranking.
 **Where the choice matters.** Compared with AR3 Mott 0.01, fqdup
 omitted 2,130,095 fewer positions and had 324 fewer wrong-only
 positions. AR3 Mott 0.01 produced fewer correct-length fragments
-with substitutions, but 9,830 merges had the wrong length. Compared
-with leeHom 1.3.1, fqdup omitted 982,147 more positions and had 58,165
+with substitutions, but 9,830 merges had the wrong length. Those merges
+contribute to the omission count. The table cannot tell us how much of
+the gap comes from trimming alone.
+
+Compared with leeHom 1.3.1, fqdup omitted 982,147 more positions and had 58,165
 fewer wrong-only positions. If retaining both ends matters, consider
 both counts alongside terminal damage profiles.
 

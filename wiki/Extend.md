@@ -21,7 +21,7 @@ A vertex represents an observed word of $\mathrm{k}$ bases. Adjacent words share
 
 ### Walk only unambiguous edges
 
-Count only edges with at least `--min-count` observations. To add a base beyond the read boundary, the walk from $\mathrm{u}$ to $\mathrm{v}$ needs one supported successor of $\mathrm{u}$ and one supported predecessor of $\mathrm{v}$.
+Count only edges with at least `--min-count` observations. To add a base beyond the read boundary, the walk from $\mathrm{u}$ to $\mathrm{v}$ needs exactly one supported successor of $\mathrm{u}$ and exactly one supported predecessor of $\mathrm{v}$.
 
 $$
 \mathrm{\deg^{+}(u)=1,\qquad \deg^{-}(v)=1.}

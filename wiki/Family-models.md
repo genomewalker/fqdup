@@ -11,12 +11,12 @@ index divides the read. The second depends on the family model.
 
 Consider two strings of the same length that differ by at most $\mathrm{d}$ substitutions. Partition both at the same boundaries into $\mathrm{d+1}$ nonempty blocks. Each substitution can spoil only one block. At least one block must match exactly. This is the pigeonhole principle.
 
-For a 30-base read with substitutions at zero-based offsets 4 and 16, an index of three 10-base blocks can recover the parent through the last block.
+For a 30-base read with G→C substitutions at zero-based offsets 4 and 16, the `auto` and `capture` searches divide each sequence into three blocks of ten bases.
 
 ```text
 Block      Parent       Child
- 0–9       ACCTGATTAC   ACCTAATTAC
-10–19      GAGTCCGTCA   GAGTCCATCA
+ 0–9       ACCTGATTAC   ACCTCATTAC
+10–19      GAGTCCGTCA   GAGTCCCTCA
 20–29      TATGCCAGTA   TATGCCAGTA
 ```
 
@@ -85,16 +85,16 @@ $$
 The pair sum needs one pass. Before adding $\mathrm{a_j}$ to the running sum, multiply it by the sum of earlier terms and add that product to the pair sum. All terms are nonnegative, so the first alternative can rule out attachment as soon as its sum reaches $\mathrm{L}$.
 
 Exactly one candidate must pass the composition and substitution checks
-with $\mathrm{V<1}$. It must also have the highest $\mathrm{R_y}$ and beat
-the runner-up by the following margin
+with $\mathrm{V<1}$. Rank all candidate placements within two substitutions by
+$\mathrm{R_y}$, including those that fail these checks. The qualifying
+placement must rank first and beat the runner-up by the following margin
 
 $$
 \mathrm{R_{\mathrm{best}}(1-V)>R_{\mathrm{second}}.}
 $$
 
 For example, if $\mathrm{V=0.8}$, the winner must have more than five
-times the runner-up's likelihood. A rival that fails a later screen can
-still narrow this margin. Transitions cannot support attachment. A link
+times the runner-up's likelihood. Transitions cannot support attachment. A link
 with a G↔T or C↔A change needs another accepted child of the same founder
 without either change and with no shared mismatch positions.
 
@@ -151,14 +151,19 @@ When only one mate covers each differing site, let $\mathrm{k}$ count
 child copies and $\mathrm{d}$ count differences. Each observation contributes
 $\mathrm{\lfloor\log_2(3(1-e)/e)\rfloor}$ bits for error probability
 $\mathrm{e}$. The stored sum saturates at 127 bits per site. Let $\mathrm{S}$
-sum those site scores. The guard applies a stricter test for a veto
+sum those site scores.
+
+**One copy, one difference.** When $\mathrm{k=d=1}$, the guard never
+vetoes a join on single-mate evidence, regardless of quality. For the
+remaining singly covered cases, the guard vetoes the join only if
 
 $$
 \mathrm{S>\log_2\left[k(k+1)d(d+1)3^d
 \binom{N}{k}\binom{L}{d}\right].}
 $$
 
-One single-covered difference on one child copy cannot veto the link. Two reads of the same molecule can corroborate a base call. They do not establish that the allele arose on two independent molecules.
+Two reads of the same molecule can corroborate a base call. Establishing
+that two independent molecules carry the allele requires other evidence.
 
 ### Source for v2.3.0
 

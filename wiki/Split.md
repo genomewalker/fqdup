@@ -33,16 +33,21 @@ fqdup split -i dedup.fq.gz -o joint --joint-split --library-type ds
 
 The input limit is 1,000,000 query fragments and 100,000,000 query bases. The model scores eligible fragments of 30–1,000 bases. It divides the data into five folds. For each held-out fold, two other folds estimate interior frequencies and two fit the end patterns.
 
+The joint method measures how often a read differs from a precursor base
+inferred from overlapping reads. It fits its own end pattern. The
+[profile curve](Damage.md#reading-a-terminal-curve) measures a different
+quantity, such as the fraction of T among C and T at each offset.
+
 1. **Find an overlap.** Count inward from zero. The terminal test covers offsets 0–4 and uses one exact 16-base seed at offsets 5–20. The internal control covers 9–13 with its seed at 14–29. Seed bases require Q20 or better. A seed is excluded if it has more than 64 query occurrences or more than 64 witness occurrences.
 2. **Check the site.** Require at least 19 usable positions including the tested site. Both query and witness bases there must reach Q30. Qualifying witnesses must agree on the precursor. In the shared interior, one mismatch is allowed only with at least 31 exact matches.
 3. **Check each end.** The terminal mismatch rate must exceed the internal rate by at least four pooled standard errors. The fitted curve averaged across folds must have a positive peak at offset 0 and fall to at most half that peak by offset 4.
-4. **Evaluate the mismatch.** Use the fit for the query’s held-out fold to obtain the local intensity $\mathrm{q}$ and its end-specific peak $\mathrm{q_{\max}}$. The control rate $\mathrm{b}$ depends on the end and whether at least 24 positions outside the site support the match. Each group’s rate is smoothed toward the pooled rate for that end.
+4. **Evaluate the mismatch.** Use the fit for the query’s held-out fold to obtain the local intensity $\mathrm{q}$ and its end-specific peak $\mathrm{q_{\max}}$. The control rate $\mathrm{c}$ depends on the end and whether at least 24 positions outside the site support the match. Each group’s rate is smoothed toward the pooled rate for that end.
 
 $$
-\mathrm{q\geq\max\left(\frac{q_{\max}}{4}, 4\times(1-q)\times b\right).}
+\mathrm{q\geq\max\left(\frac{q_{\max}}{4}, 4\times(1-q)\times c\right).}
 $$
 
-With $\mathrm{b=0.01}$, the second condition gives $\mathrm{q\geq 0.04/1.04}$, about 3.85%. A peak of 20% raises the requirement to 5%. A mismatch at 4% therefore fails even though it clears the background condition.
+With $\mathrm{c=0.01}$, the second condition gives $\mathrm{q\geq 0.04/1.04}$, about 0.0385. A peak of 0.20 raises the requirement to 0.05. A local intensity of 0.04 therefore fails even though it clears the control-rate condition.
 
 One qualifying mismatch selects the read. Assignment to the remainder requires both ends to pass the library checks and either no candidate product bases or witness agreement with every such base. Other reads stay unresolved.
 

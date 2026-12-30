@@ -35,7 +35,7 @@ fqdup merge -1 R1.fq.gz -2 R2.fq.gz \
     -o paired --derep-evidence
 ```
 
-Inspect `paired/merged.fq` for fragments reconstructed from overlapping mates. Keep `paired/evidence.bin` alongside it. When two fragments differ at one position, `derep` can use this file to check whether the original mates agreed there.
+Inspect `paired/merged.fq` for fragments reconstructed from overlapping mates. Keep `paired/evidence.bin` alongside it. When two fragments differ at one position, `derep` can use this file to check whether the original mates agreed there. Keep the two files together and in their original order.
 
 The rest of the tutorial uses only the merged fragments. Save `paired/r1.fq`,
 `paired/r2.fq` and `paired/orphan.fq` if your analysis also uses unmerged reads.
@@ -90,7 +90,7 @@ gzip -dc dedup.fq.gz | awk 'END {print NR/4}'
 | Mammoth · shotgun | 571,955 | 567,391 | 566,166 |
 | Horse · capture | 336,135 | 131,618 | 124,240 |
 
-In the horse library the count fell by 7,378. The default 16-base length filter excluded 4,986 fragments. Grouping the remaining 126,632 fragments into 124,240 families accounts for the other 2,392. In the mammoth library, 105 fragments fell below the cutoff and grouping accounts for the remaining 1,120.
+In the horse library the count fell by 7,378. The default 16-base length filter in `derep` excluded 4,986 fragments. This filter is separate from the 30-base cutoff used to fit the damage profile. Grouping the remaining 126,632 fragments into 124,240 families accounts for the other 2,392. In the mammoth library, 105 fragments fell below the cutoff and grouping accounts for the remaining 1,120.
 
 Use `dedup.fq.gz` for downstream work on the merged fraction. Keep the original pairs if you need to revisit a base
 call. The [merge algorithm](Merge-algorithm.md#when-other-copies-can-change-a-base) can revise a call supported by
