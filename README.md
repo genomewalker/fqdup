@@ -1,7 +1,6 @@
 # fqdup
 
-fqdup merges paired-end reads from shotgun and capture libraries, profiles
-ancient DNA damage and removes PCR duplicates before alignment.
+fqdup processes ancient DNA reads from shotgun and capture libraries without a reference genome. It merges overlapping mates, estimates terminal damage and groups likely PCR duplicates. The [tutorial](wiki/Shotgun-and-capture.md#choose-files-for-your-analysis) shows which outputs to use for damage-aware read translation with DART, de novo assembly and reference alignment.
 
 [Installation](#installation) · [Shotgun and capture tutorial](wiki/Shotgun-and-capture.md) · [Merge](wiki/Merge.md) · [Deduplication](wiki/Derep.md) · [Wiki](https://github.com/genomewalker/fqdup/wiki)
 
@@ -242,12 +241,9 @@ per-position deamination frequencies, and the positions that exceed the mask thr
 Use the output to decide whether `--damage collapse` is warranted, verify the library-type
 call, or supply parameters directly to `fqdup extend` / `fqdup derep`.
 
-`--damage-summary FILE` writes a compact binary DamageSummary sidecar (`.tdmg`) carrying the
-finalized per-library damage parameters, for consumption by DART's `--library-profile`. The v3
-format adds `pi_damaged_point`, the mixture-based damaged-molecule prevalence used as an
-empirical-Bayes prior downstream; it is `-1.0` when the length-stratified joint mixture does not
-resolve. This is the same terminal-deamination signal DART would otherwise self-profile, so it is
-a prior, not independent evidence.
+For [DART](https://github.com/genomewalker/dart), run `fqdup profile` on the merged reads before deduplication. Save the binary profile with `--damage-summary library.tdmg` and pass it to `dart predict --library-profile library.tdmg` for reads from the same library. See the [worked example](wiki/Shotgun-and-capture.md#damage-aware-read-translation-with-dart).
+
+The v3 profile includes `pi_damaged_point`, the estimated fraction of damaged molecules. A value of `-1.0` means the length-stratified mixture fit could not resolve that fraction. DART uses a resolved estimate as an empirical prior. Counting the same terminal signal again as independent evidence would double-count it.
 
 The `--json` output is libtaph's damage profile, with detail controlled by
 `--json-level` (`summary` < `standard` < `full`); `--no-oxog` drops the 8-oxoG
@@ -700,15 +696,13 @@ the substitution rules and their limits.
 
 ## Citation
 
-If you use `fqdup`, please cite:
-
-> [citation placeholder]
+Report the version of [fqdup](https://github.com/genomewalker/fqdup/releases) used in your analysis and the command options that affect read selection.
 
 ## References
 
 - Briggs et al. (2007) Patterns of damage in genomic DNA sequences from a Neandertal. *PNAS*. doi:10.1073/pnas.0704665104
 - Jónsson et al. (2013) mapDamage2.0: fast approximate Bayesian estimates of ancient DNA damage parameters. *Bioinformatics*. doi:10.1093/bioinformatics/btt193
-- Fernandez-Guerra et al. (2025) DART: damage-aware reference-based taxonomic profiling. *bioRxiv*.
+- Fernandez-Guerra et al. (2025) [Two-million-year-old microbial communities from the Kap København Formation in North Greenland](https://doi.org/10.1101/2023.06.10.544454). *bioRxiv*.
 - Potapov & Ong (2017) Examining sources of error in PCR by single-molecule sequencing. *PLOS ONE*. doi:10.1371/journal.pone.0169774
 - Rochette NC et al. (2023) On the causes, consequences, and avoidance of PCR duplicates. *Mol Ecol Resour* 23:1299–1318. doi:10.1111/1755-0998.13800
 

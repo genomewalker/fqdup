@@ -2,7 +2,9 @@
 
 **fqdup v2.3.0** · [Install on Linux](Installation.md) · [Commands](Usage.md) · [Release notes](https://github.com/genomewalker/fqdup/releases/tag/v2.3.0)
 
-fqdup prepares ancient DNA reads for alignment. It reconstructs fragments from paired reads, measures changes near fragment ends and selects one observed read from each group of likely duplicates. It works directly on FASTQ files without a reference genome.
+fqdup processes ancient DNA from shotgun and capture libraries directly in FASTQ format. It merges overlapping mates, measures terminal damage and groups likely PCR duplicates without a reference genome.
+
+[Choose files for DART, de novo assembly or alignment](Shotgun-and-capture.md#choose-files-for-your-analysis).
 
 ## Start with your files
 

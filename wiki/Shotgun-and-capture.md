@@ -1,6 +1,6 @@
 # Shotgun and capture tutorial
 
-This tutorial takes one library from paired FASTQ files to `dedup.fq.gz`, a file of representatives ready for alignment. The example uses only fragments reconstructed from overlapping pairs. The surviving unmerged reads stay in separate files.
+Start with paired FASTQ files from one shotgun or capture library. The examples follow overlapping pairs through merging, damage profiling and deduplication. Keep the unmerged reads alongside the reconstructed fragments. [Choose files for DART, assembly or alignment](#choose-files-for-your-analysis).
 
 **First run?** [Download one example library](#choose-an-example) and follow the steps in order. With your own data, start at the row that matches your files.
 
@@ -56,7 +56,11 @@ Open `preview/profile.html`. Check how many fragments contributed to the fit bef
 
 Compare the inferred preparation with the lab record. The mammoth profile suggests a double-stranded preparation and the horse profile a single-stranded one. Either preparation can undergo capture. If the call is unexpected, [check how well the two models separate](Damage.md#library-type-detection) before choosing a [damage mask](Damage-Aware-Deduplication.md).
 
-Profiling leaves `paired/merged.fq` unchanged. Use the report to check your assumptions. The next command reads the original merge files directly.
+For [DART](#damage-aware-read-translation-with-dart), also save a binary profile of these merged fragments before deduplication.
+
+```bash
+fqdup profile -i paired/merged.fq --damage-summary library.tdmg
+```
 
 ## Deduplicate with mate support
 
@@ -100,9 +104,34 @@ First subtract the fragments shorter than the default 16-base minimum for `derep
 
 In the horse library, the count fell by 7,378, but grouping accounts for only 2,392 of those records. The 30-base cutoff used to fit the damage profile has no effect on these counts.
 
-Use `dedup.fq.gz` for downstream work on the merged fraction. Keep the original pairs if you need to revisit a base
-call. The [merge algorithm](Merge-algorithm.md#when-other-copies-can-change-a-base) can revise a call supported by
-both mates when it compares copies of a short fragment.
+## Choose files for your analysis
+
+`dedup.fq.gz` contains representatives of the merged fraction. The `derep` command above leaves the unmerged pairs and singletons untouched.
+
+### Damage-aware read translation with DART
+
+Use `library.tdmg` from [the profiling step](#check-the-profile) with reads from the same library. To predict coding sequences in the representatives, run
+
+```bash
+dart predict -i dedup.fq.gz -o predictions.gff \
+    --fasta-aa proteins.faa \
+    --damage-index predictions.agd \
+    --library-profile library.tdmg
+```
+
+The profile describes the library before grouping. The predictions refer to the reads passed to `dart predict`. See the [DART workflow](https://github.com/genomewalker/dart) for protein search and assignment.
+
+### De novo assembly
+
+For an assembler that accepts paired and unpaired inputs, supply `paired/r1.fq` and `paired/r2.fq` together in their original order. Supply the reconstructed fragments and `paired/orphan.fq` as unpaired reads.
+
+Choose one source of reconstructed fragments. Use `paired/merged.fq` to retain observed copy counts or `dedup.fq.gz` to contribute one representative per retained family. Deduplication changes the abundance of sequence words used by the assembler. Supplying both files counts representatives twice.
+
+### Reference alignment
+
+Map the reconstructed fragments as single reads. Map `paired/r1.fq` and `paired/r2.fq` as mates and `paired/orphan.fq` as single reads. Mapping only reconstructed fragments favors molecules short enough to overlap.
+
+Keep the raw pairs if you need to inspect a disputed base. The [merger](Merge-algorithm.md#when-other-copies-can-change-a-base) can revise a call supported by both mates of a short fragment.
 
 ---
 

@@ -36,6 +36,7 @@ Use `-o DIR` with `-i` for a directory containing the profile and split preview.
 | `--count-table-json FILE` | Write stop-channel count tables as JSON Lines | — |
 | `--length-bins SPEC` | Use `auto`, `off`, a number of quantile bins or comma-separated edges | `auto` |
 | `--adapter-scan-reads N` | Sample reads for adapter detection, with 0 for all reads | 1,000,000 |
+| `--damage-summary FILE` | Write a binary library profile for [DART](Shotgun-and-capture.md#damage-aware-read-translation-with-dart) before deduplication | — |
 | `--damage-json-out FILE` | Export the scalar model for `split --damage-json` | — |
 | `--model-bin-out FILE` | Export the full model for `split --model-bin` | — |
 | `--subst-in FILE` | Load external `.bsubst` counts, repeatable | — |
