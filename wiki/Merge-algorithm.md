@@ -54,10 +54,10 @@ The ordinary alignment test starts at 11 called bases and allows up to 8% mismat
 
 Let $\mathrm{D}$ denote the two observed sequences, with R2 reverse-complemented. Condition on the read lengths, quality scores and positions of missing calls. In this end-overlap model, $\mathrm{H_0}$ means the mates share no positions. Under $\mathrm{H_k}$ they share exactly $\mathrm{k}$ positions. Different positive widths imply different fragment lengths, so these explanations are mutually exclusive.
 
-Write $\mathrm{\pi_k}$ for the prior probability of each explanation and $\mathrm{L_k=P(D\mid H_k)}$ for its likelihood. With $\mathrm{n=\min(n_1,n_2)}$, Bayes' rule gives
+Write $\mathrm{h_k}$ for the prior probability of each explanation and $\mathrm{L_k=P(D\mid H_k)}$ for its likelihood. With $\mathrm{n=\min(n_1,n_2)}$, Bayes' rule gives
 
 $$
-\mathrm{P(H_k\mid D)=\frac{\pi_k L_k}{\sum_{j=0}^{n}\pi_j L_j}.}
+\mathrm{P(H_k\mid D)=\frac{h_k L_k}{\sum_{j=0}^{n}h_j L_j}.}
 $$
 
 This equation leaves the prior open. For example, if the library's fragment length distribution were known, the prior weight of a positive width would come from the probability of length $\mathrm{n_1+n_2-k}$. All lengths at least $\mathrm{n_1+n_2}$ contribute to no overlap. This example assumes the fragment spans at least the longer read. Adapter read-through belongs to a different placement model.
@@ -121,7 +121,7 @@ The [scoring code](https://github.com/genomewalker/fqdup/blob/f08f2068ba89b64bef
 The [released scoring rule](https://github.com/genomewalker/fqdup/blob/f08f2068ba89b64bef314b0a0308ef8a3b8ccd33/src/balanced/native/short_join.hpp#L54-L92) fixes the prior instead of estimating a length distribution from the library.
 
 $$
-\mathrm{\pi_0=\frac{1}{2},\qquad \pi_k=\frac{1}{2n}\quad (1\le k\le n).}
+\mathrm{h_0=\frac{1}{2},\qquad h_k=\frac{1}{2n}\quad (1\le k\le n).}
 $$
 
 Each specific width therefore starts at a disadvantage of $\mathrm{n}$ to one against no overlap.
