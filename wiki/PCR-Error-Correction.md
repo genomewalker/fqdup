@@ -2,13 +2,7 @@
 
 [Run derep](Derep.md) · [Candidate search](#finding-parents-without-losing-eligible-matches) · [Decision score](#decision-score) · [Other family models](Family-models.md)
 
-Suppose a sequence occurs once and differs at one base from a sequence
-seen 40 times. The rare base could be a copying error or a genuine allele.
-For the standard model, `fqdup derep` first groups reads by sequence, with
-optional [terminal masking](Damage-Aware-Deduplication.md). Phase 3 then asks
-whether the rare group should join the abundant one. Even a 40-fold
-difference in support cannot override a high-quality mismatch in the
-ordinary substitution search. See [Derep](Derep.md) for command options.
+The standard `derep` model corrects substitutions between groups of reads. Grouping by sequence and optional [terminal masking](Damage-Aware-Deduplication.md) come first. In the ordinary substitution search, even 40 identical reads cannot absorb a singleton across a high-quality mismatch. The [decision score](#decision-score) shows how the quality of the disputed call limits correction.
 
 ## Standard family model
 

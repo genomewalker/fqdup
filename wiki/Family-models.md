@@ -2,10 +2,7 @@
 
 [Choose a model](Derep.md#other-family-models) · [Standard correction](PCR-Error-Correction.md) · [Worked workflow](Shotgun-and-capture.md)
 
-A singleton differs by two bases from a sequence seen several times.
-Can the search find that sequence? If it can, do the base calls justify
-joining the singleton to its family? The first answer depends on how the
-index divides the read. The second depends on the family model.
+For two substitutions, three disjoint blocks suffice to find a candidate parent. The family model then scores the substitutions using the read evidence. A sequence can match an index block exactly and still keep a separate family.
 
 ## Why the search finds a candidate
 

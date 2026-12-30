@@ -2,7 +2,7 @@
 
 [Command and files](Merge.md) · [Benchmark against 10 other programs](Merge-benchmarks.md)
 
-fqdup first tries to reconstruct a fragment from both mates. When the evidence is ambiguous, keeping the mates separate prevents a false join. The next decision is how far each surviving mate can extend before its expected errors outweigh the extra sequence.
+`fqdup merge` places the mates using the original reads. For an accepted placement it calls one base at each fragment position. For a pair that stays separate it chooses which part of each mate to retain.
 
 [Placement](#place-the-mates-before-quality-trimming) · [Short overlaps](#test-short-overlaps-against-competing-placements) · [Consensus](#call-bases-in-a-merged-fragment) · [Trimming](#trim-mates-that-remain-separate)
 
@@ -48,7 +48,7 @@ With 30 called columns the allowance is two mismatches. With 12 it is zero. Equa
 
 **Ten matching bases can support the wrong fragment length.** For two 75-base reads, a 10-base overlap gives a 140-base fragment. A 16-base overlap gives a 134-base fragment. If both placements fit the observations, choosing the wrong one changes which bases appear twice in the reconstruction.
 
-The ordinary alignment test starts at 11 called bases and allows up to 8% mismatches. Both limits are settings of the aligner. For pairs it leaves separate, fqdup can reconsider an exact 10-base overlap using the two mates alone. At 3–9 bases it requires another read across the junction. These boundaries are choices in the [v2.3.0 merger](https://github.com/genomewalker/fqdup/blob/f08f2068ba89b64bef314b0a0308ef8a3b8ccd33/src/balanced/native/short_join.hpp#L103-L160). The probability model explains how fqdup weighs the evidence within each test.
+Below the ordinary 11-base minimum, the [v2.3.0 merger](https://github.com/genomewalker/fqdup/blob/f08f2068ba89b64bef314b0a0308ef8a3b8ccd33/src/balanced/native/short_join.hpp#L103-L160) can accept an exact 10-base overlap on the mates alone. At 3–9 bases it requires another read spanning the junction. The implementation fixes these length limits and the 8% mismatch limit. The likelihood calculation below scores the placements.
 
 ### What probability are we estimating?
 
@@ -144,15 +144,7 @@ $$
 \mathrm{B_{10}\ge 999(n+S).}
 $$
 
-The factor 999 follows from dividing 0.999 by 0.001. The threshold itself is a choice about the cost of a mistake. To see the trade-off, let $\mathrm{C_F}$ be the cost of accepting width 10 when it is wrong and $\mathrm{C_M}$ the cost of declining it when it is right. In a two-action decision with zero cost for correct decisions, accepting has lower or equal expected cost when
-
-$$
-\mathrm{C_F(1-P_{10})\le C_M P_{10}.}
-$$
-
-The odds test corresponds to setting $\mathrm{C_F/C_M=999}$ in that decision. This is an interpretation of the threshold. The code does not estimate either cost. It also applies separate checks for repeats and retained bases.
-
-**What the probability can tell you.** A GC-rich library changes the frequencies in the letter model. Repeats make neighboring positions dependent. A library of short fragments changes the prior odds of overlap. Any of these can change the probability for the same observations. To claim a false-join rate of one in a thousand, measure the fraction of accepted 10-base joins with the wrong length on independent pairs of known origin. Count joins of nonoverlapping mates as errors too.
+The odds 999 to 1 come from the chosen probability cutoff, 0.999 divided by 0.001. Actual error rates depend on fragment lengths, sequence composition and repeats. To check calibration, divide the number of incorrect 10-base joins by all accepted 10-base joins in an independent set of known fragments. Count both misplaced overlaps and joins between nonoverlapping mates as errors.
 
 ### A perfect match that fails
 
@@ -232,39 +224,58 @@ fqdup keeps the higher of the two qualities at each agreeing overlap base.
 
 ### When other copies can change a base
 
-The initial family consensus requires at least two votes from other
-members and no opposing vote among them. This step protects agreement
-between the two mates. It caps the edited quality at the lower of the
-existing quality and the best supporting quality.
+The first consensus pass leaves agreeing mate calls intact. To change a disputed call it requires at least two votes from other copies and no opposing vote. The new quality cannot exceed either the old quality or the best supporting quality.
 
-A **later check** compares merged sequences of the same length that
-differ at one position. For a short insert with adapter evidence in
-both reads, this check can revise a base even when **both mates agree**.
-Both may carry the same change from an earlier amplification cycle.
-A genuine rare variant can also produce this pattern.
+A later pass compares merged sequences of equal length that differ at one position. For short inserts with adapter evidence in both mates, the pass can revise even two agreeing calls. A substitution introduced during amplification can appear in both mates of a copy. A genuine rare allele can produce the same observations.
 
-To see how this check weighs the copies, consider a site with current base *s* and proposed replacement *d*. For each copy *i*, multiply the two raw mate likelihoods for each candidate base. Divide both products by the larger one. Call the resulting values $\mathrm{u_i(s)}$ and $\mathrm{u_i(d)}$.
+### The prior on the fraction of copies
 
-Let *t* be the fraction of copies carrying the dominant base. For a proposed dominant base *d*, the [implementation](https://github.com/genomewalker/fqdup/blob/f08f2068ba89b64bef314b0a0308ef8a3b8ccd33/src/balanced/guard.cpp#L176-L191) integrates over *t* with a Beta(299, 1) prior. Its recurrence evaluates
+At the disputed position let *s* be the current base and *d* the proposed replacement. Under the hypothesis that *d* predominates, let *t* be the fraction of copies carrying *d*. The [v2.3.0 implementation](https://github.com/genomewalker/fqdup/blob/f08f2068ba89b64bef314b0a0308ef8a3b8ccd33/src/balanced/guard.cpp#L176-L191) fixes a Beta(299, 1) prior on *t*. Before examining the calls, the model assigns the alternative base a mean fraction of **1 in 300**.
 
-$$
-\mathrm{L_d=\int_0^1 299t^{298}\prod_i\left[t u_i(d)+(1-t)u_i(s)\right]dt.}
-$$
+For a Beta(*a*, 1) prior the density and mean alternative fraction are
 
-Swapping the two bases gives $\mathrm{L_s}$. A change requires
+$
+\mathrm{f(t)=a t^{a-1},\qquad E[1-t]=\frac{1}{a+1}.}
+$
+
+With *a* = 299 the density is $\mathrm{299t^{298}}$. The first copy has prior weights 299/300 and 1/300. After assigning *i* copies, of which *k* carry *s*, the next copy has weights
 
 $$
-\mathrm{L_d \ge 99 (L_s + 10^{-5}).}
+\mathrm{P(d)=\frac{299+i-k}{300+i},\qquad P(s)=\frac{1+k}{300+i}.}
 $$
 
-This threshold is necessary but insufficient. Repeat and competing-sequence
-checks also apply. With just two observations, each sequence must be the
-other's only eligible neighbor. For an overlap without read-through, the
-query mates must disagree at equal quality and pass additional overlap
-and donor checks. This step caps a changed base at Q20. The final
-protection pass restores selected original calls.
+The code sums over the possible assignments. It fixes 299 for every library. The release gives no rationale for choosing that value. The fraction of copies carrying a variant and the probability of a PCR error per cycle are different quantities.
 
-The [decision in the source](https://github.com/genomewalker/fqdup/blob/f08f2068ba89b64bef314b0a0308ef8a3b8ccd33/src/balanced/guard.cpp#L446-L466) shows the additional checks on competing sequences.
+For copy *i*, multiply the probabilities of the two raw mate calls given base *b*, using the [Phred error model](#how-much-does-one-matching-base-tell-us). Divide the products for *s* and *d* by the larger product. Write the two scaled likelihoods as $\mathrm{u_i(s)}$ and $\mathrm{u_i(d)}$. Averaging over the unknown copy fraction gives
+
+$
+\mathrm{L_d=\int_0^1 a t^{a-1}\prod_i\left[t u_i(d)+(1-t)u_i(s)\right]dt.}
+$
+
+Exchange *s* and *d* to obtain $\mathrm{L_s}$. The [correction rule](https://github.com/genomewalker/fqdup/blob/f08f2068ba89b64bef314b0a0308ef8a3b8ccd33/src/balanced/guard.cpp#L454-L467) requires
+
+$
+\mathrm{R=\frac{L_d}{L_s+10^{-5}}\ge 99.}
+$
+
+The cutoff 99 and the additive term are separate settings. The additive term prevents a tiny denominator from deciding the comparison on its own. Even if $\mathrm{L_s=0}$, the proposed base needs $\mathrm{L_d\ge 0.00099}$. The score therefore depends on the scaling of the mate likelihoods and has no direct interpretation as a posterior probability.
+
+### Two copies against one
+
+Consider three copies with effectively certain calls. Two support *d* and one supports *s*. In the limit of perfect calls the likelihood products reduce to $\mathrm{t^2(1-t)}$ and $\mathrm{t(1-t)^2}$. Integrating gives
+
+$
+\mathrm{L_d=\frac{a}{(a+2)(a+3)},\qquad L_s=\frac{2L_d}{a+1}.}
+$
+
+| Prior | Mean alternative fraction | Score *R* | Passes the score cutoff? |
+|---|---:|---:|---|
+| Beta(299, 1), as released | 1/300 | 103.02 | Yes |
+| Beta(199, 1), for comparison | 1/200 | 83.05 | No |
+
+The same three observations give opposite decisions under these priors. A passing score still leaves checks on sequence composition, repeats and competing neighbors.
+
+With only two observations, each sequence must be the other’s only eligible neighbor. For overlaps without adapter read-through, the query mates must disagree at equal quality and pass further placement and donor checks. fqdup caps a changed call at Q20. A final protection pass can restore the original call.
 
 A correction changes a base without removing a record. The merged FASTQ
 gives one call and one quality score per position. To keep track of which
