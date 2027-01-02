@@ -85,6 +85,16 @@ static void test_index_carry(){
 }
 
 int main(){
+ Obs evidence[129];
+ fill_n(evidence,129,Obs{0,1});
+ evidence[0]={1,0};
+ if(supports_edit(evidence,2)||!supports_edit(evidence,3))return 40;
+ evidence[1]={1,0};
+ if(supports_edit(evidence,129))return 41;
+ fill_n(evidence,129,Obs{1,1});
+ if(supports_edit(evidence,129))return 42;
+ evidence[0]={0,1};
+ if(!supports_edit(evidence,2))return 43;
  test_index_carry();
  constexpr L block=Stripe::step;
  string s(6*block+9,0);

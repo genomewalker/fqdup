@@ -1,23 +1,13 @@
 #pragma once
 
-// Empirical posterior-odds model for Phase 3 PCR-error absorption (T5.8).
+// Standard Phase 3 heuristic. B1 admits A↔T and C↔G substitutions only.
+// Count distinct candidate parent bundles per substitution, end-distance
+// and occupancy bin. The shrunken frequency is a recurrence proxy. Bundles
+// need not be independent, and the bin does not identify a particular locus
+// or measure the probability of a biological variant.
 //
-// Replaces the three hard-coded constants from lr_score.hpp + the dataset-
-// specific lr_threshold knob:
-//   - kP_real_uniform=0.75   → per-bin P(real mismatch | bin) fit from B1.
-//   - kBundlePrior_alpha=0.10 → per-occ-bin log(π_pcr/π_real) fit from B1.
-//   - lr_threshold=-9.0      → gone. Decision is "S > 0" by definition of
-//                              posterior odds.
-//
-// The model is fit ONCE per run from candidate edges collected in B1, then
-// queried in B2. Bins are coarse (subst_class × terminal-distance × occ ×
-// damage-channel) so each cell sees enough mass to fit; sparse cells fall
-// back to a Beta(α,β) shrinkage prior toward the global rate.
-//
-// Cross-bundle recurrence is the key evidence: if substitution X at position
-// Y appears in N distinct bundles, that is N independent sightings of "this
-// looks like a real variant" rather than N copies of one PCR family. P_real
-// for a bin is fit from the bundle-distinct count, not raw mismatch count.
+// B2 adds one abundance term and one dispersion term per sequence pair.
+// No part of the resulting score is a calibrated posterior.
 
 #include "fqdup/lr_score.hpp"  // phred_to_perr
 
@@ -44,7 +34,9 @@ namespace fqdup::errcor_emp {
 constexpr int kNumSubstClasses = 6;
 constexpr int kNumTermDistBins = 4;   // d in [0..2], [3..5], [6..10], [11..]
 constexpr int kNumOccBins      = 6;   // [1], [2..3], [4..7], [8..15], [16..63], [64..]
-constexpr int kNumDamageBins   = 2;   // 0=not in damage zone / not damage channel, 1=both
+// Preserve the historical snapshot layout. Only even slots are used by B1.
+// Odd slots were reserved for terminal transitions, which B1 excludes.
+constexpr int kNumDamageBins   = 2;
 constexpr int kNumBins =
     kNumSubstClasses * kNumTermDistBins * kNumOccBins * kNumDamageBins;
 
@@ -96,8 +88,8 @@ inline int occ_bin(uint64_t occ) {
     return 5;
 }
 
-inline int bin_index(int subst, int term, int occ, int dmg) {
-    return ((subst * kNumTermDistBins + term) * kNumOccBins + occ) * kNumDamageBins + dmg;
+inline int bin_index(int subst, int term, int occ) {
+    return ((subst * kNumTermDistBins + term) * kNumOccBins + occ) * kNumDamageBins;
 }
 
 // ── Feature records ─────────────────────────────────────────────────────────
@@ -107,8 +99,6 @@ struct EdgeMmFeatures {
     uint8_t  parent_2b;
     uint8_t  alt_2b;
     uint8_t  qual;
-    uint8_t  damage_chan;  // 1 if (parent^alt)==2 AND in damage zone, else 0
-    double   p_damage;     // p_damage_at(pos, len) when damage_chan, else 0
 };
 
 struct EdgeCandidate {
@@ -117,7 +107,7 @@ struct EdgeCandidate {
     uint64_t bundle_key;   // raw bundle hash; used for distinct-bundle counting
     uint16_t child_len;
     uint64_t bundle_occ;   // occupancy at bundle_key
-    uint8_t  n_mm;         // 1 or 2
+    uint8_t  n_mm;         // 1 or 2 for B2, zero for pure gaps
     EdgeMmFeatures mm[2];
     // T8.6: indel channel for the rescue path. Defaults are zero so existing
     // (substitution-only) paths are unaffected. `indel_in_mask` is set when
@@ -127,36 +117,31 @@ struct EdgeCandidate {
     uint8_t  indel_in_mask = 0;
 };
 
-// T8.6: tunable α weights for the indel channel. Defaults:
-// interior indels are heavily penalised (likely real); damage-mask
-// indels (slippage near deaminated termini) get a lift.
+// Existing operating penalties for the optional gap paths.
 struct IndelScoreParams {
     double alpha_ins = 2.0;
     double alpha_del = 2.0;
     double mask_bonus = 1.0;  // added to S when indel_in_mask is set
 };
 
-// ── Shrinkage prior ─────────────────────────────────────────────────────────
-// Beta(α=1, β=9999): weak prior, mean 1e-4 — matches the per-base sequencing
-// error rate at Phred-40 (10^-4) and the typical baseline rate at which a
-// (subst x term x occ x dmg) bin signature recurs across DISTINCT bundles
-// in a short-read library. With β=99 the prior was 100× too generous to
-// "real" — every bin defaulted to p_real≈0.01 even with zero recurrence
-// evidence, which gave per-mismatch log-odds of ≈-6 nats and stalled all
-// absorption on small/synthetic inputs (errcor and pipeline-P8 tests).
-// High-evidence bins still move toward their empirical rate; rare bins
-// now sit near 1e-4, matching the noise floor.
-constexpr double kBetaA = 1.0;
-constexpr double kBetaB = 9999.0;
+// Fixed heuristic offset in natural-log units. Exponentiating gives
+// exp(3) ≈ 20.09. This factor has no calibrated prior-odds interpretation.
+// Pure gaps use this same offset even when B1 produces no substitutions.
+constexpr double kScoreIntercept = 3.0;
 
-// Floor on p_real to keep log() well-defined and bound the score from blowing
-// up on a near-empty bin. 1e-6 ⇒ at most +13.8 nats per mismatch from H_real.
-constexpr double kPRealFloor = 1e-6;
+// Selected candidate bundles give one presence/absence per bin.
+// The half-count predictive frequency is defined even for an empty bin.
+// Weight is a decision cost. It is not extra data or a variant probability.
+constexpr double kRecurrenceWeight = 1.0 / 101.0;
+inline double recurrence_weight(uint64_t seen, uint64_t total) {
+    return kRecurrenceWeight * ((static_cast<double>(seen) + 0.5) /
+                                (static_cast<double>(total) + 1.0));
+}
 
 // ── Cached log lookups (avoid per-mismatch pow/log in score()) ──────────────
 // log(P(specific err base) / 1) = log(p_err / 3) for q in [0..60]. Singleton
 // table built at first call, never freed. phred_to_perr clamps q to [1,60];
-// q=0 maps to neutral (treated as q=1 for safety).
+// q=0 maps to the same lower clamp as q=1.
 inline const std::array<double, 61>& log_p_err_over3_table() {
     static const std::array<double, 61> t = []() {
         std::array<double, 61> a{};
@@ -176,24 +161,14 @@ inline double log_p_err_over3(uint8_t q) {
 // ── Model ───────────────────────────────────────────────────────────────────
 
 struct ErrCorEmpiricalModel {
-    // Per-bin estimate of P(mismatch is "real-variant-like" | bin), defined
-    // operationally as P(this bin's substitution recurs across ≥1 other
-    // distinct bundle). Higher ⇒ stronger evidence the mismatch is real ⇒
-    // less willing to absorb.
+    // Historical p_real names refer to smoothed bundle frequencies.
     std::array<double, kNumBins> p_real_bin{};
     // Cached log(p_real_bin[b]); populated at end of fit(). score() reads
     // this directly, eliminating per-mismatch std::log().
     std::array<double, kNumBins> log_p_real_bin{};
-    double log_p_real_global = std::log(0.0001);
+    double log_p_real_global = std::log(recurrence_weight(0, 0));
 
-    // Per-occ-bin log(π_pcr / π_real), fit empirically from the proportion
-    // of cross-bundle recurring vs singleton mismatches at each occupancy.
-    std::array<double, kNumOccBins> log_pi_ratio_occ{};
-
-    // Global fallbacks for empty/sparse bins.
-    double p_real_global       = 0.0001;
-    double log_pi_ratio_global = 0.0;
-
+    double p_real_global = recurrence_weight(0, 0);
     bool fitted = false;
 
     // Cross-bundle accumulator (WIN 1): bundles_per_bin_[b] = the set of
@@ -219,16 +194,22 @@ struct ErrCorEmpiricalModel {
     void fit_merge(const std::vector<std::unordered_set<uint64_t>>& other);
     void fit_finalize(uint64_t total_distinct_bundles);
 
-    // Posterior log-odds score for an edge.
-    //   S = log P(obs|PCR) − log P(obs|real) + log π_pcr − log π_real
-    // Absorb iff S > 0.
+    // Intercept plus one log(error probability / 3) minus log(recurrence)
+    // term per mismatch. B2 also uses the sequence counts below.
     double score(const EdgeCandidate& e) const;
 
-    // T8.6 (provisional): same as score(), then adjusts for the indel channel.
-    //   S' = S - α_ins·n_ins - α_del·n_del + (indel_in_mask ? mask_bonus : 0)
-    // The substitution channel uses fitted bins; the indel channel is a
-    // hand-set additive penalty until enough rescue edges accumulate to fit
-    // p_ins / p_del per bin.
+    // B2 observes one pair of sequence counts, even when two sites differ.
+    // The add-one predictive masses have ratio (parent+1)/(child+1).
+    // Only the site-specific terms in score() depend on mismatch count.
+    double substitution_score(const EdgeCandidate& e, uint64_t parent, uint64_t child,
+                              double dispersion) const {
+        const double ratio = (static_cast<double>(parent) + 1.0) /
+                             (static_cast<double>(child) + 1.0);
+        return score(e) + std::log(ratio) + dispersion;
+    }
+
+    // Both gap paths supply pure gaps, so only the intercept and the
+    // requested gap penalties and mask bonus contribute.
     double score_with_indel(const EdgeCandidate& e,
                             const IndelScoreParams& ip) const {
         double S = score(e);
@@ -240,45 +221,19 @@ struct ErrCorEmpiricalModel {
 
     // JSON snapshot of the fitted model for run logs.
     std::string to_json() const;
-
-private:
-    double p_real_for(int subst, int term, int occ, int dmg) const {
-        if (subst < 0) return p_real_global;
-        double v = p_real_bin[bin_index(subst, term, occ, dmg)];
-        if (!(v > 0.0)) v = p_real_global;     // unset / NaN → fallback
-        if (v < kPRealFloor) v = kPRealFloor;
-        if (v > 1.0 - kPRealFloor) v = 1.0 - kPRealFloor;
-        return v;
-    }
-    double log_pi_for(int occ) const {
-        if (!fitted) return log_pi_ratio_global;
-        return log_pi_ratio_occ[occ];
-    }
 };
 
 inline double ErrCorEmpiricalModel::score(const EdgeCandidate& e) const {
     const int o_bin = occ_bin(e.bundle_occ);
-    double S = log_pi_for(o_bin);
+    double S = kScoreIntercept;
     for (int i = 0; i < e.n_mm; ++i) {
         const auto& m = e.mm[i];
         int s = subst_class(m.parent_2b, m.alt_2b);
         int t = term_dist_bin(m.pos, e.child_len);
-        int d = m.damage_chan ? 1 : 0;
-        // log(p_err / 3) — table lookup, no pow()/log().
         const double log_p_pcr = log_p_err_over3(m.qual);
-        // log(p_real) — cached unless damage lift applies (rare path).
-        double log_p_real;
-        if (m.damage_chan && m.p_damage > 0.0) {
-            double p_real = p_real_for(s, t, o_bin, d);
-            double pd = m.p_damage > 1.0 ? 1.0 : m.p_damage;
-            p_real = p_real + pd * (1.0 - p_real);
-            log_p_real = std::log(p_real);
-        } else if (s < 0) {
-            log_p_real = log_p_real_global;
-        } else {
-            log_p_real = fitted ? log_p_real_bin[bin_index(s, t, o_bin, d)]
-                                : log_p_real_global;
-        }
+        const double log_p_real = fitted && s >= 0
+            ? log_p_real_bin[bin_index(s, t, o_bin)]
+            : log_p_real_global;
         S += log_p_pcr - log_p_real;
     }
     return S;
@@ -286,25 +241,8 @@ inline double ErrCorEmpiricalModel::score(const EdgeCandidate& e) const {
 
 // ── Fit ─────────────────────────────────────────────────────────────────────
 //
-// For each bin b (subst × term × occ × dmg):
-//   n_obs[b]      = total mismatch observations falling into b
-//   n_bundles[b]  = number of DISTINCT bundle_keys in which b was observed
-// Then:
-//   p_real_bin[b] = (n_bundles[b] + α) / (total_distinct_bundles + α + β)
-//
-// For the per-occupancy prior:
-//   For each edge, count whether ANY of its mismatches' (subst×term) cell is
-//   "recurring" (seen in ≥2 distinct bundles globally) vs "singleton".
-//   log_pi_ratio_occ[o] = log( (n_singleton[o]+α) / (n_recurring[o]+α) )
-// Singleton-dominated occupancies favor PCR; recurring-dominated favor real.
-// ── Per-bin P(real | bin) from cross-bundle recurrence ─────────────────────
-// For each bin b, count the number of DISTINCT bundles in which a mismatch
-// falling in that bin was observed. A signature that recurs across many
-// independent bundles is evidence of a systematic real pattern (damage,
-// sequencing bias, biological variant); a signature confined to few bundles is
-// more consistent with random PCR error.
-//   p_real_bin[b] = (n_bundles_b + α) / (total_distinct_bundles + α + β)
-// Always in (0, 1) because n_bundles_b ≤ total_distinct_bundles.
+// A bundle contributes at most once to each bin, including when a single
+// H=2 edge has both mismatches in that bin.
 inline void ErrCorEmpiricalModel::accumulate_edge(
         std::vector<std::unordered_set<uint64_t>>& acc,
         const EdgeCandidate& e) const {
@@ -314,8 +252,7 @@ inline void ErrCorEmpiricalModel::accumulate_edge(
         if (s < 0) continue;
         int t = term_dist_bin(m.pos, e.child_len);
         int o = occ_bin(e.bundle_occ);
-        int d = m.damage_chan ? 1 : 0;
-        acc[bin_index(s, t, o, d)].insert(e.bundle_key);
+        acc[bin_index(s, t, o)].insert(e.bundle_key);
     }
 }
 
@@ -342,65 +279,19 @@ inline void ErrCorEmpiricalModel::fit(const std::vector<EdgeCandidate>& edges,
 }
 
 inline void ErrCorEmpiricalModel::fit_finalize(uint64_t total_distinct_bundles) {
-    auto& bundles_per_bin = bundles_per_bin_;
-    // Adaptive shrinkage: scale β with total_distinct_bundles so the Beta
-    // prior dominates on small inputs. With β fixed at 9999, a single
-    // observation in a 1-bundle dataset would push p_real_bin toward
-    // 2/10001 ≈ 2e-4 — an order of magnitude above the true PCR rate.
-    // Scaling β as max(9999, 100·N) keeps the prior dominant unless we have
-    // hundreds of independent bundles supporting the bin.
-    const double beta_eff =
-        std::max(kBetaB, 100.0 * static_cast<double>(total_distinct_bundles));
-    double denom = static_cast<double>(total_distinct_bundles) + kBetaA + beta_eff;
-    if (denom <= 0) denom = 1.0;
-    for (int b = 0; b < kNumBins; ++b) {
-        double nb = static_cast<double>(bundles_per_bin[b].size());
-        double v = (nb + kBetaA) / denom;
-        if (v < kPRealFloor)        v = kPRealFloor;
-        if (v > 1.0 - kPRealFloor)  v = 1.0 - kPRealFloor;
-        p_real_bin[b] = v;
+    // Zero bundles provide no fit. An empty streaming fit may have no
+    // accumulator at all. Reset any earlier fit but keep the fixed offset.
+    if (total_distinct_bundles == 0 || bundles_per_bin_.empty()) {
+        *this = ErrCorEmpiricalModel{};
+        return;
     }
-    // Global fallback = pure Beta prior mean (used only for unset bins).
-    p_real_global = kBetaA / (kBetaA + beta_eff);
-
-    // ── Per-occ-bin log(π_pcr / π_real) from within-bundle recurrence ──────
-    // PCR amplification produces FAMILIES of children that share the same
-    // mismatch signature relative to their common parent (the error
-    // happened once during amplification, then was copied). A parent whose
-    // children's edges have many duplicate (mm_pos, alt_base) signatures
-    // is exhibiting a PCR family; one whose edges have all-unique
-    // signatures is more likely seeing independent real variation.
-    // log_pi_ratio_occ[o] = log( (recurring + α) / (unique + α) )
-    // Positive ⇒ favor PCR ⇒ higher absorption at this occupancy.
-    //
-    // The within-parent recurrence test is a poor PCR signal: PCR errors
-    // randomise position across copies, so a 30x parent with 30 H=1 children
-    // typically has all-singleton signatures (sig_count=1 each) — which the
-    // recurrence test misreads as "favor real" and crushes absorption.
-    //
-    // Use a fixed prior log(π_pcr/π_real) reflecting the operational
-    // baseline: in any near-clone candidate edge from amplified short-read
-    // data, the PCR-error hypothesis is at least an order of magnitude more
-    // likely a-priori than the real-variant hypothesis (real biological
-    // variation between siblings of the same molecule is essentially zero;
-    // sequencing errors and PCR errors dominate at ~10⁻³–10⁻⁴ per base).
-    // log(10) ≈ 2.30 nats — modest enough that strongly-recurring real
-    // signatures (large p_real_bin) still flip the decision to "protect".
-    constexpr double kLogPiPriorPCR = 3.00;
-    log_pi_ratio_global = kLogPiPriorPCR;
-    for (int o = 0; o < kNumOccBins; ++o) log_pi_ratio_occ[o] = kLogPiPriorPCR;
-
+    for (int b = 0; b < kNumBins; ++b) {
+        const double weight = recurrence_weight(bundles_per_bin_[b].size(),
+                                                total_distinct_bundles);
+        p_real_bin[b] = weight;
+        log_p_real_bin[b] = std::log(weight);
+    }
     fitted = true;
-
-    // Cache log(p_real_bin[b]) so score() doesn't call std::log() per mismatch.
-    for (int b = 0; b < kNumBins; ++b) {
-        double v = p_real_bin[b];
-        if (!(v > 0.0)) v = p_real_global;
-        if (v < kPRealFloor)        v = kPRealFloor;
-        if (v > 1.0 - kPRealFloor)  v = 1.0 - kPRealFloor;
-        log_p_real_bin[b] = std::log(v);
-    }
-    log_p_real_global = std::log(p_real_global > 0.0 ? p_real_global : kPRealFloor);
 }
 
 inline std::string ErrCorEmpiricalModel::to_json() const {
@@ -412,11 +303,13 @@ inline std::string ErrCorEmpiricalModel::to_json() const {
         return std::string(buf);
     };
     s += ",\"p_real_global\":" + fmt(p_real_global);
-    s += ",\"log_pi_ratio_global\":" + fmt(log_pi_ratio_global);
+    s += ",\"score_intercept_nats\":" + fmt(kScoreIntercept);
+    // Retain legacy snapshot keys for readers of earlier versions.
+    s += ",\"log_pi_ratio_global\":" + fmt(kScoreIntercept);
     s += ",\"log_pi_ratio_occ\":[";
     for (int o = 0; o < kNumOccBins; ++o) {
         if (o) s += ",";
-        s += fmt(log_pi_ratio_occ[o]);
+        s += fmt(kScoreIntercept);
     }
     s += "],\"p_real_bin\":[";
     for (int b = 0; b < kNumBins; ++b) {

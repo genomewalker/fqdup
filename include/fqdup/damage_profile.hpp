@@ -107,15 +107,15 @@ DamageEstimate estimate_damage_with_qc(const std::string& path,
 // Avoids all CpG/oxoG/base-composition tracking and eliminates log() calls from
 // the read loop by precomputing additive LLR coefficients from the bulk model.
 // Use instead of estimate_damage_by_length() when only the split model is needed.
-LengthStratifiedDamageProfile estimate_damage_split_model(
+struct DamageSplitModel;
+DamageSplitModel estimate_damage_split_model(
     const std::string& path,
     const DamageProfile& bulk,
     const std::vector<uint64_t>* prebuilt_hist = nullptr,
     int n_workers = 4, int min_length = 0, int max_length = 0);
 
-// Precomputed per-bin LOD tables for per-read ancient/modern classification.
-// Built once from a LengthStratifiedDamageProfile; scoring is O(n_pos) with
-// no log/division per read. Falls back to bulk exponential when bins is empty.
+// FQDM files include diagnostic length bins. Read classification uses the
+// sample-level fit stored in fallback, including when bins are present.
 struct DamageSplitModel {
     struct Bin {
         int   lo = 0, hi = 0;
@@ -126,40 +126,11 @@ struct DamageSplitModel {
         std::array<float, LengthBinDamageProfile::N_POS> lod5_C{};
         std::array<float, LengthBinDamageProfile::N_POS> lod3_T{};
         std::array<float, LengthBinDamageProfile::N_POS> lod3_C{};
-        // CpG-context 5' C->T lod (used when the next base is G): methyl-C deaminates faster, so the
-        // damage excess is scaled by the bin's CpG/bulk amplitude ratio. Falls back to the bulk lod5
-        // when the CpG amplitude is ill-estimated. Recovers the CpG channel single-rate scoring misses.
+        // FQDM compatibility fields mirror the 5' estimates. This pass does not fit CpG separately.
         std::array<float, LengthBinDamageProfile::N_POS> lod5_T_cpg{};
         std::array<float, LengthBinDamageProfile::N_POS> lod5_C_cpg{};
     };
 
     std::vector<Bin> bins;
     DamageProfile    fallback;
-
-    // UNIFIED SCORER (integration): score() delegates to the shared closed-form
-    // taph::lsd_llr_score — the SAME per-read math `fqdup profile` uses via
-    // lsd_llr_from_sig. The per-bin empirical `bins` LOD tables are retained only
-    // for BIN model (de)serialization compat; they no longer drive scoring. This
-    // makes split≡profile "one mechanism" (user hard constraint) and, on synthetic
-    // validation, is neutral for ss (ΔAUC≈−0.001) and +0.04 AUC for ds vs the old
-    // empirical-bootstrap tables (which underweight the 3′ G→A because their 3′ LOD
-    // is trained on a 5′-only-labeled subset). cls_ is derived lazily from fallback
-    // so every construction path (build + read_split_model_bin) is covered.
-    mutable taph::LsdClassifyParams cls_{};
-    mutable bool cls_ready_ = false;
-
-    bool valid() const { return !bins.empty(); }
-
-    // Build from a finalized LengthStratifiedDamageProfile (must have n_damaged
-    // and per_pos_5prime_ct_damaged populated via bulk_for_llr in estimate_damage_by_length).
-    static DamageSplitModel build(const LengthStratifiedDamageProfile& lsd,
-                                  const DamageProfile& bulk);
-
-    // Score one read. Returns LLR > 0 for damaged, < 0 for undamaged.
-    // UNIFIED: delegates to the shared taph::lsd_llr_score (== profile's math).
-    float score(const std::string& seq, int n_pos = 14) const;
-
-    // Legacy per-bin empirical-LOD scorer (pre-unification). Retained for A/B
-    // comparison and BIN-model diagnostics; not used by split/profile routing.
-    float score_empirical_legacy(const std::string& seq, int n_pos = 14) const;
 };

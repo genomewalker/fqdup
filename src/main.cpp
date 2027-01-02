@@ -25,12 +25,6 @@ int trim_main(int argc, char** argv);
 #ifndef FQDUP_BALANCED_DIR
 int merge_r8qkeep_main(int argc, char** argv);
 #endif
-// consensus_main: TEMP DISABLED — WIP refactor (task #20). Stubbed to keep linker happy.
-static int consensus_main(int, char**) {
-    std::cerr << "fqdup consensus: temporarily disabled (WIP refactor, task #20)\n";
-    return 2;
-}
-
 static void usage(const char* prog, bool advanced = false) {
     std::cerr << "Usage: " << prog << " <subcommand> [options]\n"
               << "\nSubcommands:\n"
@@ -41,8 +35,7 @@ static void usage(const char* prog, bool advanced = false) {
               << "  profile     Profile deamination damage and preview split counts\n"
               << "  view        Inspect .fqcl cluster genealogy files\n"
               << "  trim        Adapter stubs; --single-end for explicit raw-read trimming\n"
-              << "  merge       Overlap-detect and merge paired-end reads (aDNA-optimised)\n"
-              << "  consensus   Emit per-cluster consensus FASTQ from .fqcl\n";
+              << "  merge       Overlap-detect and merge paired-end reads (aDNA-optimised)\n";
     if (advanced)
         std::cerr << "\nResearch and simulation:\n"
                   << "  ds-rank     Experimental DS ranking of deduplicated full fragments\n"
@@ -88,7 +81,6 @@ int main(int argc, char** argv) {
         return merge_r8qkeep_main(argc - 1, argv + 1);
 #endif
     }
-    if (sub == "consensus")   return consensus_main(argc - 1, argv + 1);
 
     if (sub == "-V" || sub == "--version") {
         std::cout << "fqdup " << FQDUP_GIT_COMMIT << "\nlibtaph " << FQDUP_LIBTAPH_SHA << "\n";

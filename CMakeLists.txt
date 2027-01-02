@@ -58,7 +58,7 @@ include(FetchContent)
 FetchContent_Declare(
     flat_hash_map
     GIT_REPOSITORY https://github.com/skarupke/flat_hash_map.git
-    GIT_TAG master
+    GIT_TAG 2c4687431f978f02a3780e24b8b701d22aa32d9c
 )
 FetchContent_MakeAvailable(flat_hash_map)
 
@@ -137,8 +137,8 @@ FetchContent_MakeAvailable(libtaph)
 FetchContent_Declare(
     bbhash
     GIT_REPOSITORY https://github.com/rizkg/BBHash.git
-    GIT_TAG        master
-    GIT_SHALLOW    TRUE
+    GIT_TAG        be4220c8f8580299b212a0c6c6c867528a0f07ac
+    GIT_SHALLOW    FALSE
     UPDATE_DISCONNECTED TRUE
 )
 FetchContent_MakeAvailable(bbhash)
@@ -151,6 +151,7 @@ add_executable(fqdup
     src/extend.cpp
     src/extension_groups.cpp
     src/derep.cpp
+    src/pair_links.cpp
     src/split.cpp
     src/ds_rank.cpp
     # Keep the ds-rank CLI separate from the read-damage backend.
@@ -168,7 +169,6 @@ add_executable(fqdup
     src/logger.cpp
     src/cluster_format.cpp
     src/view.cpp
-    # src/consensus.cpp  # TEMP DISABLED: WIP refactor — task #20
 )
 
 if(NOT FQDUP_BALANCED_ENDS)
@@ -259,11 +259,24 @@ endif()
 # Tests
 enable_testing()
 include(cmake/BalancedEnds.cmake)
+add_executable(test_recurrence_score tests/recurrence_score.cpp)
+target_include_directories(test_recurrence_score PRIVATE include)
+add_test(NAME recurrence_score COMMAND test_recurrence_score)
+
+add_executable(test_empirical_mask tests/empirical_mask.cpp)
+target_link_libraries(test_empirical_mask PRIVATE taph)
+add_test(NAME empirical_mask COMMAND test_empirical_mask)
+
+foreach(check IN ITEMS trim_decisions extend_decisions derep_decisions pair_links profile_decisions report_decisions)
+    add_test(NAME ${check} COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/${check}.sh" $<TARGET_FILE:fqdup>)
+endforeach()
+
 add_test(NAME derep_extensions COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/derep_extensions.sh $<TARGET_FILE:fqdup>)
 foreach(check integrity prior correction families evidence oriented guarded)
   add_test(NAME derep_${check} COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/derep_${check}.sh $<TARGET_FILE:fqdup>)
 endforeach()
 add_test(NAME named_cli COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/named_cli.sh $<TARGET_FILE:fqdup>)
+add_test(NAME sort_runs COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/sort_runs.sh $<TARGET_FILE:fqdup>)
 add_executable(test_joint_integrity tests/joint/integrity.cpp)
 target_include_directories(test_joint_integrity PRIVATE src)
 target_link_libraries(test_joint_integrity PRIVATE taph)

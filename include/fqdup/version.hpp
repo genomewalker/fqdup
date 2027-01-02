@@ -1,2 +1,2 @@
 #pragma once
-#define FQDUP_VERSION "2.1.0"
+#define FQDUP_VERSION "3.0.0"

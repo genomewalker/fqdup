@@ -1,13 +1,8 @@
 #pragma once
 
-// Damage-model serialization shared by `profile` (writer) and `split` (reader),
-// so split can REUSE the model profile fits instead of re-deriving its own —
-// keeping merge/profile/split in sync. Two artifacts:
-//
-//   JSON  (--damage-json / --damage-json-out): human-readable scalar model
-//         (d_max, lambda, bg, pi + verdict, provenance). Small.
-//   BIN   (--model-bin / --model-bin-out): the full DamageSplitModel (per-bin
-//         LOD float tables + fallback) → split is ZERO-estimation on load.
+// Profile exports the sample fit and input provenance as JSON or FQDM.
+// FQDM also stores diagnostic length bins for compatibility. Split uses
+// the same sample fit for both inputs and checks the bins when present.
 //
 // The digest covers every ordered read sequence and length. Older prefix-only
 // models for inputs over 200,000 reads must be regenerated.
@@ -292,7 +287,6 @@ inline bool read_split_model_bin(const std::string& path, DamageSplitModel& m,
     m.fallback.mixture_converged = flags[0];
     m.fallback.ss_mode = flags[1];
     m.fallback.pi_detected = flags[2];
-    m.cls_ready_ = false;
     m.fallback.enabled = true;
     if (n_reads < 0 || !valid_digest(digest) || !valid_profile(m.fallback)) return false;
     m.fallback.populate_mask_from_model();

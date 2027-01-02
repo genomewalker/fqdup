@@ -1,7 +1,7 @@
 // fqdup gen — synthetic FASTQ generator with configurable ancient DNA damage patterns
 //
 // Generates IID reads (controlled GC content) with:
-//   Channel A: C→T deamination at 5' end (+ G→A at 3' for DS, + C→T at 3' for SS)
+//   Channel A: 5' C→T and 3' G→A in both libraries, plus 3' C→T for SS
 //   Channel D: 8-oxoG G→T transversions, uniform across read
 //   Channel E: depurination — purine enrichment at pos 0
 //
@@ -10,11 +10,14 @@
 //
 // Usage: fqdup gen -o OUTPUT [options]
 
+#include <charconv>
 #include "fqdup/fastq_writer.hpp"  // output_wants_gzip
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <iostream>
 #include <random>
 #include <string>
@@ -31,9 +34,12 @@ static void print_usage(const char* prog) {
         << "  --read-len N               Fixed read length (default: 60)\n"
         << "  --gc FLOAT                 GC content fraction (default: 0.45)\n"
         << "\nMixture:\n"
-        << "  --f-damaged FLOAT          Fraction of ancient reads (default: 0.70)\n"
+        << "  --f-damaged FLOAT          Probability of the ancient class (default: 0.70)\n"
+        << "                             Headers label class regardless of realized changes.\n"
         << "  --lib-type ds|ss           Library type (default: ds)\n"
         << "\nDeamination (Channel A):\n"
+        << "  Amplitudes apply to eligible bases surviving background substitutions.\n"
+        << "  Negative 3' amplitudes and decay rates select their defaults.\n"
         << "  --dmg5-max FLOAT           5' C→T amplitude at pos 0 (default: 0.18)\n"
         << "  --dmg5-lambda FLOAT        5' C→T decay rate (default: 0.35)\n"
         << "  --dmg3-ga-max FLOAT        3' G→A amplitude (default: same as dmg5-max)\n"
@@ -48,7 +54,7 @@ static void print_usage(const char* prog) {
         << "  --bg-ct FLOAT              Background C→T rate, all reads (default: 0.001)\n"
         << "  --bg-ga FLOAT              Background G→A rate, all reads (default: 0.001)\n"
         << "\nQuality:\n"
-        << "  --q-score N                Constant Phred quality (default: 40)\n";
+        << "  --q-score N                Constant Phred label, no sequencing errors drawn (default: 40)\n";
 }
 
 int gen_main(int argc, char** argv) {
@@ -80,35 +86,53 @@ int gen_main(int argc, char** argv) {
             }
             return argv[++i];
         };
+        // Check before resolving negative 3' defaults. In particular, -Inf
+        // must never select an automatic value and NaN bypasses range tests.
+        auto next_float = [&]() {
+            const auto s = next_str();
+            char* end = nullptr;
+            errno = 0;
+            const double v = std::strtod(s.c_str(), &end);
+            if (end == s.c_str() || *end != '\0' || errno == ERANGE || !std::isfinite(v)) {
+                std::cerr << "Error: " << arg << " requires a finite number, got " << s << "\n";
+                std::exit(1);
+            }
+            return v;
+        };
+        auto next_integer = [&](auto& value) {
+            const auto token = next_str();
+            const char* end = token.data() + token.size();
+            const auto [pos, ec] = std::from_chars(token.data(), end, value);
+            if (ec != std::errc{} || pos != end) {
+                std::cerr << "Error: " << arg << " requires a decimal integer, got " << token << "\n";
+                std::exit(1);
+            }
+        };
         if (arg == "-o" || arg == "--output")      out_path      = next_str();
-        else if (arg == "-n" || arg == "--reads") {
-            auto s = next_str();
-            long long v = std::stoll(s);
-            if (v < 0) { std::cerr << "Error: --reads must be >= 0, got " << s << "\n"; return 1; }
-            n_reads = static_cast<uint64_t>(v);
-        }
-        else if (arg == "--seed")                  seed          = std::stoull(next_str());
-        else if (arg == "--read-len")              read_len      = std::stoi(next_str());
-        else if (arg == "--gc")                    gc            = std::stod(next_str());
-        else if (arg == "--f-damaged")             f_damaged     = std::stod(next_str());
+        else if (arg == "-n" || arg == "--reads")  next_integer(n_reads);
+        else if (arg == "--seed")                  next_integer(seed);
+        else if (arg == "--read-len")              next_integer(read_len);
+        else if (arg == "--gc")                    gc            = next_float();
+        else if (arg == "--f-damaged")             f_damaged     = next_float();
         else if (arg == "--lib-type") {
             std::string lt = next_str();
             if (lt == "ss" || lt == "single-stranded") is_ss = true;
-            else if (lt != "ds" && lt != "double-stranded") {
+            else if (lt == "ds" || lt == "double-stranded") is_ss = false;
+            else {
                 std::cerr << "Error: unknown --lib-type: " << lt << "\n"; return 1;
             }
         }
-        else if (arg == "--dmg5-max")              dmg5_max      = std::stod(next_str());
-        else if (arg == "--dmg5-lambda")           dmg5_lam      = std::stod(next_str());
-        else if (arg == "--dmg3-ga-max")           dmg3_ga_max   = std::stod(next_str());
-        else if (arg == "--dmg3-ga-lambda")        dmg3_ga_lam   = std::stod(next_str());
-        else if (arg == "--dmg3-ct-max")           dmg3_ct_max   = std::stod(next_str());
-        else if (arg == "--dmg3-ct-lambda")        dmg3_ct_lam   = std::stod(next_str());
-        else if (arg == "--oxog")                  oxog_p_gt     = std::stod(next_str());
-        else if (arg == "--depur")                 depur_p       = std::stod(next_str());
-        else if (arg == "--bg-ct")                 bg_ct         = std::stod(next_str());
-        else if (arg == "--bg-ga")                 bg_ga         = std::stod(next_str());
-        else if (arg == "--q-score")               q_score       = std::stoi(next_str());
+        else if (arg == "--dmg5-max")              dmg5_max      = next_float();
+        else if (arg == "--dmg5-lambda")           dmg5_lam      = next_float();
+        else if (arg == "--dmg3-ga-max")           dmg3_ga_max   = next_float();
+        else if (arg == "--dmg3-ga-lambda")        dmg3_ga_lam   = next_float();
+        else if (arg == "--dmg3-ct-max")           dmg3_ct_max   = next_float();
+        else if (arg == "--dmg3-ct-lambda")        dmg3_ct_lam   = next_float();
+        else if (arg == "--oxog")                  oxog_p_gt     = next_float();
+        else if (arg == "--depur")                 depur_p       = next_float();
+        else if (arg == "--bg-ct")                 bg_ct         = next_float();
+        else if (arg == "--bg-ga")                 bg_ga         = next_float();
+        else if (arg == "--q-score")               next_integer(q_score);
         else if (arg == "-h" || arg == "--help")  { print_usage(argv[0]); return 0; }
         else { std::cerr << "Error: unknown argument: " << arg << "\n"; return 1; }
     }

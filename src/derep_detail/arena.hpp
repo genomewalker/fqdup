@@ -126,11 +126,8 @@ struct ErrCorParams {
     bool     enabled            = false;
     double   snp_threshold      = 0.20;
     uint32_t snp_min_count      = 1;
-    // Singleton high-Q SNP veto: block H=1/H=2 absorption when child carries a
-    // mismatch base with quality >= this and the mismatch is not damage-bypass.
-    // Rationale: empirical S>0 still permits absorption of singleton (sig=1)
-    // SNP-bearing reads at low-coverage variant loci. A high-Q non-damage base
-    // is direct sequence-divergence evidence; blocking costs at most one dup.
+    // Veto H=1/H=2 absorption if any child mismatch quality reaches this
+    // policy cutoff, even when the heuristic score favors absorption.
     uint8_t  singleton_qual_min = 25;
     uint32_t snp_low_cov_cutoff = 10;
     double   snp_low_cov_factor = 1.75;
@@ -149,42 +146,17 @@ struct ErrCorParams {
     double   pcr_rate           = 0.0;
     uint32_t max_h2_count       = 2;
     unsigned threads            = 0;  // 0 = hardware_concurrency (default)
-    // T5.8: empirical posterior-odds decision rule. The model fits per-bin
-    // P(real | subst×term×occ×damage) and per-occ-bin log(π_pcr/π_real)
-    // from B1 candidate edges, then absorbs iff posterior log-odds S > 0.
-    // No calibrated threshold — the rule is the definition of posterior odds.
-    // Set legacy_veto=true to bypass the empirical model and use the older
-    // SNP-veto path instead (kept for ablation studies).
-    bool     empirical          = true;
-    bool     legacy_veto        = false;  // legacy SNP-only path (no LR/posterior)
-    // B1 damage-adjusted Hamming: terminal C→T (5') and G→A (3', DS only) mismatches
-    // are not counted toward the H≤2 admission threshold. h_adj=1 pairs are recorded
-    // as H=1 (non-damage mismatch only); h_adj=0 pairs (both terminal damage) are
-    // skipped here and require tag-folding to reach Phase 3.
-    // Set false for ablation to restore old transversion-only H=2 behaviour.
-    bool     b1_damage_adjust       = true;
+    // B2 uses a heuristic score with fitted recurrence bins and fixed
+    // intercept, followed by quality and signature vetoes.
+    bool     legacy_veto        = false;  // older ratio-based SNP veto
     // Protect Channel G (C↔G) and Channel H (A↔T) substitutions from H=1/H=2
     // PCR-error absorption. Off by default; enable with --protect-transversions
     // for high-oxidative-damage libraries.
     bool     protect_transversions  = false;
-    // Calibration-free LRT for interior C↔T / G↔A candidates admitted by
-    // b1_damage_adjust. Bypasses the empirical model for this subclass.
-    // f0 = expected child fraction under PCR error (cycle 3-4 ≈ 0.10),
-    // f1 = under real variant (0.50). Absorb if log(P(H0)/P(H1)) > log(lrt_T).
-    // Hard absorb when parent/child > lrt_hard_ratio regardless of LRT.
-    // SNP veto uses Wilson-95 lower CI bound instead of raw frequency.
-    // κ gate: ratio of interior C↔T mismatches to interior transversions.
-    // κ≈1 → no excess above PCR floor → suppress absorption.
-    // κ≥b1_kappa_min → genuine interior deamination signal → allow absorption.
-    // Cross-strand veto: child cluster with reads from both orientations (≥cs_min_total total)
-    // is treated as a real SNP (strand-symmetric) and protected from absorption.
-    double   b1_kappa_min        = 2.0;
-    uint32_t b1_cs_min_total     = 3;
+    // B3 only. Assumed child fractions and count likelihood ratio cutoff.
     double   lrt_f0              = 0.10;
     double   lrt_f1              = 0.50;
     double   lrt_T               = 10.0;
-    double   lrt_hard_ratio      = 30.0;
-    double   snp_cp_lb_threshold = 0.10;
     bool     adj_len_probe      = false;  // T5.6: adjacent-length (L±1) probe
     // T8: opt-in indel-rescue path (syncmer-indexed, banded ed≤2).
     bool     rescue_indels      = false;
@@ -229,7 +201,6 @@ struct Phase3Stats {
     double b1_worker_wall_ms     = 0;  // parallel: the b1_worker fan-out
     double b2_sort_wall_ms       = 0;  // serial: sort the B1 edge list by parent count
     double b2_model_wall_ms      = 0;  // parallel fit, serial merge: T5.8 empirical model
-    double b2_interior_wall_ms   = 0;  // serial: b1_damage_adjust interior-recurrence loop (subset of b2_model)
     double b2_fit_wall_ms        = 0;  // parallel: edge_worker fit fan-out (subset of b2_model)
     double b2_prefetch_wall_ms   = 0;  // serial: offset-sorted bulk qual prefetch before absorption
     double b2_absorb_wall_ms     = 0;  // serial: directed-ascent absorption loop
@@ -242,32 +213,22 @@ struct Phase3Stats {
     uint64_t h2_dmg_veto         = 0;
     uint64_t snp_protected       = 0;
     uint64_t absorbed            = 0;
-    // Damage audit (log-only). Of the edges actually absorbed, how many carry a
-    // deamination-compatible mismatch in a terminal zone, and of those, how many
-    // have the CHILD as the damaged read -- those are the ones where absorption
-    // emits the undamaged parent and destroys the damage signal.
-    uint64_t absorb_dmg_zone     = 0;
-    uint64_t absorb_child_dmg    = 0;
     uint64_t short_brute_parents   = 0;
     uint64_t short_brute_evaluated = 0;
     uint64_t short_brute_found     = 0;
     uint64_t short_too_small_skipped = 0;
-    // Shadow LR stats — accumulated for every absorption decision (T5.1).
-    // Used to calibrate the LR threshold (T5.4) before flipping the decision rule.
+    // B2 heuristic score summaries, including scores blocked by vetoes.
     double   lr_sum_absorbed = 0.0;
     uint64_t lr_n_absorbed   = 0;
     double   lr_sum_protected = 0.0;
     uint64_t lr_n_protected  = 0;
-    // T5.5: edge-reason classification. Set in B2.
-    uint64_t edge_lr_absorbed   = 0;  // absorbed because LR > threshold
-    uint64_t edge_lr_protected  = 0;  // protected because LR <= threshold
-    // Per-occupancy-bin absorption breakdown (caveat-check: are absorptions
-    // concentrated in high-occ bins where the prior favors PCR?).
+    uint64_t edge_lr_absorbed   = 0;
+    uint64_t edge_lr_protected  = 0;
+    // Per-occupancy-bin absorption breakdown.
     std::array<uint64_t, 6> edge_lr_absorbed_by_occ{};
     std::array<uint64_t, 6> edge_lr_protected_by_occ{};
     uint64_t edge_legacy_absorb = 0;  // absorbed under legacy SNP-veto path
     uint64_t edge_legacy_veto   = 0;  // protected under legacy SNP-veto path
-    uint64_t edge_damage_bypass = 0;  // damage-channel bypass fired
     // T5.6 adjacent-length probe stats.
     uint64_t adj_len_evaluated = 0;
     uint64_t adj_len_matched   = 0;  // banded check passed (1-indel, 0-sub)
@@ -305,7 +266,6 @@ struct Phase3Stats {
         log_info("  B1 workers         : " + f(b1_worker_wall_ms) + "  [parallel]");
         log_info("  B2 edge sort       : " + f(b2_sort_wall_ms)   + "  [serial]");
         log_info("  B2 empirical model : " + f(b2_model_wall_ms)  + "  [parallel fit]");
-        log_info("    . interior loop  : " + f(b2_interior_wall_ms)+ "  [serial]");
         log_info("    . fit fan-out    : " + f(b2_fit_wall_ms)     + "  [parallel]");
         log_info("  B2 qual prefetch   : " + f(b2_prefetch_wall_ms)+ "  [serial]");
         log_info("  B2 absorption      : " + f(b2_absorb_wall_ms) + "  [serial]");
@@ -335,13 +295,13 @@ struct Phase3Stats {
             auto fmt = [](double v){ char b[32]; std::snprintf(b,sizeof(b),"%.3f",v); return std::string(b); };
             double mean_abs = lr_n_absorbed  ? lr_sum_absorbed  / lr_n_absorbed  : 0.0;
             double mean_pro = lr_n_protected ? lr_sum_protected / lr_n_protected : 0.0;
-            log_info("  Shadow LR (absorbed) : mean=" + fmt(mean_abs) + "  n=" + std::to_string(lr_n_absorbed));
-            log_info("  Shadow LR (protected): mean=" + fmt(mean_pro) + "  n=" + std::to_string(lr_n_protected));
+            log_info("  Score (absorbed)  : mean=" + fmt(mean_abs) + "  n=" + std::to_string(lr_n_absorbed));
+            log_info("  Score (protected) : mean=" + fmt(mean_pro) + "  n=" + std::to_string(lr_n_protected));
         }
-        if (edge_lr_absorbed + edge_lr_protected + edge_legacy_absorb + edge_legacy_veto + edge_damage_bypass > 0) {
+        if (edge_lr_absorbed + edge_lr_protected + edge_legacy_absorb + edge_legacy_veto > 0) {
             log_info("Phase 3 edge reasons:");
-            log_info("  LR absorbed       : " + std::to_string(edge_lr_absorbed));
-            log_info("  LR protected      : " + std::to_string(edge_lr_protected));
+            log_info("  Score absorbed    : " + std::to_string(edge_lr_absorbed));
+            log_info("  Score protected   : " + std::to_string(edge_lr_protected));
             for (int o = 0; o < 6; ++o) {
                 log_info("    occ_bin[" + std::to_string(o) + "] absorbed/protected = " +
                          std::to_string(edge_lr_absorbed_by_occ[o]) + " / " +
@@ -349,7 +309,6 @@ struct Phase3Stats {
             }
             log_info("  Legacy absorbed   : " + std::to_string(edge_legacy_absorb));
             log_info("  Legacy SNP veto   : " + std::to_string(edge_legacy_veto));
-            log_info("  Damage bypass     : " + std::to_string(edge_damage_bypass));
         }
         if (adj_len_evaluated > 0) {
             log_info("Phase 3 adjacent-length probe (T5.6):");
@@ -608,7 +567,8 @@ class QualArena {
     // through the fd, and anything still buffered would read back as zeroes.
     void seal() { flush(); }
 
-    static constexpr uint8_t kNoQual = 0;  // Phred 0 → P(err)=1.0; LR will fall back to neutral
+    // Shares the Q0 encoding. The standard score clamps Q0 to Q1.
+    static constexpr uint8_t kNoQual = 0;
 
     // Phred+33 → integer Q at a single position. Bounds-checked: out-of-range
     // returns kNoQual rather than UB so Phase 3 short-interior fallbacks are safe.

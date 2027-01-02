@@ -77,6 +77,8 @@ enum ClusterFlag : std::uint32_t {
     kFlagHasMemberIds  = 1u << 0,
     kFlagHasQuality    = 1u << 1,
     kFlagRevcompUsed   = 1u << 2,
+    // The packed parent cannot serve as a sequence identity or endpoint key.
+    kFlagUnkeyable     = 1u << 3,
 };
 
 // Run-once metadata serialised as JSON in the file header.

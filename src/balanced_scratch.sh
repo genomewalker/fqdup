@@ -15,6 +15,7 @@ scratch=''
 out=''
 while (( $# )); do
     case $1 in
+        --preserve-alleles|--copy-consensus) args+=("$1"); shift ;;
         --derep-evidence)
             evidence=1
             args+=("$1")
@@ -59,7 +60,7 @@ fi
 # Do not announce a temporary result as a published one.
 sed '/^fqdup — processed [0-9][0-9]* pairs\. Results in /d' "$work/log" >&2
 publish=$(mktemp -d -- "$parent/.fqdup-publish.XXXXXXXX")
-files=(merged.fq r1.fq r2.fq orphan.fq)
+files=(merged.fq r1.fq r2.fq orphan.fq alleles.tsv)
 if ((evidence)); then files+=(evidence.bin); fi
 if ((debug)); then files+=(outcomes.jsonl); fi
 for f in "${files[@]}"; do

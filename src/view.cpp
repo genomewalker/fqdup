@@ -18,12 +18,14 @@
 #include <cstring>
 #include <iostream>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <ostream>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <charconv>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -34,8 +36,12 @@ namespace {
 
 using fqdup::bundlekey::from_cluster;
 
-// 5'-CT or 3'-GA terminal damage signature (MASK_POSITIONS=15 default).
-constexpr std::uint32_t kDamageMaskPositions = 15;
+bool keyable(const cf::ClusterRecord& r) {
+    return !(r.flags & cf::kFlagUnkeyable);
+}
+
+// Descriptive end windows for the viewer, independent of the fitted mask.
+constexpr std::uint32_t kEndWindow = 15;
 
 // ---- JSON helpers -----------------------------------------------------------
 
@@ -128,7 +134,7 @@ void print_tree(const cf::ClusterRecord& r) {
 
     std::vector<char> pbuf(r.parent_seq_len);
     cf::decode_2bit(r.parent_seq.data(), r.parent_seq_len, pbuf.data());
-    std::cout << "  parent: " << std::string(pbuf.data(), pbuf.size()) << "\n";
+    std::cout << "  parent: " << (keyable(r) ? std::string(pbuf.data(), pbuf.size()) : "(unavailable)") << "\n";
 
     // children-by-parent index
     std::map<std::uint32_t, std::vector<std::uint32_t>> children;
@@ -153,6 +159,7 @@ void print_tree(const cf::ClusterRecord& r) {
 }
 
 void print_staircase(const cf::ClusterRecord& r) {
+    if (!keyable(r)) { std::cout << "(parent unavailable)\n"; return; }
     if (r.parent_seq_len == 0) { std::cout << "(empty)\n"; return; }
     std::vector<char> parent(r.parent_seq_len);
     cf::decode_2bit(r.parent_seq.data(), r.parent_seq_len, parent.data());
@@ -187,9 +194,11 @@ void print_staircase(const cf::ClusterRecord& r) {
 
 void print_bundles(cf::Reader& rd, int end_k, std::size_t min_size) {
     std::map<std::uint64_t, std::vector<std::uint64_t>> by_key;
+    std::size_t unkeyable = 0;
     cf::ClusterRecord r;
     for (std::uint64_t i = 0; i < rd.n_clusters(); ++i) {
         rd.read_cluster(i, r);
+        if (!keyable(r)) { ++unkeyable; continue; }
         by_key[from_cluster(r, end_k)].push_back(i);
     }
     std::printf("bundle_key       \tn_clusters\tmember_clusters\n");
@@ -204,8 +213,8 @@ void print_bundles(cf::Reader& rd, int end_k, std::size_t min_size) {
         std::putchar('\n');
         shown++;
     }
-    std::fprintf(stderr, "%zu bundles shown, %zu hidden (size<%zu)\n",
-                 shown, skipped, min_size);
+    std::fprintf(stderr, "%zu bundles shown, %zu hidden (size<%zu), %zu roots without keys\n",
+                 shown, skipped, min_size, unkeyable);
 }
 
 void print_bundle_staircase(cf::Reader& rd, std::uint64_t key, int end_k) {
@@ -213,7 +222,7 @@ void print_bundle_staircase(cf::Reader& rd, std::uint64_t key, int end_k) {
     bool first = true;
     for (std::uint64_t i = 0; i < rd.n_clusters(); ++i) {
         rd.read_cluster(i, r);
-        if (from_cluster(r, end_k) != key) continue;
+        if (!keyable(r) || from_cluster(r, end_k) != key) continue;
         if (!first) std::printf("\n");
         first = false;
         print_staircase(r);
@@ -272,7 +281,8 @@ void emit_cluster_object(std::ostream& os, const cf::ClusterRecord& r) {
        << ",\"n_edges\":" << r.edges.size()
        << ",\"parent_len\":" << r.parent_seq_len
        << ",\"parent_seq\":";
-    json_escape(os, std::string_view(pbuf.data(), pbuf.size()));
+    if (keyable(r)) json_escape(os, std::string_view(pbuf.data(), pbuf.size()));
+    else os << "null";
 
     // Build children index for BFS with depth/parent tracking
     std::map<std::uint32_t, std::vector<std::uint32_t>> children;
@@ -315,34 +325,35 @@ void emit_cluster_object(std::ostream& os, const cf::ClusterRecord& r) {
 
     static const char A[4] = {'A','C','G','T'};
     os << ",\"edges\":[";
+    const auto old_precision = os.precision(std::numeric_limits<float>::max_digits10);
     for (std::size_t i = 0; i < r.edges.size(); ++i) {
         if (i) os << ",\n    ";
         const auto& e = r.edges[i];
         char ref = A[e.from_base & 3];
         char alt = A[e.to_base   & 3];
-        bool damage_like =
-            (ref == 'C' && alt == 'T' && e.pos < kDamageMaskPositions) ||
-            (ref == 'G' && alt == 'A' && r.parent_seq_len >= kDamageMaskPositions
-                && e.pos >= r.parent_seq_len - kDamageMaskPositions);
+        const bool damage_like = e.pos < r.parent_seq_len &&
+            ((ref == 'C' && alt == 'T' && e.pos < kEndWindow) ||
+             (ref == 'G' && alt == 'A' && r.parent_seq_len - 1 - e.pos < kEndWindow));
         os << "{\"from\":" << e.from_node
            << ",\"to\":" << e.to_node
            << ",\"pos\":" << e.pos
            << ",\"ref\":\"" << ref << "\""
            << ",\"alt\":\"" << alt << "\""
            << ",\"n_reads\":" << e.n_reads
-           << ",\"damage_like\":" << (damage_like ? "true" : "false")
-           << (std::isnan(e.score)
-                   ? ",\"score\":null,\"score_evaluated\":false"
-                   : ",\"score\":" + std::to_string(e.score) + ",\"score_evaluated\":true")
-           << "}";
+           << ",\"damage_like\":" << (damage_like ? "true" : "false");
+        if (std::isfinite(e.score))
+            os << ",\"score\":" << e.score << ",\"score_evaluated\":true}";
+        else
+            os << ",\"score\":null,\"score_evaluated\":false}";
     }
+    os.precision(old_precision);
     os << "]}";
 }
 
 // Emit staircase mutation rows for a cluster.
 void emit_staircase_rows(std::ostream& os, const cf::ClusterRecord& r) {
     os << "{\"rows\":[";
-    if (r.parent_seq_len == 0) { os << "]}"; return; }
+    if (!keyable(r) || r.parent_seq_len == 0) { os << "]}"; return; }
 
     std::vector<char> parent(r.parent_seq_len);
     cf::decode_2bit(r.parent_seq.data(), r.parent_seq_len, parent.data());
@@ -410,9 +421,11 @@ void emit_staircase_json(std::ostream& os, const cf::Reader& rd,
 void emit_bundles_json(std::ostream& os, cf::Reader& rd,
                        const std::string& path, int end_k, std::size_t min_size) {
     std::map<std::uint64_t, std::vector<std::uint64_t>> by_key;
+    std::size_t unkeyable = 0;
     cf::ClusterRecord r;
     for (std::uint64_t i = 0; i < rd.n_clusters(); ++i) {
         rd.read_cluster(i, r);
+        if (!keyable(r)) { ++unkeyable; continue; }
         by_key[from_cluster(r, end_k)].push_back(i);
     }
 
@@ -438,7 +451,7 @@ void emit_bundles_json(std::ostream& os, cf::Reader& rd,
         }
         os << "]}";
     }
-    os << "],\"skipped_below_min_size\":" << skipped << "}";
+    os << "],\"skipped_below_min_size\":" << skipped << ",\"unkeyable_roots\":" << unkeyable << "}";
     emit_envelope_close(os);
     os << "\n";
 }
@@ -458,7 +471,7 @@ void emit_bundle_staircase_json(std::ostream& os, cf::Reader& rd,
     bool first = true;
     for (std::uint64_t i = 0; i < rd.n_clusters(); ++i) {
         rd.read_cluster(i, r);
-        if (from_cluster(r, end_k) != key) continue;
+        if (!keyable(r) || from_cluster(r, end_k) != key) continue;
         if (!first) os << ",\n    ";
         first = false;
         os << "{\"cluster\":";
@@ -473,13 +486,14 @@ void emit_bundle_staircase_json(std::ostream& os, cf::Reader& rd,
 }
 
 void emit_top_json(std::ostream& os, cf::Reader& rd, const std::string& path,
-                   std::size_t k, bool by_edges) {
+                   std::size_t k, bool by_edges, int end_k) {
     struct Hit {
         std::uint64_t id;
         std::uint32_t n_members;
         std::uint32_t n_edges;
         std::uint32_t parent_len;
         std::uint64_t bundle_key;
+        bool has_key;
     };
     std::vector<Hit> top;
     cf::ClusterRecord r;
@@ -493,7 +507,7 @@ void emit_top_json(std::ostream& os, cf::Reader& rd, const std::string& path,
               r.n_members,
               static_cast<std::uint32_t>(r.edges.size()),
               r.parent_seq_len,
-              from_cluster(r, 16)};
+              keyable(r) ? from_cluster(r, end_k) : 0, keyable(r)};
         if (top.size() < k) {
             top.push_back(h);
             std::push_heap(top.begin(), top.end(), cmp);
@@ -512,7 +526,7 @@ void emit_top_json(std::ostream& os, cf::Reader& rd, const std::string& path,
     std::sort(top.begin(), top.end(), cmp);
 
     std::ostringstream args;
-    args << "{\"k\":" << k << "}";
+    args << "{\"k\":" << k << ",\"end_k\":" << end_k << "}";
     const char* mode = by_edges ? "top_edges" : "top_members";
     emit_envelope_open(os, rd, path, mode, args.str());
     os << "{\"by\":\"" << (by_edges ? "edges" : "members") << "\""
@@ -526,7 +540,10 @@ void emit_top_json(std::ostream& os, cf::Reader& rd, const std::string& path,
            << ",\"n_members\":" << h.n_members
            << ",\"n_edges\":" << h.n_edges
            << ",\"parent_len\":" << h.parent_len
-           << ",\"bundle_key\":\"" << hex << "\"}";
+           << ",\"bundle_key\":";
+        if (h.has_key) os << '\"' << hex << '\"';
+        else os << "null";
+        os << "}";
     }
     os << "]}";
     emit_envelope_close(os);
@@ -538,19 +555,20 @@ void emit_top_json(std::ostream& os, cf::Reader& rd, const std::string& path,
 // all cluster data inlined as window.FQCL_DATA.  No server needed to view it.
 void emit_html_static(cf::Reader& rd, const std::string& path,
                       const std::string& out_path, std::size_t n_top,
-                      bool by_edges = false) {
+                      bool by_edges, int end_k) {
     // 1. header JSON
     std::ostringstream hdr;
     emit_header_json(hdr, rd, path);
 
     // 2. top-N clusters list + per-cluster JSON
-    //    Collect top N by member count (reuse same heap logic as emit_top_json)
+    //    Use the requested metric for both selection and presentation.
     struct Hit {
         std::uint64_t id;
         std::uint32_t n_members;
         std::uint32_t n_edges;
         std::uint32_t parent_len;
         std::uint64_t bundle_key;
+        bool has_key;
     };
     std::vector<Hit> top;
     cf::ClusterRecord r;
@@ -564,7 +582,7 @@ void emit_html_static(cf::Reader& rd, const std::string& path,
                rec.n_members,
                static_cast<std::uint32_t>(rec.edges.size()),
                rec.parent_seq_len,
-               from_cluster(rec, 16) };
+               keyable(rec) ? from_cluster(rec, end_k) : 0, keyable(rec)};
         if (top.size() < n_top) {
             top.push_back(h);
             std::push_heap(top.begin(), top.end(), cmp);
@@ -578,16 +596,15 @@ void emit_html_static(cf::Reader& rd, const std::string& path,
                          static_cast<unsigned long>(i),
                          static_cast<unsigned long>(rd.n_clusters()));
     }
-    std::sort(top.begin(), top.end(), [](const Hit& a, const Hit& b){
-        return a.n_members > b.n_members;
-    });
+    std::sort(top.begin(), top.end(), cmp);
 
-    // top_members JSON (reuse envelope format viz4 expects)
+    // Keep the viewer's top_members access key, but identify the actual query.
+    const char* by = by_edges ? "edges" : "members";
     std::ostringstream tm;
     tm << "{\"schema\":\"fqdup.view.v1\",\"fqcl\":{\"path\":";
     json_escape(tm, path);
-    tm << "},\"query\":{\"mode\":\"top_members\",\"args\":{\"k\":" << n_top << "}},"
-       << "\"data\":{\"by\":\"members\",\"k\":" << n_top << ",\"clusters\":[";
+    tm << "},\"query\":{\"mode\":\"top_" << by << "\",\"args\":{\"k\":" << n_top << ",\"end_k\":" << end_k << "}},"
+       << "\"data\":{\"by\":\"" << by << "\",\"k\":" << n_top << ",\"clusters\":[";
     for (std::size_t i = 0; i < top.size(); ++i) {
         if (i) tm << ",";
         char hex[32];
@@ -597,7 +614,10 @@ void emit_html_static(cf::Reader& rd, const std::string& path,
            << ",\"n_members\":" << top[i].n_members
            << ",\"n_edges\":" << top[i].n_edges
            << ",\"parent_len\":" << top[i].parent_len
-           << ",\"bundle_key\":\"" << hex << "\"}";
+           << ",\"bundle_key\":";
+        if (top[i].has_key) tm << '\"' << hex << '\"';
+        else tm << "null";
+        tm << "}";
     }
     tm << "]}}";
 
@@ -648,6 +668,7 @@ void emit_html_static(cf::Reader& rd, const std::string& path,
         <input id="nav-filter" placeholder="filter cluster id…">
         <span id="nav-count"></span>
       </div>
+      <div class="size-hist">Ranked by )" << by << R"( · sizes in reads</div>
       <div id="size-hist" class="size-hist"></div>
       <div id="nav-list"></div>
     </aside>
@@ -708,6 +729,7 @@ void emit_html_static(cf::Reader& rd, const std::string& path,
 
     // embed data
     out << "<script>\nwindow.FQCL_DATA = {\n";
+    out << "  end_window: " << kEndWindow << ",\n";
     out << "  header: " << hdr.str() << ",\n";
     out << "  top_members: " << tm.str() << ",\n";
     out << "  clusters: {\n";
@@ -812,7 +834,7 @@ void emit_member_of(std::ostream& os, cf::Reader& rd, const std::string& fastq_p
     std::uint64_t n_collisions   = 0;
 
     rd.for_each([&](std::uint64_t /*idx*/, const cf::ClusterRecord& rec) {
-        if (rec.parent_seq_len == 0) return;
+        if (!keyable(rec) || rec.parent_seq_len == 0) return;
 
         // Decode parent (node 0).
         std::uint32_t max_node = 0;
@@ -911,13 +933,14 @@ void usage(const char* prog) {
       "  --dump-members           emit TSV: cluster_id\\tmember_id (all clusters)\n"
       "  --member-of FASTQ        emit TSV: read_name\\tcluster_id for every\n"
       "                           record in FASTQ; cluster_id=-1 if unmapped\n"
-      "                           (matches by EXACT unmasked canonical sequence;\n"
-      "                            damage-mask-merged twins report -1)\n"
+      "                           first canonical fingerprint match among reconstructed\n"
+      "                           nodes, including intermediates. Masked relatives may\n"
+      "                           miss. A match does not establish read provenance.\n"
       "  --json                   emit structured JSON (schema fqdup.view.v1)\n"
       "                           NOTE: --dump-members --json emits NDJSON,\n"
-      "  --html PATH              write self-contained HTML viz (top 50 clusters)\n"
-      "                           combine with --top-members N to change count\n"
-      "                                 one cluster object per line (no envelope).\n";
+      "                                 one cluster object per line (no envelope).\n"
+      "  --html PATH              write self-contained HTML viz (top 50 by members)\n"
+      "                           combine with --top-members N or --top-edges N\n";
 }
 
 } // namespace
@@ -943,18 +966,28 @@ int view_main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         std::string a(argv[i]);
         if (a == "-h" || a == "--help") { usage(argv[0]); return 0; }
-        else if (a == "--cluster" && i + 1 < argc)        cluster_n   = std::stol(argv[++i]);
-        else if (a == "--staircase" && i + 1 < argc)      staircase_n = std::stol(argv[++i]);
-        else if (a == "--bundle")                          list_bundles = true;
-        else if (a == "--bundle-staircase" && i + 1 < argc) {
+        auto number = [&](auto& value, bool positive, int base = 10) {
+            if (++i >= argc) return false;
+            std::string_view token(argv[i]);
+            if (base == 16 && (token.substr(0, 2) == "0x" || token.substr(0, 2) == "0X"))
+                token.remove_prefix(2);
+            const auto end = token.data() + token.size();
+            const auto [pos, ec] = std::from_chars(token.data(), end, value, base);
+            return ec == std::errc{} && pos == end && (positive ? value > 0 : value >= 0);
+        };
+        bool valid = true;
+        if (a == "--cluster") valid = number(cluster_n, false);
+        else if (a == "--staircase") valid = number(staircase_n, false);
+        else if (a == "--bundle") list_bundles = true;
+        else if (a == "--bundle-staircase") {
             bundle_staircase = true;
-            bundle_hex = std::stoull(argv[++i], nullptr, 16);
+            valid = number(bundle_hex, false, 16);
         }
-        else if (a == "--end-k" && i + 1 < argc)         end_k = std::stoi(argv[++i]);
-        else if (a == "--min-bundle-size" && i + 1 < argc) min_bundle = std::stoul(argv[++i]);
-        else if (a == "--top-members" && i + 1 < argc)    top_members = std::stol(argv[++i]);
-        else if (a == "--top-edges" && i + 1 < argc)      top_edges   = std::stol(argv[++i]);
-        else if (a == "--dump-members")                    dump_members = true;
+        else if (a == "--end-k") valid = number(end_k, true);
+        else if (a == "--min-bundle-size") valid = number(min_bundle, true);
+        else if (a == "--top-members") valid = number(top_members, true);
+        else if (a == "--top-edges") valid = number(top_edges, true);
+        else if (a == "--dump-members") dump_members = true;
         else if (a == "--member-of" && i + 1 < argc)      member_of_fastq = argv[++i];
         else if (a == "--json")                            emit_json = true;
         else if (a == "--html" && i + 1 < argc)          html_out = argv[++i];
@@ -966,6 +999,10 @@ int view_main(int argc, char** argv) {
             }
         }
         else { std::cerr << "fqdup view: unexpected argument '" << a << "'. Use -i FILE.fqcl. See fqdup view --help.\n"; return 1; }
+        if (!valid) {
+            std::cerr << "fqdup view: invalid or missing value for " << a << '\n';
+            return 1;
+        }
     }
     if (path.empty()) { usage(argv[0]); return 1; }
 
@@ -975,7 +1012,7 @@ int view_main(int argc, char** argv) {
             bool by_edges_html = (top_edges > 0 && top_members <= 0);
             std::size_t n = by_edges_html ? static_cast<std::size_t>(top_edges)
                           : (top_members > 0 ? static_cast<std::size_t>(top_members) : 50);
-            emit_html_static(rd, path, html_out, n, by_edges_html);
+            emit_html_static(rd, path, html_out, n, by_edges_html, end_k);
             std::cerr << "wrote " << html_out << "\n";
             return 0;
         }
@@ -1006,11 +1043,11 @@ int view_main(int argc, char** argv) {
             emit_member_of(std::cout, rd, member_of_fastq);
         } else if (top_members > 0) {
             if (emit_json) emit_top_json(std::cout, rd, path,
-                                         static_cast<std::size_t>(top_members), false);
+                                         static_cast<std::size_t>(top_members), false, end_k);
             else           print_top(rd, static_cast<std::size_t>(top_members), false);
         } else if (top_edges > 0) {
             if (emit_json) emit_top_json(std::cout, rd, path,
-                                         static_cast<std::size_t>(top_edges), true);
+                                         static_cast<std::size_t>(top_edges), true, end_k);
             else           print_top(rd, static_cast<std::size_t>(top_edges), true);
         } else if (bundle_staircase) {
             if (emit_json) emit_bundle_staircase_json(std::cout, rd, path, bundle_hex, end_k);

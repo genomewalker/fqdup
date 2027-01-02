@@ -59,7 +59,7 @@ in_r2=$(polyg_rate "$TMPDIR/R2.fq.gz")
 "$FQDUP" merge --legacy-merge -1 "$TMPDIR/R1.fq.gz" -2 "$TMPDIR/R2.fq.gz" \
     -o "$TMPDIR/merged.fq.gz" \
     --r1-out "$TMPDIR/unmR1.fq.gz" --r2-out "$TMPDIR/unmR2.fq.gz" \
-    --internal-panel --min-length 25 -p 4 >/dev/null 2>&1
+    --min-length 25 -p 4 >/dev/null 2>&1
 
 out_r1=$(polyg_rate "$TMPDIR/unmR1.fq.gz")
 out_r2=$(polyg_rate "$TMPDIR/unmR2.fq.gz")

@@ -25,7 +25,7 @@
 //   maps — pass2 uses binary search at 16 bytes/entry with no hash-table overhead.
 //   Fibonacci-mix shard routing gives uniform distribution.
 //
-// Short-read safe: reads with no clean interior k-mers are passed through unchanged.
+// Reads shorter than k cannot extend but can still receive grouping markers.
 //
 // No stdin support: three-pass algorithm requires re-reading the file.
 
@@ -40,6 +40,7 @@
 #include <deque>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <numeric>
@@ -54,6 +55,7 @@
 
 #include "fqdup/damage_profile.hpp"
 #include "fqdup/fastq_common.hpp"
+#include "fqdup/profile_cli.hpp"
 #include "fqdup/logger.hpp"
 
 #ifdef HAVE_BBHASH
@@ -187,9 +189,8 @@ private:
 //   rev[b]: times base b appeared after rc(canonical k-mer) when traversed in that direction.
 //           Equivalently: times comp(b) appeared *before* the canonical k-mer.
 //
-// Edge counts saturate at uint8_t max (255).  At typical aDNA coverage (3-30×)
-// counts stay well below 255; the rare saturation case does not affect walk
-// correctness since we only branch on count ≥ min_count (default 2).
+// Edge counts saturate at 255. This preserves support tests up to 255,
+// but can change the observed ratio at a fork.
 //
 // Walk correctness:
 //   At each walk step, let cur be the k-mer in the walking direction, canon = min(cur, rc(cur)).
@@ -215,7 +216,7 @@ struct CanonKmerEntry {
 //
 // Pass 1 design — KMC3-in-RAM (no hash map, no rehash peaks):
 //   Each k-mer observation is packed into a single uint64_t:
-//     bits 63..7 = canon (valid for k ≤ 28: 56 bits + 7 flag bits = 63 total)
+//     bits 63..7 = low 57 bits of canon (higher bits encoded in shard ID)
 //     bits 6..5  = lb (left base, 2 bits)
 //     bits 4..3  = rb (right base, 2 bits)
 //     bit  2     = is_fwd (canon == kmer_fwd)
@@ -223,8 +224,8 @@ struct CanonKmerEntry {
 //     bit  0     = rb_valid
 //   Raw observations are appended to per-shard vectors under one lock per shard
 //   per batch (same batch-sort approach as before, but appending not inserting).
-//   finalize() sorts each shard's raw[] by the full uint64_t (= sort by canon
-//   first, then flags) then reduces consecutive same-canon items into FlatEntry.
+//   finalize() sorts each shard's raw[] by the full uint64_t (local key,
+//   then flags) then reduces consecutive same-key items into FlatEntry.
 //   This eliminates the synchronized rehash that caused 179 GB peaks.
 //
 // Memory (DS4: 1.644B unique canonical k-mers from 198M reads, k=17):
@@ -236,25 +237,32 @@ struct CanonKmerEntry {
 // ============================================================================
 
 struct ShardedKmerTable {
-    static constexpr int N = 4096;
+    static constexpr int SHARD_BITS = 12;
+    static constexpr int N = 1 << SHARD_BITS;
+    static constexpr int N_FLAG_BITS = 7;
+    static constexpr int KEY_BITS = std::numeric_limits<uint64_t>::digits - N_FLAG_BITS;
+    static constexpr uint64_t KEY_MASK = (uint64_t{1} << KEY_BITS) - 1;
+    static constexpr int MAX_K = 31;
+    static_assert(2 * MAX_K <= KEY_BITS + SHARD_BITS);
+    static_assert(2 * MAX_K < std::numeric_limits<uint64_t>::digits);
+    static_assert(SHARD_BITS <= std::numeric_limits<uint16_t>::digits);
 
-    // Fibonacci-mix hash: maps k-mer keys uniformly across shards.
-    static uint32_t shard_of(uint64_t k) {
+    // At k=29/31 the flags displace 1/5 high bits. XOR them into the shard
+    // ID: for a given local key, shard ^ hash(key) recovers those bits
+    // exactly. Shorter words retain their original shard and key.
+    static uint32_t shard_of(uint64_t canon) {
+        uint64_t k = canon & KEY_MASK;
         k ^= k >> 30;
         k *= 0xbf58476d1ce4e5b9ULL;
         k ^= k >> 27;
         k *= 0x94d049bb133111ebULL;
         k ^= k >> 31;
-        return static_cast<uint32_t>(k >> 52);  // top 12 bits → [0, 4095]
+        return static_cast<uint32_t>((k >> (64 - SHARD_BITS)) ^ (canon >> KEY_BITS));
     }
-
-    // Packed raw observation: (canon << 7) | flags.  Valid for k ≤ 28.
-    // Sorting as uint64_t sorts by canon (high bits) first — correct for reduce.
-    static constexpr int N_FLAG_BITS = 7;
 
     // Sorted flat entry for pass2 binary search (16 bytes, cache-line aligned run).
     struct FlatEntry {
-        uint64_t       canon;
+        uint64_t       canon;  // shard-local key
         CanonKmerEntry edges;
     };
 
@@ -284,7 +292,7 @@ struct ShardedKmerTable {
     // Builds a 2^prefix_bits directory per shard, reducing binary search depth
     // from ~log2(flat.size()) to ~log2(flat.size() / 2^prefix_bits).
     void init_lookup_layout(int k) {
-        key_bits_    = 2 * k;
+        key_bits_    = std::min(2 * k, KEY_BITS);
         prefix_bits_ = std::min(12, key_bits_);
         prefix_shift_= key_bits_ - prefix_bits_;
         prefix_size_ = 1u << prefix_bits_;
@@ -318,7 +326,7 @@ struct ShardedKmerTable {
     }
 
     // LSB radix sort for uint64_t using 8-bit digits.
-    // n_passes: number of byte-passes — ceil((2k + N_FLAG_BITS) / 8).
+    // n_passes: number of byte-passes — ceil((key_bits_ + N_FLAG_BITS) / 8).
     // After the call, sorted data is in `in`; `out` is a same-sized scratch buffer.
     // 3-5x faster than std::sort on large arrays where memory bandwidth dominates.
     static void radix_sort_u64(std::vector<uint64_t>& in, std::vector<uint64_t>& out,
@@ -347,7 +355,7 @@ struct ShardedKmerTable {
     void finalize(int n_threads) {
         const int nt      = std::max(1, n_threads);
         const int per     = (N + nt - 1) / nt;
-        // Radix passes needed: ceil((2k + 7 flag bits) / 8).  Skips zero high bytes for
+        // Radix passes needed: ceil((local key bits + 7 flag bits) / 8). Skips zero high bytes for
         // small k (e.g. k=17 → 6 passes instead of 8), saving ~25% sort work.
         const int n_passes = (key_bits_ + N_FLAG_BITS + 7) / 8;
 
@@ -489,6 +497,7 @@ struct ShardedKmerTable {
     // Also safe after build_bbhash() — MPHF arrays are immutable.
     const CanonKmerEntry* find(uint64_t canon) const {
         const Shard& s = shards[shard_of(canon)];
+        canon &= KEY_MASK;  // same local key for prefix search and BBHash
 
 #ifdef HAVE_BBHASH
         if (s.mphf) {
@@ -553,6 +562,35 @@ struct ShardedKmerTable {
 // Extension walk — canonical orientation tracking, rolling RC (O(1) per step).
 // ============================================================================
 //
+// The empirical mask pools the two ends. A marked distance alone cannot
+// establish damage at an end with no fitted signal or no known channel.
+// Store the pair in read orientation, including for the 5' reverse walk.
+struct EndDamage {
+    int length = 0;
+    uint8_t intact = 0, damaged = 0;
+    double amplitude = 0, decay = 0, background = 0;
+
+    void neutralize(char& base) const {
+        const uint8_t b = enc4(base);
+        if (b == intact || b == damaged)
+            base = intact == enc4('C') ? '\x01' : '\x02';
+    }
+};
+
+static EndDamage empirical_end(const DamageProfile& prof, bool five_prime) {
+    if (!prof.enabled || (!five_prime && prof.mode_3prime == Damage3PrimeMode::neutral))
+        return {};
+    const double amplitude = five_prime ? prof.d_max_5prime : prof.d_max_3prime;
+    if (!std::isfinite(amplitude) || amplitude <= 0) return {};
+
+    int length = 0;
+    while (length < DamageProfile::MASK_POSITIONS && prof.mask_pos[length]) ++length;
+    const bool ct = five_prime || prof.mode_3prime == Damage3PrimeMode::ss_ct;
+    return {length, enc4(ct ? 'C' : 'G'), enc4(ct ? 'T' : 'A'), amplitude,
+            five_prime ? prof.lambda_5prime : prof.lambda_3prime,
+            five_prime ? prof.bg_5_tc : prof.bg_3_channel};
+}
+
 // Walk right from start_kmer for up to max_steps steps.
 // Stops at branch, dead end, or reciprocal non-uniqueness (unitig boundary).
 // Returns the number of appended bases; written to out[].
@@ -567,9 +605,8 @@ struct ShardedKmerTable {
 static int walk_right(const ShardedKmerTable& table,
                       uint64_t start_kmer,
                       int k, int max_steps, uint32_t min_count, char* out,
-                      const DamageProfile* prof = nullptr,
-                      bool is_rc_walk = false,
-                      int n_skip = 0) {
+                      const EndDamage& damage, bool is_rc_walk,
+                      int n_skip, int masked, const char* retrace) {
     const uint64_t kmask     = (1ULL << (2 * k)) - 1;
     const int      msb_shift = 2 * (k - 1);
 
@@ -593,29 +630,25 @@ static int walk_right(const ShardedKmerTable& table,
             if (edges[b] >= min_count) { ++n_supported; best_b = b; }
         }
 
-        // Damage-aware branch resolution (retrace zone only, step < n_skip).
+        // A fork can be attributed to damage only while retracing a masked
+        // original base. The 5' C/T pair appears as G/A in the RC walk.
         bool damage_resolved = false;
-        if (n_supported == 2 && prof && prof->enabled && step < n_skip) {
-            uint8_t b0 = 0xFF, b1 = 0xFF;
-            for (uint8_t b = 0; b < 4; ++b) {
-                if (edges[b] >= min_count) {
-                    if (b0 == 0xFF) b0 = b; else b1 = b;
-                }
-            }
-            // Damage pairs: {A=0, G=2} (G→A deamination) or {C=1, T=3} (C→T deamination).
-            if ((b0 == 0 && b1 == 2) || (b0 == 1 && b1 == 3)) {
-                const uint8_t undmg_b = (b0 == 0) ? 2u : 1u;
-                const uint8_t dmg_b   = (b0 == 0) ? 0u : 3u;
+        if (n_supported == 2 && step < n_skip && n_skip - step <= masked) {
+            const uint8_t undmg_b = is_rc_walk ? comp4(damage.intact) : damage.intact;
+            const uint8_t dmg_b = is_rc_walk ? comp4(damage.damaged) : damage.damaged;
+            if (edges[undmg_b] >= min_count && edges[dmg_b] >= min_count) {
                 const int c_undmg = edges[undmg_b];
                 const int c_dmg   = edges[dmg_b];
                 const int dist    = n_skip - 1 - step;
-                const double d_max  = is_rc_walk ? prof->d_max_5prime  : prof->d_max_3prime;
-                const double lambda = is_rc_walk ? prof->lambda_5prime : prof->lambda_3prime;
-                const double p_dmg  = d_max * std::exp(-lambda * static_cast<double>(dist))
-                                      + prof->background;
-                const double tau    = std::min(0.25, p_dmg + 0.05);
-                const double ratio  = static_cast<double>(c_dmg) / (c_undmg + c_dmg);
-                if (ratio <= tau && c_undmg >= 2 * c_dmg) {
+                const double p_dmg  = damage.amplitude * std::exp(-damage.decay * dist)
+                                      + damage.background;
+                // The fraction cap alone requires >=3 intact counts per
+                // damaged count. The slack is an absolute frequency margin.
+                constexpr double max_damage_share = 0.25;
+                constexpr double model_slack = 0.05;
+                const double tau = std::min(max_damage_share, p_dmg + model_slack);
+                const double ratio = static_cast<double>(c_dmg) / (c_undmg + c_dmg);
+                if (std::isfinite(p_dmg) && ratio <= tau) {
                     best_b        = undmg_b;
                     damage_resolved = true;
                 }
@@ -623,6 +656,14 @@ static int walk_right(const ShardedKmerTable& table,
         }
 
         if (!damage_resolved && n_supported != 1) break;
+
+        // An internal anchor must retrace the observed sequence before we
+        // append a new base. Only the explicitly masked terminus may differ.
+        if (step < n_skip - masked) {
+            const auto observed = enc4(retrace[is_rc_walk ? n_skip - 1 - step : step]);
+            if (observed >= 4 || best_b != (is_rc_walk ? comp4(observed) : observed))
+                break;
+        }
 
         // Advance to next k-mer, maintaining canonical orientation.
         const uint64_t next_cur   = advance_right(cur, best_b, kmask);
@@ -652,21 +693,6 @@ static int walk_right(const ShardedKmerTable& table,
         is_fwd    = next_is_fwd;
     }
     return n;
-}
-
-// ============================================================================
-// Damage mask helpers
-// ============================================================================
-
-static void compute_mask_lengths(const DamageProfile& prof, int L,
-                                  int& mask5, int& mask3) {
-    if (!prof.enabled) { mask5 = 0; mask3 = 0; return; }
-    mask5 = 0;
-    while (mask5 < L && mask5 < DamageProfile::MASK_POSITIONS && prof.mask_pos[mask5])
-        ++mask5;
-    mask3 = 0;
-    while (mask3 < L - mask5 && mask3 < DamageProfile::MASK_POSITIONS && prof.mask_pos[mask3])
-        ++mask3;
 }
 
 // ============================================================================
@@ -707,22 +733,18 @@ private:
     std::string  in_path_, out_path_;
     ExtendConfig cfg_;
     ShardedKmerTable table_;
-    DamageProfile  profile_;
+    EndDamage damage5_, damage3_;
     DamageQcReport qc_report_;
-    // Asymmetric mask lengths; -1 = derive from profile_.
+    // Manual masks affect graph construction only.
     int override_mask5_ = -1;
     int override_mask3_ = -1;
     // Walk scratch buffer size: max_extend + up to ~500bp read length for skip region.
     static constexpr int kWalkBufBase = 512;
     int walk_tmp_sz_ = 0;
 
-    void get_mask_lengths(int L, int& m5, int& m3) const {
-        if (override_mask5_ >= 0) {
-            m5 = std::min(override_mask5_, L);
-            m3 = std::min(override_mask3_, L - m5);
-        } else {
-            compute_mask_lengths(profile_, L, m5, m3);
-        }
+    void fitted_mask_lengths(int L, int& m5, int& m3) const {
+        m5 = std::min(damage5_.length, L);
+        m3 = std::min(damage3_.length, L - m5);
     }
 
     void pass0_estimate_damage();
@@ -755,23 +777,18 @@ void ExtendEngine::pass0_estimate_damage() {
         opts.clip_policy        = cfg_.damage_qc_enabled ? cfg_.damage_clip_policy
                                                          : DamageClipPolicy::Off;
         DamageEstimate est = estimate_damage_with_qc(in_path_, opts);
-        profile_   = est.profile;
+        damage5_   = empirical_end(est.profile, true);
+        damage3_   = empirical_end(est.profile, false);
         qc_report_ = est.qc;
     }
 
-    int m5 = 0, m3 = 0;
-    get_mask_lengths(1000, m5, m3);
-    log_info("extend: global mask lengths: 5'=" + std::to_string(m5) +
-             "  3'=" + std::to_string(m3) + " bp");
+    log_info("extend: global mask lengths: 5'=" + std::to_string(damage5_.length) +
+             "  3'=" + std::to_string(damage3_.length) + " bp");
 }
 
 
 void ExtendEngine::pass1_build_graph() {
     const int k = cfg_.k;
-    if (2 * k + ShardedKmerTable::N_FLAG_BITS > 64)
-        throw std::runtime_error("k=" + std::to_string(k) +
-            " exceeds packed uint64_t capacity (max k=28 for sort-reduce build)");
-
     table_.init_lookup_layout(k);
 
     log_info("extend pass1: building canonical k-mer graph (k=" + std::to_string(k) +
@@ -811,14 +828,16 @@ void ExtendEngine::pass1_build_graph() {
     std::atomic<int64_t> n_low_complexity_skipped{0};
 
     auto build_worker = [&]() {
-        // Collect all k-mer observations as packed uint64_t (canon << 7 | flags),
+        // Collect all k-mer observations as packed uint64_t (local key << 7 | flags),
         // counting-sort by shard, then batch_append() — one lock per shard per batch.
         // No hash map, no rehash.  Observations accumulate in per-shard raw[] vectors
         // and are sorted+reduced into FlatEntry[] by finalize() after all reads.
         std::vector<uint64_t> items;
         std::vector<uint64_t> sorted;
+        std::vector<uint16_t> shard_ids;
         items.reserve(BATCH_CAP * 42);
         sorted.reserve(BATCH_CAP * 42);
+        shard_ids.reserve(BATCH_CAP * 42);
         std::array<int, ShardedKmerTable::N + 1> cnt{};
 
         for (;;) {
@@ -831,6 +850,8 @@ void ExtendEngine::pass1_build_graph() {
             }
             Batch& b = bufs[slot];
             items.clear();
+            shard_ids.clear();
+            cnt.fill(0);
             int64_t local_kmers = 0;
             int64_t local_lc_skipped = 0;
 
@@ -843,7 +864,12 @@ void ExtendEngine::pass1_build_graph() {
                 const char* qual = rec.qual.data();
 
                 int mask5, mask3;
-                get_mask_lengths(L, mask5, mask3);
+                if (override_mask5_ >= 0) {
+                    mask5 = std::min(override_mask5_, L);
+                    mask3 = std::min(override_mask3_, L - mask5);
+                } else {
+                    fitted_mask_lengths(L, mask5, mask3);
+                }
                 const int first_kmer = mask5;
                 const int last_kmer  = L - mask3 - k;
                 if (first_kmer > last_kmer) continue;
@@ -908,7 +934,12 @@ void ExtendEngine::pass1_build_graph() {
 
                     const uint64_t canon  = (kmer_fwd < kmer_rev) ? kmer_fwd : kmer_rev;
                     const bool     is_fwd = (canon == kmer_fwd);
-                    items.push_back((canon << ShardedKmerTable::N_FLAG_BITS) |
+                    // Route before packing, while the full word is available.
+                    const auto shard = ShardedKmerTable::shard_of(canon);
+                    shard_ids.push_back(static_cast<uint16_t>(shard));
+                    ++cnt[shard + 1];
+                    const uint64_t key = canon & ShardedKmerTable::KEY_MASK;
+                    items.push_back((key << ShardedKmerTable::N_FLAG_BITS) |
                                     (rb_valid ? 1ULL : 0ULL) |
                                     (lb_valid ? 2ULL : 0ULL) |
                                     (is_fwd   ? 4ULL : 0ULL) |
@@ -920,16 +951,12 @@ void ExtendEngine::pass1_build_graph() {
             n_low_complexity_skipped.fetch_add(local_lc_skipped, std::memory_order_relaxed);
 
             // ── Phase 2: counting sort by shard (O(N + S), no comparison) ─
-            const int n = static_cast<int>(items.size());
-            cnt.fill(0);
-            for (uint64_t p : items)
-                ++cnt[ShardedKmerTable::shard_of(p >> ShardedKmerTable::N_FLAG_BITS) + 1];
             for (int i = 1; i <= ShardedKmerTable::N; ++i) cnt[i] += cnt[i - 1];
             // Save start positions before scatter mutates cnt[].
             const std::array<int, ShardedKmerTable::N + 1> shard_start = cnt;
-            sorted.resize(n);
-            for (uint64_t p : items)
-                sorted[cnt[ShardedKmerTable::shard_of(p >> ShardedKmerTable::N_FLAG_BITS)]++] = p;
+            sorted.resize(items.size());
+            for (size_t i = 0; i < items.size(); ++i)
+                sorted[cnt[shard_ids[i]]++] = items[i];
 
             // ── Phase 3: append to per-shard raw[] (one lock per shard) ──
             table_.batch_append(sorted.data(), shard_start.data());
@@ -1101,7 +1128,7 @@ void ExtendEngine::pass2_extend_write() {
 
                 if (L >= k && !table_.empty()) {
                     int mask5, mask3;
-                    get_mask_lengths(L, mask5, mask3);
+                    fitted_mask_lengths(L, mask5, mask3);
 
                     // ── 3' extension ──────────────────────────────────────
                     {
@@ -1129,7 +1156,8 @@ void ExtendEngine::pass2_extend_write() {
                             if (budget < wanted) ++local_truncated;
                             const int n_walk  = walk_right(table_, kmer_fwd, k, budget,
                                                            cfg_.min_count, right_tmp.data(),
-                                                           &profile_, false, n_skip);
+                                                           damage3_, false, n_skip, mask3,
+                                                           rec.seq.data() + p + k);
                             right_len = std::max(0, n_walk - n_skip);
                             if (right_len > 0) {
                                 std::memcpy(right_buf_local.data(), right_tmp.data() + n_skip,
@@ -1168,7 +1196,8 @@ void ExtendEngine::pass2_extend_write() {
                             if (budget < wanted) ++local_truncated;
                             const int n_walk  = walk_right(table_, kmer_rv, k, budget,
                                                            cfg_.min_count, left_tmp.data(),
-                                                           &profile_, true, n_skip);
+                                                           damage5_, true, n_skip, mask5,
+                                                           rec.seq.data());
                             left_len = std::max(0, n_walk - n_skip);
                             if (left_len > 0) {
                                 for (int ii = 0; ii < left_len; ++ii)
@@ -1220,30 +1249,15 @@ void ExtendEngine::pass2_extend_write() {
                     const ExtOut&      o   = c.outs[i];
                     const int L = static_cast<int>(rec.seq.size());
 
-                    // Compute how many terminal positions are masked for this read.
-                    // The original read's damaged bases at those positions vary between
-                    // reads from the same molecule.  Replacing C/T (5') with \x01 and
-                    // G/A (3') with \x02 makes the fingerprint identical for all copies,
-                    // so extension grouping can collapse them correctly.
-                    int mask5 = 0, mask3 = 0;
-                    if (profile_.enabled) {
-                        while (mask5 < L && mask5 < DamageProfile::MASK_POSITIONS
-                               && profile_.mask_pos[mask5]) ++mask5;
-                        while (mask3 < L - mask5 && mask3 < DamageProfile::MASK_POSITIONS
-                               && profile_.mask_pos[mask3]) ++mask3;
-                    }
-
-                    // Neutralize damage-masked positions in a sequence buffer.
-                    // left_off: offset of the original read within the output buffer.
+                    // Group only the fitted substitution pair within the
+                    // original read, never the added flanks or manual masks.
+                    int mask5, mask3;
+                    fitted_mask_lengths(L, mask5, mask3);
                     auto neutralize = [&](std::string& seq, int left_off) {
-                        for (int p = 0; p < mask5; ++p) {
-                            char& b = seq[left_off + p];
-                            if (b == 'C' || b == 'T' || b == 'c' || b == 't') b = '\x01';
-                        }
-                        for (int p = 0; p < mask3; ++p) {
-                            char& b = seq[left_off + L - mask3 + p];
-                            if (b == 'G' || b == 'A' || b == 'g' || b == 'a') b = '\x02';
-                        }
+                        for (int p = 0; p < mask5; ++p)
+                            damage5_.neutralize(seq[left_off + p]);
+                        for (int p = 0; p < mask3; ++p)
+                            damage3_.neutralize(seq[left_off + L - 1 - p]);
                     };
 
                     if (o.left_len > 0 || o.right_len > 0) {
@@ -1355,8 +1369,8 @@ static void extend_usage(const char* prog) {
         << "\nOptions:\n"
         << "  -i FILE                     Input FASTQ (.gz or plain); required\n"
         << "  -o FILE                     Output FASTQ (.gz or plain); required\n"
-        << "  -k INT                      k-mer size, odd 5-31 (default: 17)\n"
-        << "  --min-count INT             Min edge support to extend (default: 2)\n"
+        << "  -k INT                      k-mer size, odd 5-" << ShardedKmerTable::MAX_K << " (default: 17)\n"
+        << "  --min-count INT             Minimum edge support, 1 to 255 (default: 2)\n"
         << "  --max-extend INT            Max bases added per side (default: 100)\n"
         << "  --no-damage                 Skip damage estimation, no masking\n"
         << "  --bbhash                    Build BBHash MPHF for O(1) lookup; saves ~6 GB RAM at\n"
@@ -1368,12 +1382,13 @@ static void extend_usage(const char* prog) {
         << "  --no-damage-qc              Disable adapter/hexamer QC report\n"
         << "  --damage-qc-scan-reads N    Reads sampled for adapter-stub detection (default: 1000000; 0=all)\n"
         << "  --damage-clip-pass MODE     off|report|refit (default: report)\n"
-        << "  --min-qual INT              Exclude bases below this Phred score (default: 20)\n"
+        << "  --min-qual INT              Exclude bases below this Phred score (0-93, default: 20)\n"
         << "  --library-type auto|ds|ss   Library type for damage model (default: auto)\n"
         << "  --threads INT               Worker threads (default: 1)\n"
         << "\nNotes:\n"
         << "  - stdin is not supported (algorithm requires multiple passes over the file)\n"
-        << "  - reads with no clean interior k-mers are written unchanged\n"
+        << "  - fitted masks mark C/T (5' and SS 3') or G/A (DS 3') for grouping, even without extension\n"
+        << "  - manual masks exclude graph observations only\n"
         << "  - extended bases get quality '#' (Phred 2); originals keep their quality\n"
         << "  - k must be odd (even k allows palindromic k-mers that corrupt orientation)\n";
 }
@@ -1387,7 +1402,7 @@ void fqdup::build_extensions(const std::string& input, const std::string& output
     if (engine.run() != 0) throw std::runtime_error("Could not build extensions");
 }
 
-int extend_main(int argc, char** argv) {
+int extend_main(int argc, char** argv) try {
     std::string  in_path, out_path;
     ExtendConfig cfg;
 
@@ -1398,19 +1413,19 @@ int extend_main(int argc, char** argv) {
         } else if ((arg == "-o" || arg == "--output") && i + 1 < argc) {
             out_path = argv[++i];
         } else if (arg == "-k" && i + 1 < argc) {
-            cfg.k = std::stoi(argv[++i]);
+            cfg.k = profile_cli::integer(argv[++i]);
         } else if (arg == "--min-count" && i + 1 < argc) {
-            long v = std::stol(argv[++i]);
-            if (v < 1) { std::cerr << "Error: --min-count must be >= 1, got " << v << "\n"; return 1; }
+            const auto v = profile_cli::integer(argv[++i], INT64_MIN, INT64_MAX);
+            if (v < 1 || v > 255) { std::cerr << "Error: --min-count must be between 1 and 255, got " << v << "\n"; return 1; }
             cfg.min_count = static_cast<uint32_t>(v);
         } else if (arg == "--max-extend" && i + 1 < argc) {
-            cfg.max_extend = std::stoi(argv[++i]);
+            cfg.max_extend = profile_cli::integer(argv[++i]);
         } else if (arg == "--no-damage") {
             cfg.no_damage = true;
         } else if (arg == "--bbhash") {
             cfg.use_bbhash = true;
         } else if (arg == "--mask-5" && i + 1 < argc) {
-            int v = std::stoi(argv[++i]);
+            int v = profile_cli::integer(argv[++i]);
             if (v < 0 || v > DamageProfile::MASK_POSITIONS) {
                 std::cerr << "Error: --mask-5 must be in [0, " << DamageProfile::MASK_POSITIONS
                           << "], got " << v << " (recompile with larger MASK_POSITIONS to extend)\n";
@@ -1418,7 +1433,7 @@ int extend_main(int argc, char** argv) {
             }
             cfg.mask_5_override = v;
         } else if (arg == "--mask-3" && i + 1 < argc) {
-            int v = std::stoi(argv[++i]);
+            int v = profile_cli::integer(argv[++i]);
             if (v < 0 || v > DamageProfile::MASK_POSITIONS) {
                 std::cerr << "Error: --mask-3 must be in [0, " << DamageProfile::MASK_POSITIONS
                           << "], got " << v << " (recompile with larger MASK_POSITIONS to extend)\n";
@@ -1426,9 +1441,9 @@ int extend_main(int argc, char** argv) {
             }
             cfg.mask_3_override = v;
         } else if (arg == "--mask-threshold" && i + 1 < argc) {
-            cfg.mask_threshold = std::stod(argv[++i]);
+            cfg.mask_threshold = profile_cli::number(argv[++i]);
         } else if (arg == "--damage-sample" && i + 1 < argc) {
-            long long v = std::stoll(argv[++i]);
+            long long v = profile_cli::integer(argv[++i], INT64_MIN, INT64_MAX);
             if (v < 0) {
                 std::cerr << "Error: --damage-sample must be >= 0 (0 = scan all), got " << v << "\n";
                 return 1;
@@ -1437,7 +1452,7 @@ int extend_main(int argc, char** argv) {
         } else if (arg == "--no-damage-qc") {
             cfg.damage_qc_enabled = false;
         } else if (arg == "--damage-qc-scan-reads" && i + 1 < argc) {
-            long long v = std::stoll(argv[++i]);
+            long long v = profile_cli::integer(argv[++i], INT64_MIN, INT64_MAX);
             if (v < 0) {
                 std::cerr << "Error: --damage-qc-scan-reads must be >= 0, got " << v << "\n";
                 return 1;
@@ -1453,7 +1468,7 @@ int extend_main(int argc, char** argv) {
                 return 1;
             }
         } else if (arg == "--min-qual" && i + 1 < argc) {
-            cfg.min_qual = std::stoi(argv[++i]);
+            cfg.min_qual = profile_cli::integer(argv[++i], 0, 126 - 33); // printable Phred+33
         } else if (arg == "--library-type" && i + 1 < argc) {
             std::string lt(argv[++i]);
             if (lt == "ss" || lt == "single-stranded")
@@ -1465,7 +1480,7 @@ int extend_main(int argc, char** argv) {
                 return 1;
             }
         } else if (arg == "--threads" && i + 1 < argc) {
-            cfg.n_threads = std::stoi(argv[++i]);
+            cfg.n_threads = profile_cli::integer(argv[++i]);
         } else if (arg == "-h" || arg == "--help") {
             extend_usage(argv[0]);
             return 0;
@@ -1486,8 +1501,8 @@ int extend_main(int argc, char** argv) {
         extend_usage(argv[0]);
         return 1;
     }
-    if (cfg.k < 5 || cfg.k > 31) {
-        std::cerr << "Error: -k must be in [5, 31]\n";
+    if (cfg.k < 5 || cfg.k > ShardedKmerTable::MAX_K) {
+        std::cerr << "Error: -k must be in [5, " << ShardedKmerTable::MAX_K << "]\n";
         return 1;
     }
     if (cfg.k % 2 == 0) {
@@ -1526,4 +1541,10 @@ int extend_main(int argc, char** argv) {
         shutdown_logger();
         return 1;
     }
+} catch (const std::invalid_argument& e) {
+    std::cerr << "Error: invalid extend argument (" << e.what() << ")\n";
+    return 1;
+} catch (const std::out_of_range& e) {
+    std::cerr << "Error: extend argument out of range (" << e.what() << ")\n";
+    return 1;
 }

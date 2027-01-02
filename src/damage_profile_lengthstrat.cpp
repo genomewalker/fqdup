@@ -3,6 +3,7 @@
 // estimate_damage() — deamination + QC full pipeline damage estimation.
 // Called by both 'derep' (Pass 0) and 'extend' (Pass 0).
 
+#include "fqdup/split_diagnostic.hpp"
 #include "fqdup/damage_profile.hpp"
 #include "fqdup/fastq_common.hpp"
 
@@ -29,15 +30,14 @@ static constexpr double MIN_COV_DP = 100.0;
 // Stripped accumulation pass: only T/TC counts at N_POS positions per bin,
 // classified by precomputed additive LLR (no log() in the read loop).
 
-LengthStratifiedDamageProfile estimate_damage_split_model(
+DamageSplitModel estimate_damage_split_model(
     const std::string& path,
     const DamageProfile& bulk,
     const std::vector<uint64_t>* prebuilt_hist,
     int n_workers, int min_length, int max_length)
 {
-    LengthStratifiedDamageProfile out;
-    out.min_length = LSD_L_MIN;
-    out.max_length = LSD_L_MAX;
+    DamageSplitModel out;
+    out.fallback = bulk;
 
     const double log_min = std::log(static_cast<double>(LSD_L_MIN));
     const double log_max = std::log(static_cast<double>(LSD_L_MAX + 1));
@@ -64,15 +64,13 @@ LengthStratifiedDamageProfile estimate_damage_split_model(
             ++reads_scanned;
         }
     }
-    out.reads_scanned = reads_scanned;
 
     // ---- pick edges via GMM (same logic as estimate_damage_by_length AUTO) ----
     taph::LogLengthGmmResult gr = taph::detect_log_length_gmm_edges(
         hist, log_min, log_max, LSD_L_MIN, LSD_L_MAX,
         static_cast<int>(taph::LengthBinStats::MAX_BINS));
-    out.edges  = gr.edges;
-    out.method = gr.edges.empty() ? "auto_gmm_single" : "auto_gmm";
-    const std::vector<int>& edges = out.edges;
+    const auto& edges = gr.edges;
+    const std::string method = edges.empty() ? "auto_gmm_single" : "auto_gmm";
     const int n_bins = 1 + static_cast<int>(edges.size());
 
     // ---- Precompute additive LLR classifier coefficients ----
@@ -105,8 +103,6 @@ LengthStratifiedDamageProfile estimate_damage_split_model(
     }
 
     // ---- Stripped per-bin accumulator ----
-    // No CpG fields: the CpG/bulk amplitude ratio (r_cpg) is taken from the first LSD pass
-    // (per_pos_5prime_ct_cpg_damaged). This pass only refines the bulk damaged-class profile.
     struct SplitBinAccum {
         int64_t n_dam = 0, n_und = 0;
         // all reads (bulk T/(T+C)) and damaged-class only
@@ -284,178 +280,24 @@ LengthStratifiedDamageProfile estimate_damage_split_model(
     out.bins.reserve(n_bins);
     for (int b = 0; b < n_bins; ++b) {
         const auto& m = merged[b];
-        LengthBinDamageProfile lb;
-        lb.length_lo   = (b == 0) ? LSD_L_MIN : edges[b - 1];
-        lb.length_hi   = (b == n_bins - 1) ? LSD_L_MAX : (edges[b] - 1);
-        lb.n_damaged   = m.n_dam;
-        lb.n_undamaged = m.n_und;
-        lb.n_reads     = m.n_dam + m.n_und;
-        lb.ss_mode     = ss;
-        constexpr double MIN_COV = 100.0;
+        if (!m.n_und) continue;
+        DamageSplitModel::Bin bin;
+        bin.lo = b == 0 ? LSD_L_MIN : edges[b - 1];
+        bin.hi = b == n_bins - 1 ? LSD_L_MAX : edges[b] - 1;
+        bin.ss_mode = ss;
         for (int p = 0; p < LengthBinDamageProfile::N_POS; ++p) {
-            lb.per_pos_5prime_ct[p] =
-                m.all5_tc[p] >= MIN_COV ? static_cast<double>(m.all5_t[p]) / m.all5_tc[p] : -1.0;
-            lb.per_pos_5prime_ct_damaged[p] =
-                m.dam5_tc[p] >= MIN_COV ? static_cast<double>(m.dam5_t[p]) / m.dam5_tc[p] : -1.0;
-            lb.per_pos_3prime[p] =
-                m.all3_tc[p] >= MIN_COV ? static_cast<double>(m.all3_t[p]) / m.all3_tc[p] : -1.0;
-            lb.per_pos_3prime_damaged[p] =
-                m.dam3_tc[p] >= MIN_COV ? static_cast<double>(m.dam3_t[p]) / m.dam3_tc[p] : -1.0;
+            const auto five = fqdup::split_diagnostic(m.all5_t[p], m.all5_tc[p], m.dam5_t[p], m.dam5_tc[p]);
+            const auto three = fqdup::split_diagnostic(m.all3_t[p], m.all3_tc[p], m.dam3_t[p], m.dam3_tc[p]);
+            bin.lod5_T[p] = bin.lod5_T_cpg[p] = five.event;
+            bin.lod5_C[p] = bin.lod5_C_cpg[p] = five.other;
+            bin.lod3_T[p] = three.event;
+            bin.lod3_C[p] = three.other;
         }
-        out.bins.push_back(lb);
+        out.bins.push_back(bin);
     }
     log_info("Pass 0: damage split model (" + std::to_string(reads_scanned) +
-             " reads; method=" + out.method +
+             " reads; method=" + method +
              "; n_bins=" + std::to_string(n_bins) +
              "; workers=" + std::to_string(n_workers) + ") in " + path);
     return out;
 }
-
-// ---- DamageSplitModel -------------------------------------------------------
-
-DamageSplitModel DamageSplitModel::build(const LengthStratifiedDamageProfile& lsd,
-                                          const DamageProfile& bulk)
-{
-    DamageSplitModel m;
-    m.fallback = bulk;
-
-    for (const auto& lb : lsd.bins) {
-        const int64_t n_tot = lb.n_damaged + lb.n_undamaged;
-        if (n_tot == 0 || lb.n_undamaged == 0) continue;
-
-        const double pi_d = static_cast<double>(lb.n_damaged) / n_tot;
-        const double pi_u = static_cast<double>(lb.n_undamaged) / n_tot;
-
-        Bin bin;
-        bin.lo      = lb.length_lo;
-        bin.hi      = lb.length_hi;
-        bin.ss_mode = lb.ss_mode;
-
-        // CpG amplitude ratio: scale the per-position 5' C->T damage EXCESS (not the baseline) by
-        // d_max_5_cpg / d_max_5_bulk when both are well-estimated; else r_cpg=1 (CpG lod == bulk lod).
-        double r_cpg = 1.0;
-        if (std::isfinite(lb.d_max_5_cpg_damaged) && std::isfinite(lb.d_max_5_damaged)
-                && lb.d_max_5_damaged > 1e-4f)
-            r_cpg = std::clamp(static_cast<double>(lb.d_max_5_cpg_damaged) / lb.d_max_5_damaged, 0.0, 5.0);
-        for (int i = 0; i < LengthBinDamageProfile::N_POS; ++i) {
-            double pb = lb.per_pos_5prime_ct[i];
-            double pd = lb.per_pos_5prime_ct_damaged[i];
-            if (pb < 0.0 || pd < 0.0) {
-                bin.lod5_T[i] = bin.lod5_C[i] = bin.lod5_T_cpg[i] = bin.lod5_C_cpg[i] = 0.0f; continue;
-            }
-            double pu = std::max(0.0001, std::min(0.9999, (pb - pi_d * pd) / pi_u));
-            pd = std::max(0.0001, std::min(0.9999, pd));
-            bin.lod5_T[i] = static_cast<float>(std::log(pd / pu));
-            bin.lod5_C[i] = static_cast<float>(std::log((1.0 - pd) / (1.0 - pu)));
-            // CpG-elevated: scale the excess (pd-pu) by r_cpg, keep the baseline pu.
-            double pd_cpg = std::max(0.0001, std::min(0.9999, pu + (pd - pu) * r_cpg));
-            bin.lod5_T_cpg[i] = static_cast<float>(std::log(pd_cpg / pu));
-            bin.lod5_C_cpg[i] = static_cast<float>(std::log((1.0 - pd_cpg) / (1.0 - pu)));
-        }
-        // Build the 3' G->A lod for BOTH ds and ss (was ss-only). per_pos_3prime holds the 3' G->A
-        // damage (A-fraction) for ds and the 3' deamination for ss; the lod stays 0 where there is no
-        // 3' signal, so the score()'s now-ungated 3' term is harmless when absent. Recovers the joint end.
-        for (int i = 0; i < LengthBinDamageProfile::N_POS; ++i) {
-            double pb = lb.per_pos_3prime[i];
-            double pd = lb.per_pos_3prime_damaged[i];
-            if (pb < 0.0 || pd < 0.0) { bin.lod3_T[i] = bin.lod3_C[i] = 0.0f; continue; }
-            double pu = std::max(0.0001, std::min(0.9999, (pb - pi_d * pd) / pi_u));
-            pd = std::max(0.0001, std::min(0.9999, pd));
-            bin.lod3_T[i] = static_cast<float>(std::log(pd / pu));
-            bin.lod3_C[i] = static_cast<float>(std::log((1.0 - pd) / (1.0 - pu)));
-        }
-        m.bins.push_back(std::move(bin));
-    }
-    return m;
-}
-
-float DamageSplitModel::score(const std::string& seq, int n_pos) const
-{
-    // UNIFIED per-read scorer: delegate to the shared closed-form LLR that
-    // `fqdup profile` uses (taph::lsd_llr_score ≡ lsd_llr_from_sig math), so
-    // split and profile select damaged/undamaged reads with ONE mechanism.
-    // cls_ is derived once from the (always-populated) fallback bulk fit; the
-    // per-library d_anc/λ/bg + ss|ds channel + CpG scale all come from data.
-    if (!cls_ready_) { cls_ = make_lsd_classify_params(fallback); cls_ready_ = true; }
-    return static_cast<float>(taph::lsd_llr_score(seq, cls_));
-}
-
-float DamageSplitModel::score_empirical_legacy(const std::string& seq, int n_pos) const
-{
-    const int L = static_cast<int>(seq.size());
-    float s = 0.0f;
-
-    if (!bins.empty()) {
-        const Bin* bin = &bins.back();
-        for (const auto& b : bins)
-            if (L >= b.lo && L <= b.hi) { bin = &b; break; }
-
-        const int lim5 = std::min(n_pos, LengthBinDamageProfile::N_POS - 1);
-        // i=0 is the 5' terminus — the MOST discriminative position (max C->T amplitude). The classifier
-        // (coeff5, built from p=0 with exp(-lam*p) peaking at p=0) already weights it; score() masked it
-        // out by starting at i=1, discarding the single strongest feature. Score from the terminus.
-        for (int i = 0; i <= lim5 && i < L; ++i) {
-            char c = seq[i];
-            // CpG context (next base G): methyl-C deaminates faster -> use the CpG-elevated lod.
-            const bool cpg = (i + 1 < L && seq[i + 1] == 'G');
-            if      (c == 'T') s += cpg ? bin->lod5_T_cpg[i] : bin->lod5_T[i];
-            else if (c == 'C') s += cpg ? bin->lod5_C_cpg[i] : bin->lod5_C[i];
-        }
-        // 3' G->A joint-ends LLR for BOTH ds and ss (was ss-only). The lod3 table encodes the 3' G->A
-        // log-odds (built from per_pos_3prime) and is 0 wherever the bin has no 3' damage, so adding it
-        // for ds is harmless when absent and recovers the joint-end signal single-end scoring drops.
-        // Validated: composition-matched synthetic AUC +0.015-0.03 (5'-only -> 5'+3') at FLB-KapK damage.
-        // Library-aware 3' transition (must match the per_pos_3prime build): ds 3' = G->A (damaged=A,
-        // ref=G); ss 3' = C->T (damaged=T, ref=C). lod3_T is the DAMAGED-base lod, lod3_C the REF-base
-        // lod, regardless of transition. The previous code scored A/G unconditionally, which mismatched
-        // the C->T-trained ss lod3 (scoring the wrong bases). ss synthetic AUC gain doubles when correct.
-        for (int i = 0; i <= lim5 && i < L; ++i) {   // i=0 = 3' terminus (max G->A), see 5' note above
-            char c = seq[L - 1 - i];
-            if (bin->ss_mode) {              // ss: 3' C->T
-                if      (c == 'T') s += bin->lod3_T[i];
-                else if (c == 'C') s += bin->lod3_C[i];
-            } else {                         // ds: 3' G->A
-                if      (c == 'A') s += bin->lod3_T[i];
-                else if (c == 'G') s += bin->lod3_C[i];
-            }
-        }
-        return s;
-    }
-
-    // Bulk exponential fallback
-    // No damage signal → all reads score below threshold → undamaged
-    if (!fallback.enabled) return -1.0f;
-    // Bail only when NEITHER end carries signal. The 3' G->A live end is scored for BOTH ds and ss:
-    // when the 5' is ->G-overcall artifact-dead (d_max_5prime~0, e.g. FLB57md) the damage lives entirely
-    // on the 3' end, so 5'-only ds scoring is blind to it. A d_max_5prime=0 5' loop contributes log(1)=0
-    // per position, so keeping it is harmless; the 3' term supplies the discrimination.
-    if (fallback.d_max_5prime <= 0.0 && fallback.d_max_3prime <= 0.0)
-        return -1.0f;
-    for (int i = 1; i <= n_pos && i < L; ++i) {
-        double pd = fallback.bg_5_tc + fallback.d_max_5prime *
-                    std::exp(-fallback.lambda_5prime * i);
-        double pu = fallback.bg_5_tc;
-        pd = std::max(0.0001, std::min(0.9999, pd));
-        pu = std::max(0.0001, std::min(0.9999, pu));
-        char c = seq[i];
-        if      (c == 'T') s += static_cast<float>(std::log(pd / pu));
-        else if (c == 'C') s += static_cast<float>(std::log((1 - pd) / (1 - pu)));
-    }
-    if (fallback.d_max_3prime > 0.0) {
-        for (int i = 1; i <= n_pos && i < L; ++i) {
-            double pd = fallback.bg_3_channel + fallback.d_max_3prime *
-                        std::exp(-fallback.lambda_3prime * i);
-            double pu = fallback.bg_3_channel;
-            pd = std::max(0.0001, std::min(0.9999, pd));
-            pu = std::max(0.0001, std::min(0.9999, pu));
-            char c = seq[L - 1 - i];
-            // Library-aware 3' transition: ss 3' = C->T (damaged=T, ref=C), ds 3' = G->A (damaged=A, ref=G).
-            const char dam = fallback.ss_mode ? 'T' : 'A';
-            const char ref = fallback.ss_mode ? 'C' : 'G';
-            if      (c == dam) s += static_cast<float>(std::log(pd / pu));
-            else if (c == ref) s += static_cast<float>(std::log((1 - pd) / (1 - pu)));
-        }
-    }
-    return s;
-}
-

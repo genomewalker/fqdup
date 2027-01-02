@@ -2,12 +2,14 @@
 
 [Command](../../wiki/Merge.md) · [Algorithm](../../wiki/Merge-algorithm.md) · [Benchmark](../../wiki/Merge-benchmarks.md)
 
-CMake packages the pinned `fdffacffdcebf36f` runtime. Editing these
+CMake packages the pinned `0dcc24c3782147a0` runtime. Editing these
 source snapshots alone does not change the installed merger.
 
 | Decision | Source |
 |---|---|
 | Placement and competing alignments | `native/alignment.cpp` and `native/tail.inc` |
+| Second placement check for disputed long inserts | [`native/expert.cpp`](native/expert.cpp) |
+| Final copy vote and reversible calls | `guard.cpp`, `launch` and `../balanced_scratch.sh` |
 | Consensus across related reads | `native/helpers/hot.inc` |
 | Short-overlap odds and spanning reads | `trim/short_join.hpp`, `trim/crossing.inc` and `trim/junction.inc` |
 | Mott interval and recovery | `trim/trim.cpp` and `trim/recovery.inc` |
@@ -17,7 +19,15 @@ The installed command is `fqdup merge -1 R1.fq.gz -2 R2.fq.gz -o new_library`.
 Its only runtime lives next to the executable. The version and runtime
 checks are available through `fqdup merge --version` and `fqdup merge --check`.
 
+Copy `launch` to the packaged `fqdup`. Remove any
+absolute environment paths added by the compiler from the guard's runtime
+search path. Keep `$ORIGIN/../runtime`. Recompute both entries in
+`SHA256SUMS`, the hash of that manifest in `CONTENTS.sha256` and the archive
+pin in `cmake/BalancedEnds.cmake`. Run `fqdup merge --check` on the packaged
+build before comparing outputs.
+
 ## Where bytes change
+
 
 1. The native stage records merged offsets before late insertions.
 2. During the support pass, trim saves both mate offsets and lengths only
@@ -56,18 +66,42 @@ Use the release compiler on x86-64 Linux. From this directory run
 tmp=$(mktemp -d)
 c++ -std=c++20 -O3 -mavx2 -mpopcnt -pthread -I. native/helpers/cached.cpp -o "$tmp/cached"
 c++ -std=c++17 -O3 -mavx2 -mpopcnt -pthread -I. -DXXH_INLINE_ALL evidence.cpp -o "$tmp/evidence"
-c++ -std=c++20 -O3 -mavx2 -mpopcnt -pthread -I. guard.cpp -o "$tmp/guard"
+c++ -std=c++20 -O3 -mavx2 -mpopcnt -pthread -ffp-contract=off -I. guard.cpp -o "$tmp/guard" -Wl,-rpath,'$ORIGIN/../runtime'
 c++ -std=c++17 -O3 -mavx2 -mpopcnt -pthread -Wall -Wextra -Werror -Itrim -I. trim/trim.cpp -o "$tmp/trim"
 ```
 
+The second placement check calls `merge_native_range` and the router
+declared in `../merge_r8qkeep/`. The release object for `native/expert.cpp`
+has SHA-256 `4623694655fbe90384d513613cafce07864e721e5bd8a41384e099d0715dcc1a`.
+This identifies the object before linking. Its bytes depend on the compiler
+and headers.
+
 For the standalone layout test compile `tests/balanced_fused.cpp` from the
 repository with C++20, AVX2, POPCNT and pthread support. Run the test in
-a fresh temporary directory. It creates private fixtures. The historical
+a fresh temporary directory. It creates private fixtures. The
 poly-G and complexity tests use an uninstalled reference executable.
 
 Changing a runtime requires updating the vendor archive, both internal
 manifests, the CMake digest, the component name and the CLI identity check.
 Verify the installed package against frozen FASTQ and outcomes before use.
+
+## Final copy vote
+
+`native` leaves concordant mate calls for `guard.cpp`. The guard collects
+all proposals against the unchanged inputs. For labelled pairs, `Membership`
+adds each assignment bound once, rounded up to millionths, and requires
+a total below 10,000 millionths. For unlabelled pairs, `Donors` compares
+the raw measurements outside the disputed site and bounds the score
+for any two donors. `Bucket` counts the indexed rows, including singletons
+removed by the screen, and accumulates the squared key counts. Its depth
+histogram counts rows in repeated keys. The last bin pools groups of
+129 copies or more. `select_unlabelled` tracks the smallest remaining
+allowance across the length and donor thresholds. It accepts a whole
+depth at a time and stops before the first group that would exceed the
+allowance. This takes a fixed 127 steps or fewer per insert length.
+The default and both overrides use the same proposals.
+`alleles.tsv` records the chosen action and both qualities.
+See [the edit rule](../../wiki/Merge-algorithm.md#when-both-mates-support-the-original-base).
 
 ## Guard storage
 

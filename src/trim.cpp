@@ -8,23 +8,78 @@
 
 #include "fqdup/fastq_common.hpp"
 #include "fqdup/trim_single.hpp"
-#include "taph/frame_selector_decl.hpp"
 #include "taph/library_interpretation.hpp"
-#include "taph/sample_damage_profile.hpp"
 
+#include <algorithm>
 #include <array>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
-static constexpr int LSD_L_MIN = 30;
-static constexpr int BATCH_SZ  = 4096;
+static constexpr int BATCH_SZ = 4096;
+static constexpr int kStubLength = 6;  // taph::encode_hex_at
+static constexpr int kMinScanLength = 30;
+
+// One midpoint observation per usable end. Opposite ends may have different
+// usable reads, but the two histograms within a contrast always have equal mass.
+struct StubCounts {
+    static constexpr int words = 1 << (2 * kStubLength);
+    std::array<uint64_t, words> terminal{}, interior{};
+
+    void observe(int end, int mid) {
+        if (end < 0 || mid < 0) return;
+        ++terminal[end];
+        ++interior[mid];
+    }
+
+    std::vector<std::string> candidates(bool five_prime) const {
+        // Operating choices for automatic clipping, not confidence levels.
+        constexpr uint64_t min_interior = 20;
+        constexpr uint64_t fold = 8;
+        constexpr size_t max_stubs = 5;
+        std::vector<int> hits;
+        for (int i = 0; i < words; ++i) {
+            if (interior[i] >= min_interior &&
+                terminal[i] > static_cast<__uint128_t>(fold) * interior[i])
+                hits.push_back(i);
+        }
+        // Rank exact fractions. A small additive offset biases ties towards
+        // higher coverage and can change whether a leading T vetoes both ends.
+        std::sort(hits.begin(), hits.end(), [&](int a, int b) {
+            const auto lhs = static_cast<__uint128_t>(terminal[a]) * interior[b];
+            const auto rhs = static_cast<__uint128_t>(terminal[b]) * interior[a];
+            return lhs == rhs ? a < b : lhs > rhs;
+        });
+        std::vector<std::string> out;
+        for (int key : hits) {
+            const auto word = taph::decode_hex(key);
+            if (five_prime && word[0] == 'T') {
+                if (key == hits.front()) return {};
+                continue;
+            }
+            if (!five_prime && word[kStubLength - 1] == 'A') continue;
+            out.emplace_back(word.data(), kStubLength);
+            if (out.size() == max_stubs) break;
+        }
+        return out;
+    }
+};
+
+static void count_stub_pairs(const std::string& seq, StubCounts& five, StubCounts& three) {
+    const int len = static_cast<int>(seq.size());
+    if (len < kMinScanLength) return;
+    const int mid = taph::encode_hex_at(seq, len / 2 - kStubLength / 2);
+    if (mid < 0) return;
+    five.observe(taph::encode_hex_at(seq, 0), mid);
+    three.observe(taph::encode_hex_at(seq, len - kStubLength), mid);
+}
 
 // ---- batch -----------------------------------------------------------------
 struct TrimBatch {
@@ -105,36 +160,38 @@ struct OutQueue {
 static void clip_worker(ClipQueue& in_q, OutQueue& out_q,
                         const std::vector<std::string>& stubs5,
                         const std::vector<std::string>& stubs3,
-                        int min_length, int max_length) {
+                        bool repeat_manual_3prime, int min_length, int max_length) {
     TrimBatch batch;
     while (in_q.pop(batch)) {
         for (auto& rec : batch.records) {
-            if (!stubs5.empty() && (int)rec.seq.size() >= 6) {
+            if (!stubs5.empty() && (int)rec.seq.size() >= kStubLength) {
                 for (const auto& s : stubs5) {
-                    if (rec.seq.compare(0, 6, s) == 0) {
-                        rec.seq.erase(0, 6);
-                        rec.qual.erase(0, 6);
+                    if (rec.seq.compare(0, kStubLength, s) == 0) {
+                        rec.seq.erase(0, kStubLength);
+                        rec.qual.erase(0, kStubLength);
                         ++batch.n_clipped5;
                         break;
                     }
                 }
             }
             if (!stubs3.empty()) {
-                bool trimmed;
-                do {
-                    trimmed = false;
-                    int L = (int)rec.seq.size();
-                    if (L < 12) break;
-                    for (const auto& s : stubs3) {
-                        if (rec.seq.compare(L - 6, 6, s) == 0) {
-                            rec.seq.erase(L - 6, 6);
-                            rec.qual.erase(L - 6, 6);
-                            trimmed = true;
-                            ++batch.n_clipped3;
-                            break;
-                        }
-                    }
-                } while (trimmed);
+                // Enrichment was measured at the original terminus only.
+                // A manual --stub3 also requests removal of tandem matches.
+                const size_t initial = rec.seq.size();
+                size_t end = initial;
+                while (end >= 2 * kStubLength) {
+                    const auto match = [&](const std::string& word) {
+                        return rec.seq.compare(end - kStubLength, kStubLength, word) == 0;
+                    };
+                    if (std::none_of(stubs3.begin(), stubs3.end(), match)) break;
+                    end -= kStubLength;
+                    if (!repeat_manual_3prime) break;
+                }
+                if (end != initial) {
+                    rec.seq.resize(end);
+                    rec.qual.resize(end);
+                    ++batch.n_clipped3;
+                }
             }
             if ((int)rec.seq.size() < min_length ||
                 (max_length > 0 && (int)rec.seq.size() > max_length)) {
@@ -153,7 +210,7 @@ static void usage() {
         "Raw single-end mode: fqdup trim --single-end --help\n\n"
         "Detect and remove 5'/3' adapter stubs from collapsed FASTQ.\n"
         "Uses hexamer frequency analysis on the first --scan-reads reads\n"
-        "to detect stubs, then trims all reads via a parallel clip pipeline.\n\n"
+        "to detect stubs, then clips at most one word per end.\n\n"
         "Required:\n"
         "  -i FILE          Input FASTQ (.gz or plain)\n"
         "  -o FILE          Output FASTQ (.gz)\n\n"
@@ -162,8 +219,8 @@ static void usage() {
         "  --scan-reads N   Reads sampled for stub detection (default: 1000000; 0=all)\n"
         "  --min-length N   Discard trimmed reads shorter than N bp (default: 15)\n"
         "  --max-length N   Discard trimmed reads longer than N bp (default: off)\n"
-        "  --stub5 SEQ      Force 5' stub (skip detection)\n"
-        "  --stub3 SEQ      Force 3' stub (skip detection)\n"
+        "  --stub5 SEQ      Force literal 6-base 5' stub (skip detection)\n"
+        "  --stub3 SEQ      Clip repeated literal 6-base 3' stubs (skip detection)\n"
         "  -h, --help       Show this help\n";
 }
 
@@ -191,8 +248,15 @@ int trim_main(int argc, char** argv) {
         else if (a == "--scan-reads"             && i+1 < argc) { scan_reads = std::stoll(argv[++i]); }
         else if (a == "--min-length"             && i+1 < argc) { min_length = std::stoi(argv[++i]); }
         else if (a == "--max-length"             && i+1 < argc) { max_length = std::stoi(argv[++i]); }
-        else if (a == "--stub5"                  && i+1 < argc) { forced_stub5 = argv[++i]; }
-        else if (a == "--stub3"                  && i+1 < argc) { forced_stub3 = argv[++i]; }
+        else if (a == "--stub5" || a == "--stub3") {
+            const std::string stub = i + 1 < argc ? argv[++i] : "";
+            if (stub.size() != kStubLength) {
+                std::cerr << "Error: " << a << " requires exactly 6 bases\n";
+                return 1;
+            }
+            if (a == "--stub5") forced_stub5 = stub;
+            else forced_stub3 = stub;
+        }
         else if (a == "-h" || a == "--help") { usage(); return 0; }
         else { std::cerr << "Error: unknown option '" << a << "'\n"; usage(); return 1; }
     }
@@ -223,10 +287,9 @@ int trim_main(int argc, char** argv) {
     } else {
         std::cerr << "Scanning " << (scan_reads ? std::to_string(scan_reads) : "all")
                   << " reads for adapter stubs...\n";
-        taph::SampleDamageProfile scan_profile;
-        std::array<uint32_t, 4096> hex3_terminal{};
-        uint64_t n_hex3 = 0;
-        int64_t  n      = 0;
+        auto five = std::make_unique<StubCounts>();
+        auto three = std::make_unique<StubCounts>();
+        int64_t n = 0;
 
         if (scan_reads > 0)
             scan_buf.reserve(static_cast<size_t>(scan_reads));
@@ -237,21 +300,14 @@ int trim_main(int argc, char** argv) {
         // scan_buf (body skipped) and never reaches the producer below (rdr stays open and
         // resumes after it). That record was silently missing from trim's OUTPUT.
         while ((scan_reads == 0 || n < scan_reads) && rdr->read(rec)) {
-            int L = static_cast<int>(rec.seq.size());
-            if (L >= LSD_L_MIN)
-                taph::FrameSelector::update_sample_profile(scan_profile, rec.seq);
-            if (L >= 12) {
-                int code = taph::encode_hex_at(rec.seq, L - 6);
-                if (code >= 0) { ++hex3_terminal[code]; ++n_hex3; }
-            }
+            count_stub_pairs(rec.seq, *five, *three);
             ++n;
             scan_buf.push_back(std::move(rec));
         }
         // rdr stays open — remaining records consumed in producer below.
 
-        auto detected = taph::detect_adapter_stubs(scan_profile, hex3_terminal.data(), n_hex3);
-        stubs5 = detected.stubs5;
-        stubs3 = detected.stubs3;
+        stubs5 = five->candidates(true);
+        if (!stubs5.empty()) stubs3 = three->candidates(false);
 
         if (stubs5.empty() && stubs3.empty()) {
             std::cerr << "No adapter stubs detected — output will be identical to input.\n";
@@ -303,7 +359,8 @@ int trim_main(int argc, char** argv) {
     workers.reserve(clip_threads);
     for (int t = 0; t < clip_threads; ++t)
         workers.emplace_back(clip_worker, std::ref(clip_q), std::ref(out_q),
-                             std::cref(stubs5), std::cref(stubs3), min_length, max_length);
+                             std::cref(stubs5), std::cref(stubs3),
+                             !forced_stub3.empty(), min_length, max_length);
 
     // Producer (main thread): drain scan_buf first (buffered during detection),
     // then continue reading remaining records from the already-open reader.

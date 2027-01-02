@@ -86,8 +86,7 @@ def run(exe, work):
     profile('mixed', '--model-bin-out', 'model.bin', '--damage-json-out', 'model.json')
     json.loads((work / 'model.json').read_text())
     for tag, options in [('direct', []), ('binary', ['--model-bin', 'model.bin']),
-                         ('scalar', ['--damage-json', 'model.json']),
-                         ('empirical', ['--split-model', 'empirical'])]:
+                         ('scalar', ['--damage-json', 'model.json'])]:
         invoke('split', '-i', 'mixed', *options, '--out-damaged', tag + '.d',
                '--out-undamaged', tag + '.u', scores=tag + '.scores')
         for suffix in ['.d', '.u', '.scores']:

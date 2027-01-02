@@ -1,5 +1,55 @@
 # Changelog
 
+## [3.0.0] - 2027-01-02
+
+### Merge
+
+`merge` writes `alleles.tsv` alongside the four FASTQ files. It records
+proposed changes that conflict with both mates in the final copy correction.
+All such changes now go through the same vote. For unlabelled pairs the
+default protects transitions, checks the raw evidence for transversions
+and limits changes by insert length and donor count. For labelled pairs
+it checks that all contributing pairs belong to the same molecule under
+the supplied assignment error bounds.
+`--preserve-alleles` always keeps these calls. `--copy-consensus` uses the
+copy score alone. With the matching table, `scripts/restore-alleles.pl`
+can reconstruct either choice without repeating the merge.
+
+### Derep
+
+`derep --family-model oriented --pair-links pairs.tsv` reports possible
+family matches for pairs missing from the merged FASTQ. It reads both
+original mate files and leaves representatives and family counts unchanged.
+The report marks merged pairs in a bitmap, indexes donors only for keys
+found in missing pairs and rereads the mates one pair at a time. This
+saves memory at the cost of another pass over both input files.
+Length-filtered merged reads keep their IDs in the join and cannot nominate a family.
+
+### Changes for scripts
+
+| Earlier invocation | What to use now |
+|---|---|
+| `sort --fast` | Omit `--fast`. Temporary chunks have always used plain FASTQ in this path. |
+| `split --split-model MODE` and `derep --split-model MODE` | Omit the option. All three labels used the same sample score. The `empirical` setting in `split` could trigger an extra scan to count diagnostic bins. Use `profile --model-bin-out` to save those bins. |
+| `derep --no-b1-damage-adjust`, `--b1-kappa-min`, `--b1-cs-min-total` | Remove these switches and any values. The substitution search already excludes transitions. |
+| `merge --legacy-merge --internal-panel` in builds with the older engine | Omit `--internal-panel`. The panel is enabled by default. `--no-internal-panel` still disables it. |
+| `fqdup consensus` | This disabled command has been removed. `merge` computes mate consensus and `derep` selects a family representative. Neither produces a family consensus sequence. |
+
+### Results that can change
+
+- `merge` limits how strongly each copy can support a disputed base. Two completely opposing copies block a change. The Q20 cap remains in force.
+- `derep` now smooths recurrence with one half-count per outcome. It keeps the earlier large-library weight separate from the observations.
+- `derep` limits its empirical mask to observed positions. It counts family abundance once when scoring two substitutions and uses the same gap offset even when no substitution model was fitted.
+- `profile` and `split` preserve unresolved library orientation. `extend` retains all bits of long keys and uses the fitted end and strand when retracing an extension.
+- `trim` compares stub counts on matched six-base windows and clips once per end in automatic mode. Manual `--stub3` still clips repeated matches and reports each affected read once. `sort -N` orders long decimal suffixes exactly and preserves ties across runs.
+- `gen` checks its simulation parameters. `view` handles overlapping end windows, missing scores and tied family sizes consistently.
+- `extend` checks the observed bases between an interior anchor and the end before adding sequence.
+- `profile` uses informative sites in each group to calculate the length-bin diagnostics. The sample score used by `split` is unchanged by this correction.
+- `derep` marks roots that cannot be indexed by sequence. `view` omits them from bundle counts and sequence lookups. Older FQCL files lack the flag.
+- `gen` and `view` reject incomplete numeric arguments such as `1e6` for integer counts.
+
+See [What the evidence can tell us](docs/Scientific-decisions.md) for assumptions, controls and remaining uncertainties.
+
 ## [2.3.0] - 2026-12-28
 
 ### Paired reads

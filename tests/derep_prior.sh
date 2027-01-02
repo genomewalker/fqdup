@@ -59,6 +59,24 @@ BEGIN {
 }'
 run base input 4 --damage off --no-revcomp --cluster-format base.fqcl
 counts base 31,4,1,2
+# The two 25-mers differ only at N/A. A singleton must retain ineligibility
+# even though it would otherwise be eligible for a tiny FQCL block.
+"$tool" view -i base.fqcl --bundle --end-k 12 --min-bundle-size 1 --json >bundles.json
+"$tool" view -i base.fqcl --top-members 4 --end-k 12 --json >tops.json
+"$tool" view -i base.fqcl --cluster 2 --json >root.json
+perl -MJSON::PP -0777 -e '
+    sub read_json { open(my $h, "<", shift) or die $!; return decode_json(<$h>) }
+    my $b=read_json("bundles.json")->{data};
+    die unless $b->{unkeyable_roots} == 1;
+    my @ids=sort map { @{$_->{clusters}} } @{$b->{bundles}};
+    die unless "@ids" eq "0 1 3";
+    my $t=read_json("tops.json");
+    die unless $t->{query}{args}{end_k} == 12;
+    my %keys=map { $_->{cluster_id} => $_->{bundle_key} } @{$t->{data}{clusters}};
+    die unless exists $keys{2} && !defined $keys{2} && defined $keys{3};
+    my $root=read_json("root.json")->{data}{cluster};
+    die unless exists $root->{parent_seq} && !defined $root->{parent_seq};
+'
 "$tool" view -i base.fqcl --dump-members |
     awk '$1 != NR-1 || $2 !~ /^fqdup:rep:v1:[0-9a-f]+$/ || length($2)!=45 {bad=1}
          END {exit (bad || NR!=4)}'

@@ -3,7 +3,7 @@
 
 const MONO = "ui-monospace, 'Cascadia Mono', 'Segoe UI Mono', 'Liberation Mono', monospace";
 const TRANSITIONS = new Set(['CT','TC','AG','GA']);
-const DAMAGE_MASK = 5;
+const DAMAGE_MASK = window.FQCL_DATA.end_window;
 
 const COL_HEX = {
   damage:      '#d97757',
@@ -15,7 +15,7 @@ const COL_HEX = {
 };
 const CLASS_ORDER = ['damage','transition','transversion','ins','del','seqerr'];
 const CLASS_LABEL = {
-  damage: 'Damage (C→T/G→A)', transition: 'Transition', transversion: 'Transversion',
+  damage: 'Damage-like (C→T/G→A)', transition: 'Transition', transversion: 'Transversion',
   ins: 'Insertion', del: 'Deletion', seqerr: 'Seq error'
 };
 
@@ -26,6 +26,7 @@ function classifyEdge(e) {
   return 'transversion';
 }
 function termZone(pos, L) {
+  if (pos < DAMAGE_MASK && pos >= L - DAMAGE_MASK) return 'both';
   if (pos < DAMAGE_MASK) return "5'";
   if (pos >= L - DAMAGE_MASK) return "3'";
   return 'int';
@@ -405,7 +406,7 @@ function renderEvidence(cl) {
     histCol.innerHTML = '<div style="font-size:11px;color:var(--ink-faint)">No scored edges.</div>';
   } else {
     const scores = scored.map(e => +e.score);
-    const minS = Math.min(...scores), maxS = Math.max(...scores);
+    const [minS, maxS] = d3.extent(scores);
     const mean = scores.reduce((a, b) => a + b, 0) / scores.length;
     const elW = 300, H = 80, pad = {l: 26, r: 8, t: 6, b: 20};
     const domain = [Math.min(minS - 0.5, -3), Math.max(maxS + 0.5, 3)];
@@ -441,7 +442,7 @@ function renderEvidence(cl) {
       .call(g => g.selectAll('line').attr('stroke', 'var(--line)'));
     svg.append('text').attr('x', (pad.l + elW - pad.r) / 2).attr('y', H)
       .attr('text-anchor', 'middle').attr('font-size', 8).attr('font-family', MONO)
-      .attr('fill', 'var(--ink-faint)').text('LR score');
+      .attr('fill', 'var(--ink-faint)').text('Edge score');
     histCol.appendChild(svg.node());
     const sub = document.createElement('div');
     sub.style.cssText = `font-family:${MONO};font-size:10px;color:var(--ink-muted);margin-top:4px`;
@@ -462,14 +463,18 @@ function renderEvidence(cl) {
   // column 3: terminal zone breakdown
   const statCol2 = document.createElement('div');
   const zones = {"5'": 0, int: 0, "3'": 0};
-  for (const e of allEdges) zones[termZone(e.pos, L)]++;
+  for (const e of allEdges) {
+    const zone = termZone(e.pos, L);
+    if (zone === 'both') { zones["5'"]++; zones["3'"]++; }
+    else zones[zone]++;
+  }
   const dmgEdges = allEdges.filter(e => classifyEdge(e) === 'damage');
   statCol2.innerHTML =
     `<div class="ev-stat"><span>5' edges</span><span>${zones["5'"]}</span></div>` +
     `<div class="ev-stat"><span>3' edges</span><span>${zones["3'"]}</span></div>` +
     `<div class="ev-stat"><span>int edges</span><span>${zones.int}</span></div>` +
-    `<div class="ev-stat" style="margin-top:5px"><span>5' damage</span><span>${dmgEdges.filter(e=>e.pos<DAMAGE_MASK).length}</span></div>` +
-    `<div class="ev-stat"><span>3' damage</span><span>${dmgEdges.filter(e=>e.pos>=L-DAMAGE_MASK).length}</span></div>`;
+    `<div class="ev-stat" style="margin-top:5px"><span>5' damage</span><span>${dmgEdges.filter(e => e.ref === 'C').length}</span></div>` +
+    `<div class="ev-stat"><span>3' damage</span><span>${dmgEdges.filter(e => e.ref === 'G').length}</span></div>`;
   el.appendChild(statCol2);
 }
 
@@ -533,37 +538,22 @@ document.querySelectorAll('.ctrl-group [data-color]').forEach(btn => {
 // ── panel help buttons ────────────────────────────────────────────────────
 const PANEL_HELP = {
   'parent sequence':
-    '<b>Parent sequence</b> — the representative read fqdup kept as the cluster output. ' +
-    'All other reads in this cluster were identified as PCR duplicates or damage variants of this sequence and discarded. ' +
-    'Orange underline = damage position (C→T at 5\' or G→A at 3\'). ' +
-    'Blue = transition. Brown = transversion. Shaded zone = terminal damage mask (fqdup ignores C→T here when deciding absorption).',
+    "The cluster representative. Shading marks the first and last " + DAMAGE_MASK +
+    " bases. These display windows are independent of any fitted damage mask.",
   'damage fingerprint':
-    '<b>Damage fingerprint</b> — each cell is one absorbed read, placed at its mismatch position (x-axis) and ' +
-    'tree depth (y-axis, d0=direct children of root, d1=grandchildren…). ' +
-    'Color = mutation class. Orange clusters near position 0 or the 3\' end = ancient deamination damage. ' +
-    'Blue interior = PCR/sequencing error.',
+    "Cells show substitutions by position and tree depth. Orange marks a terminal pattern consistent with damage. " +
+    "The pattern alone cannot identify its cause.",
   'genealogy tree':
-    '<b>Genealogy tree</b> — the absorption hierarchy for this cluster. ' +
-    'Root (red dot) = the parent sequence. Each child node = a read absorbed as a duplicate. ' +
-    'Link color = reason for absorption (orange=damage, blue=transition PCR error, brown=transversion). ' +
-    'Link width = number of reads represented. ' +
-    'S= label = LR score (log-likelihood ratio; higher = more confident this absorption is a true PCR duplicate). ' +
-    'Click a node to highlight its row in the mutation ledger below.',
+    "Each edge represents a substitution. A path can include intermediate sequences. " +
+    "Color indicates substitution class. S labels a stored finite score.",
   'mutation class':
-    '<b>Mutation class breakdown</b> — proportion of absorbed edges by type across this cluster. ' +
-    'Damage = C→T at 5\' terminal or G→A at 3\' terminal (ancient DNA deamination). ' +
-    'Transition = A↔G or C↔T outside the mask zone (likely PCR/seq error). ' +
-    'Transversion = any other base change.',
+    "Damage-like edges are C→T in the 5′ window or G→A in the 3′ window. Other substitutions are grouped as transitions or transversions.",
   'evidence':
-    '<b>LR score histogram</b> — distribution of log-likelihood ratio scores for all absorbed edges in this cluster. ' +
-    'Score > 0 (orange bars, right of dashed line) = absorption more likely a true PCR duplicate than a real variant. ' +
-    'Score < 0 (blue bars) = weaker evidence. Dashed vertical line = mean. ' +
-    'Right panels: edge counts by mutation class and by terminal zone (5\', interior, 3\').',
+    "The histogram includes only scored edges with finite values. Interpret each score in the units of the model that produced it. " +
+    "A positive log Bayes factor favors the family hypothesis. Posterior odds also depend on prior odds. " +
+    "The vertical lines mark zero and the mean score. End counts include both windows where they overlap. Damage-like counts follow the substitution direction.",
   'mutation ledger':
-    '<b>Mutation ledger</b> — one row per absorbed edge, sorted by position. ' +
-    'Shows: mutation class · position in parent sequence · base change · terminal zone · ' +
-    'LR score (S=) · read count · fraction of cluster. ' +
-    'Click any row to highlight the corresponding node in the genealogy tree above.'
+    "One row per substitution, ordered by position. Read counts refer to the subtree below each edge and can overlap across rows."
 };
 
 function addPanelHelp() {

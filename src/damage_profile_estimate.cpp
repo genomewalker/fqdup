@@ -4,6 +4,7 @@
 // Called by both 'derep' (Pass 0) and 'extend' (Pass 0).
 
 #include "fqdup/damage_profile.hpp"
+#include "fqdup/empirical_damage_mask.hpp"
 #include "fqdup/fastq_common.hpp"
 
 #include "taph/frame_selector_decl.hpp"
@@ -14,7 +15,6 @@
 // taph/sample_damage_profile.hpp is included transitively via damage_profile.hpp
 
 #include <algorithm>
-#include <algorithm>
 #include <exception>
 #include <cmath>
 #include <condition_variable>
@@ -24,8 +24,6 @@
 #include <string>
 #include <thread>
 #include <vector>
-
-static constexpr double MIN_COV_DP = 100.0;
 
 // Pass-state captured by the unified sample/profile pass. The QC path
 // also reads hex3_terminal, hex3_count, and short_read_frac from here.
@@ -229,7 +227,6 @@ static DamageProfile finalize_profile(SamplePassState& s, const std::string& pat
         default:
             mode_3p = Damage3PrimeMode::neutral; break;
     }
-    bool is_ss = (mode_3p == Damage3PrimeMode::ss_ct);
 
     DamageProfile profile;
     profile.d_max_5prime   = d_max_5;
@@ -259,46 +256,7 @@ static DamageProfile finalize_profile(SamplePassState& s, const std::string& pat
     profile.enabled        = (d_max_combined > 0.02 || d_max_5 > 0.02 || d_max_3 > 0.02
                               || deam_profile.damage_validated);
 
-    // Empirical per-position mask from the deamination model'''s normalized frequencies.
-    // DS: max(5' C→T excess, 3' G→A excess) > threshold.
-    // SS: max(5' C→T excess, 3' T/(T+C) excess) > threshold — both ends have C→T.
-    double bg_tc = deam_profile.baseline_t_freq /
-                   (deam_profile.baseline_t_freq + deam_profile.baseline_c_freq + 1e-9);
-    for (int p = 0; p < DamageProfile::MASK_POSITIONS; ++p) {
-        double excess_5 = 0.0, excess_3 = 0.0;
-        if (deam_profile.tc_total_5prime[p] >= MIN_COV_DP)
-            excess_5 = deam_profile.t_freq_5prime[p] - bg_5;
-        // P0-2: neutral mode skips the 3' channel entirely; mask comes from 5' only.
-        if (mode_3p == Damage3PrimeMode::ss_ct) {
-            if (deam_profile.tc_total_3prime[p] >= MIN_COV_DP) {
-                double tc3 = deam_profile.tc_total_3prime[p];
-                double ct3_freq = (tc3 > 0)
-                    ? deam_profile.t_freq_3prime[p] / tc3
-                    : bg_tc;
-                excess_3 = ct3_freq - bg_tc;
-            }
-        } else if (mode_3p == Damage3PrimeMode::ds_ga) {
-            if (deam_profile.ag_total_3prime[p] >= MIN_COV_DP)
-                excess_3 = deam_profile.a_freq_3prime[p] - bg_3;
-        }
-        profile.mask_pos[p] = (excess_5 > mask_threshold) || (excess_3 > mask_threshold);
-    }
-
-    // Fill short gaps in the empirical damage mask (≤1 position) to handle
-    // sampling noise creating non-contiguous masks.
-    {
-        constexpr int MAX_GAP = 1;
-        int last_p = -1;
-        for (int p = 0; p < DamageProfile::MASK_POSITIONS; ++p) {
-            if (profile.mask_pos[p]) {
-                if (last_p >= 0 && (p - last_p - 1) <= MAX_GAP) {
-                    for (int g = last_p + 1; g < p; ++g)
-                        profile.mask_pos[g] = true;
-                }
-                last_p = p;
-            }
-        }
-    }
+    fqdup::set_empirical_mask(profile, deam_profile);
 
     std::string sample_note = (max_reads > 0 && record_pos > max_reads)
         ? " [sampled " + std::to_string(max_reads) + " reads]" : "";

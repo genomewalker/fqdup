@@ -15,6 +15,20 @@ reject() {
     grep -Fq -- "$expected" err || { cat err >&2; exit 1; }
     test ! -s out && test ! -e results
 }
+reject "unknown subcommand 'consensus'" consensus -o results
+reject "Unexpected argument" sort --fast -o results
+reject "Unexpected argument: --b1-kappa-min" derep --b1-kappa-min 0 -o results
+reject "Unexpected argument: --b1-cs-min-total" derep --b1-cs-min-total 2 -o results
+reject "Unexpected argument: --no-b1-damage-adjust" derep --no-b1-damage-adjust -o results
+reject "Unexpected argument: --split-model" derep --split-model empirical -o results
+"$tool" --help-advanced >help 2>&1
+if grep -Eq '^ +consensus ' help; then exit 1; fi
+"$tool" sort --help-advanced >help
+grep -q -- '--natural' help
+if grep -q -- '--fast' help; then exit 1; fi
+"$tool" split --help-advanced >help
+if grep -q -- '--split-model' help; then exit 1; fi
+reject "unknown option '--split-model'" split --split-model empirical
 reject '-1 R1' merge left right -o results
 reject '-1 R1' merge -1 left right -o results
 reject '-1 R1' merge -- left right

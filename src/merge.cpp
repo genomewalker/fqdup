@@ -206,7 +206,7 @@ static const std::array<uint8_t, 256> BASE2BIT = []() {
 }();
 
 static void pack_2bit(const char* seq, int L, uint8_t* out) {
-    int n_bytes = (L + 3) / 4;
+    const auto n_bytes = (static_cast<size_t>(L) + 3) / 4;
     std::memset(out, 0, n_bytes);
     for (int i = 0; i < L; ++i)
         out[i / 4] |= (uint8_t)(BASE2BIT[(uint8_t)seq[i]] << (2 * (i % 4)));
@@ -262,7 +262,7 @@ static void mismatch_prefix(const uint8_t* pa, const uint8_t* pb,
 
 // ============================================================================
 // Find best overlap: scan ov in [min_ov, L] for largest ov where mm[ov]/ov
-// ≤ max_mm_rate. Stops early once 3+ consecutive positions exceed 2×threshold.
+// ≤ max_mm_rate. After the first match, stop at four consecutive failures.
 // Returns -1 if not found.
 // ============================================================================
 
@@ -959,9 +959,10 @@ static DetectedParams detect_merge_params(
     std::string rc2_seq, rc2_qual;
 
     for (auto& pr : scan_buf) {
-        int L1 = (int)pr.r1.seq.size();
-        int L2 = (int)pr.r2.seq.size();
-        if (L1 < min_ov || L2 < min_ov || L1 > MAX_READ_LEN || L2 > MAX_READ_LEN) continue;
+        if (pr.r1.seq.size() > MAX_READ_LEN || pr.r2.seq.size() > MAX_READ_LEN) continue;
+        int L1 = static_cast<int>(pr.r1.seq.size());
+        int L2 = static_cast<int>(pr.r2.seq.size());
+        if (L1 < min_ov || L2 < min_ov) continue;
 
         rc_record(pr.r2, rc2_seq, rc2_qual);
         int L = std::min(L1, L2);
@@ -1783,8 +1784,7 @@ static void usage() {
         "  --adapter1 SEQ     R1 adapter sequence (Illumina P7 RC)\n"
         "  --adapter2 SEQ     R2 adapter sequence (Illumina P7)\n"
         "  --adapter-fasta F  FASTA with adapter pairs (odd=R1, even=R2); multiple pairs supported\n"
-        "  --no-internal-panel  Disable built-in aDNA construct read-through trimming (default: ON;\n"
-        "                       --internal-panel kept as a no-op for back-compat)\n\n"
+        "  --no-internal-panel  Disable the built-in read-through panel (enabled by default)\n\n"
         "Performance:\n"
         "  --library-type ds|ss  Override auto-detected library type (default: auto-detect;\n"
         "                     declared type is written into --subst-binary for profile/derep to inherit)\n"
@@ -1873,7 +1873,6 @@ int merge_main(int argc, char** argv) {
         else if (a == "--adapter1"         && i+1 < argc) opts.adapter1       = argv[++i];
         else if (a == "--adapter2"         && i+1 < argc) opts.adapter2       = argv[++i];
         else if (a == "--adapter-fasta"    && i+1 < argc) adapter_fasta       = argv[++i];
-        else if (a == "--internal-panel")                 opts.use_internal_panel = true;   // no-op back-compat (now default)
         else if (a == "--no-internal-panel")              opts.use_internal_panel = false;
         else if (a == "--clip-r1-5p"       && i+1 < argc) opts.clip_5p         = std::stoi(argv[++i]);
         else if (a == "--poly-g")                         opts.poly_g_min_run = 10;
@@ -1946,8 +1945,7 @@ int merge_main(int argc, char** argv) {
         for (const auto& t : det.tech_seqs) opts.tech_seqs.push_back(revcomp(t));
         // Internal aDNA construct panel (protocol constants; Ellesmere supp §4.3.2 / Kapp 2021 /
         // Illumina TruSeq): extra R1-side read-through constructs tried in phase-0-extra. Replicates
-        // the published fastp --adapter_fasta panel. Gated OFF by default (--internal-panel);
-        // validated 3'-terminus-neutral before enabling.
+        // the fastp panel unless the user supplies an adapter file or disables the panel.
         if (opts.use_internal_panel && opts.extra_adapters1.empty()) {
             opts.extra_adapters1 = {
                 "AGATCGGAAGAGCACACGTCTGAACTCCAGTCAC",   // Illumina universal read-through

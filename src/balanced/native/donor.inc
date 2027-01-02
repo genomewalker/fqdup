@@ -1,4 +1,4 @@
-struct SourceSpan{uint64_t offset; uint16_t bytes;uint16_t span=0;uint32_t sum=0;};
+struct SourceSpan{uint64_t offset; uint16_t bytes;uint16_t span=0;};
 struct DonorLocation{SourceSpan mate[2];};
 struct KeyRow{uint64_t key=0; bool eligible=false; DonorLocation loc{};};
 constexpr uint64_t window=131072,invalid_ord=UINT64_MAX;
@@ -30,13 +30,13 @@ constexpr uint16_t no_row=UINT16_MAX;
 struct FamilyBatch{
  struct Row {
   uint64_t key=0;
-  uint32_t offset[2]{},sum=0,group=0;
+  uint32_t offset[2]{},group=0;
   uint16_t bytes[2]{},span=0,next=no_row;
   bool active=false,possible=false,two_possible=false;
  };
  uint64_t base[2]{};
  DonorLocation location(const Row& r) const {
-  return {{{base[0]+r.offset[0],r.bytes[0],r.span,r.sum},{base[1]+r.offset[1],r.bytes[1]}}};
+  return {{{base[0]+r.offset[0],r.bytes[0],r.span},{base[1]+r.offset[1],r.bytes[1]}}};
  }
  array<Row,chunk> rows;
  array<uint16_t,4096> first;
@@ -73,7 +73,7 @@ struct FamilyBatch{
    if(off>UINT32_MAX)fail("family batch offset overflow");
    r.offset[m]=static_cast<uint32_t>(off);r.bytes[m]=src.bytes;
   }
-  r.sum=k.loc.mate[0].sum;r.span=k.loc.mate[0].span;
+  r.span=k.loc.mate[0].span;
   auto h=r.group&4095;r.next=first[h];first[h]=static_cast<uint16_t>(i);
  }
 };
@@ -203,37 +203,4 @@ void family_correct(string& output,size_t start,int mate,const Record& src,size_
   if(trace){static mutex ml;lock_guard g(ml);cerr<<src.id<<" "<<mate<<" "<<i<<" "<<old<<" "<<alt<<" "<<support<<"\n";}
  }
 
-}
-void audit_direct(const Tables& tables,size_t ordinal,const FamilyBatch::Row& key,const Record& x,View a2,const int* fd,string& output,size_t begin,size_t& changed){
- if(!key.possible)return;
- array<DonorLocation,32> refs;size_t count=find_donors(tables,ordinal,key.key,refs);if(!count)return;
- const auto n=key.span;if(!n)fail("direct missing end");
- unsigned potential=0;
- for(size_t k=0;k<count;k++){
-  const auto& d=refs[k].mate[0];if(d.span!=n)continue;
-  if(d.sum==key.sum)return;
-  ++potential;
- }
- if(potential<3)return;
- vector<SavedDonor> ds[2];
- for(int m=0;m<2;m++)if(!load_family(ds[m],count,refs.data(),m+1,fd[m],x.id))return;
- constexpr View dna="ACGT",rc="TGCA";
- size_t pos=View::npos;char alt=0;unsigned support=0;
- for(size_t k=0;k<count;k++){
-  const auto &d=ds[0][k].rec,&e=ds[1][k].rec;
-  if(d.id!=e.id)fail("direct donor ID mismatch");
-  if(d.seq.find("AGATCGGAAGAG")!=n||d.seq.find("AGATCGGAAGAG",n+1)!=View::npos||
-     e.seq.find(a2.substr(0,12))!=n||e.seq.find(a2.substr(0,12),n+1)!=View::npos)continue;
-  size_t diff=View::npos;bool duplex=true,multiple=false;
-  for(size_t i=0;i<n;i++){
-   auto z=dna.find(e.seq[n-1-i]);if(z==View::npos||d.seq[i]!=rc[z]){duplex=false;break;}
-   if(d.seq[i]!=x.seq[i]){if(diff!=View::npos)multiple=true;diff=i;}
-  }
-  if(!duplex)continue;
-  if(multiple||diff==View::npos)return;
-  if(d.qual[diff]<63||e.qual[n-1-diff]<63)continue;
-  if(support&&(pos!=diff||alt!=d.seq[diff]))return;
-  pos=diff;alt=d.seq[diff];++support;
- }
- if(support>=3){size_t start=output.find('\n',begin)+1;if(output[start+pos]!=x.seq[pos])fail("direct row offset");output[start+pos]=alt;changed=pos;static const bool trace=getenv("PROPOSAL_TRACE")!=nullptr;if(!trace)return;static mutex ml;lock_guard g(ml);cerr<<x.id<<" "<<pos<<" "<<n<<" "<<x.seq[pos]<<" "<<alt<<" "<<support<<" "<<x.seq.substr(0,n)<<"\n";}
 }

@@ -45,8 +45,12 @@ falls back to the original endpoints. The [method](wiki/Merge-algorithm.md)
 explains the overlap odds, the trimming score and the shared error budget.
 
 **Consensus and deduplication.** `merge` keeps one record per merged pair.
-It can use other copies to revise a base even when both mates agree on a
-short insert. [Deduplication](wiki/Derep.md) then selects a representative
+The final copy vote can change a base that both mates support. Without
+molecule labels it only considers [transversions that pass additional
+checks](wiki/Merge-algorithm.md#when-both-mates-support-the-original-base).
+The file `alleles.tsv` records both calls so you can recover the observed
+base and quality. Use `--preserve-alleles` when a single copy may matter.
+[Deduplication](wiki/Derep.md) then selects a representative
 from each retained sequence family. A family can contain more than one
 original molecule, especially at targets enriched by capture.
 
@@ -80,51 +84,30 @@ fqdup derep -i reads.sorted.fq.gz -o reads.deduped.fq.gz \
 
 ## Installation
 
-If you have the built package, keep its entire `bin/` directory together
-and add it to your `PATH`. Run `fqdup merge --check` before using it.
+The default build targets Linux `x86-64-v3`. The packaged merger needs
+AVX2, POPCNT, the glibc loader, Bash, Perl, awk, grep and GNU core utilities.
+Check the machine where you will run the analysis.
 
-The default build packages the precompiled Linux x86-64 merger with
-the CLI. It needs AVX2, POPCNT, the glibc loader, Bash, Perl, awk and
-GNU core utilities. The [installation guide](wiki/Installation.md)
-lists the build dependencies.
+On Ubuntu or Debian with CMake 3.15 or later and a C++17 compiler, run
 
 ```bash
-cmake -S . -B build -DFETCHCONTENT_SOURCE_DIR_LIBTAPH=/path/to/libtaph
+sudo apt-get install git cmake g++ zlib1g-dev libzstd-dev libxxhash-dev
+git clone --branch v3.0.0 --depth 1 https://github.com/genomewalker/fqdup.git
+cd fqdup
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DFQDUP_ALLOW_REMOTE_LIBTAPH=ON
 cmake --build build --target fqdup -j 4
 cmake --install build --component fqdup --prefix "$HOME/.local"
-"$HOME/.local/bin/fqdup" merge --check
+export PATH="$HOME/.local/bin:$PATH"
+fqdup --version
+fqdup merge --check
 ```
 
-Replace `/path/to/libtaph` with a clean checkout at the revision in
-[`LIBTAPH_PIN`](LIBTAPH_PIN), or use `-DFQDUP_ALLOW_REMOTE_LIBTAPH=ON`
-instead of the local path. `cmake --install` requires CMake 3.15 or later.
-CMake verifies `vendor/fqdup-balanced-named.tar.gz` before extraction.
-The compatibility build (`-DFQDUP_BALANCED_ENDS=OFF`) uses a different
-merger and command line.
-
-These instructions require CMake 3.15+, a C++17 compiler, zlib, xxHash and the pinned libtaph checkout.
-
-```bash
-# Ubuntu/Debian
-sudo apt-get install cmake g++ zlib1g-dev libxxhash-dev
-
-# RHEL/Rocky
-sudo yum install cmake gcc-c++ zlib-devel xxhash-devel
-
-# conda
-conda install cmake cxx-compiler zlib xxhash
-```
-
-**Optional:** jemalloc (better memory return to OS; auto-detected, no flag needed).
-
-Verify:
-
-```bash
-bash tests/smoke.sh "$PWD/build/fqdup"
-# → OK: fqdup smoke test passed
-```
-
-> Pass the binary as an absolute path, the test script changes directory internally.
+CMake fetches the revision in [`LIBTAPH_PIN`](LIBTAPH_PIN) and verifies
+the packaged merger before extraction. Keep the installed `bin/` directory
+together. The [installation guide](wiki/Installation.md) covers local
+libtaph checkouts, other Linux distributions, conda and optional libraries.
+Building with `-DFQDUP_BALANCED_ENDS=OFF` selects a different merger with
+a different command line.
 
 ---
 
@@ -144,14 +127,21 @@ for standard or shortened R2.
 | Option | Purpose |
 |---|---|
 | `-1`, `--read1` and `-2`, `--read2` | Synchronized FASTQ files from one library |
-| `-o`, `--output`, `--output-dir` | New directory for four uncompressed FASTQs |
+| `-o`, `--output`, `--output-dir` | New directory for four uncompressed FASTQs and `alleles.tsv` |
 | `--adapter2 DNA` | Supply a known R2 adapter in read orientation |
 | `--scratch-dir DIR` | Use an existing local directory for temporary storage |
+| `--preserve-alleles` | Keep calls supported by both mates even with molecule labels |
+| `--copy-consensus` | Allow other copies to override both mates without requiring molecule labels |
 | `--derep-evidence` | Save mate support in `evidence.bin` for guarded deduplication |
 | `--debug` | Add `outcomes.jsonl` and stage timings without changing the FASTQs |
 
 `merged.fq` contains one record per accepted join. `r1.fq` and `r2.fq`
 stay synchronized. `orphan.fq` contains surviving single mates.
+`alleles.tsv` lists each proposed change that conflicts with both mates in
+the final copy correction. To recover the original calls and qualities,
+keep the table together with the unmodified `merged.fq`. See
+[Recover disputed calls](wiki/Merge.md#recover-disputed-calls).
+
 Run `fqdup merge --version` to record the merger build or
 `fqdup merge --help-advanced` for its assumptions. The
 [merge guide](wiki/Merge.md) covers adapter sequences, scratch space,
@@ -212,13 +202,13 @@ Outputs:
   --damage-summary FILE      Write the taph DamageSummary sidecar (.tdmg) for
                              DART --library-profile (v3 carries pi_damaged_point)
   --damage-json-out FILE     Write a scalar damage model for `fqdup split --damage-json`
-  --model-bin-out FILE       Write a full split model for `fqdup split --model-bin`
+  --model-bin-out FILE       Save the sample fit and diagnostic bins for `split --model-bin`
   --html FILE                Write interactive damage report as self-contained HTML
 ```
 
 Apply the same length limits when comparing profiles. Both mates must pass the
-length filter. Files with unequal mate counts fail before export. Adapter
-sampling no longer sets the length bins. For a large input, the profiler
+length filter. Files with unequal mate counts fail before export. Length bins
+use the read lengths measured during profiling. For a large input, the profiler
 can reopen a regular file or temporarily spool a stream. An unavailable
 damaged-fraction estimate is reported as null.
 
@@ -261,8 +251,10 @@ call — downstream `fqdup derep` treats `unknown` as DS for masking purposes.
 
 ### `fqdup trim`
 
-Detect and remove 5′/3′ adapter stub remnants from collapsed FASTQ. Run after
-`fqdup profile` reports adapter stubs at > ~0.5% of reads, before `fqdup extend`.
+Use `trim` on merged reads when the preparation and the terminal sequence
+suggest residual adapter. Check the [paired end and interior counts](wiki/Trim.md)
+before clipping. If you will use `derep --evidence`, keep the merged FASTQ
+unchanged so that each record still matches the evidence file.
 
 ```
 fqdup trim -i INPUT -o OUTPUT [options]
@@ -279,13 +271,13 @@ Options:
   --stub3 SEQ      Force 3' stub hexamer (skip auto-detection)
 ```
 
-Single-pass: the scan window is buffered in memory and replayed directly into
-the parallel clip pipeline — no second decompression pass. 5′ stubs are clipped
-once (first 6 bp); 3′ stubs are clipped iteratively until no match remains.
-Reports the fraction of reads clipped at each end.
+fqdup buffers the scan window so each record is decompressed once.
+Automatic detection clips at most one word per end. Manual `--stub3` also
+removes tandem matches. Each read counts once per clipped end.
 
-**DS libraries only.** SS libraries (CircLigase-based prep) have no P5 adapter
-at the 5′ end of reads; `fqdup trim` is a no-op on such data.
+The automatic screen targets double-stranded libraries. It cannot
+establish library preparation from a short enriched word. A fragment
+boundary or damage pattern can also enrich a word at a terminus.
 
 #### Raw single-end mode (`--single-end`)
 
@@ -369,7 +361,7 @@ fqdup extend -i INPUT -o OUTPUT [options]
   -o FILE                Output extended FASTQ
 
   -k N                   k-mer size (default: 17, max: 31)
-  --min-count N          Minimum edge support to include a k-mer (default: 2)
+  --min-count N          Minimum edge support, 1 to 255 (default: 2)
   --max-extend N         Maximum bases added per side (default: 100)
   --threads N            Worker threads (default: all CPU cores)
   --min-qual N           Exclude bases below this Phred quality (default: 20)
@@ -394,12 +386,14 @@ fqdup sort -i INPUT -o OUTPUT --max-memory SIZE [options]
 
   -i FILE            Input FASTQ (.gz supported)
   -o FILE            Output sorted FASTQ
-  --max-memory SIZE  Memory budget (e.g. 64G, 16G)
+  --max-memory SIZE  Chunk budget (e.g. 64G, 16G)
   -p THREADS         Sort threads (default: all cores)
   -t DIR             Temp directory for chunk files (default: .)
   -N                 Natural sort order (numeric read-ID suffixes)
-  --fast             Uncompressed chunk intermediates (uses more disk space)
 ```
+
+Temporary chunks use plain FASTQ. A `.gz` suffix compresses the final output.
+See [Sort](wiki/Sort.md) for memory use and the order of tied records.
 
 ### `fqdup derep`
 
@@ -477,42 +471,27 @@ deduplication does not support damage masking.
   --damage-clip-pass MODE   off | report (default) | refit
 ```
 
-If both `d_max_5` and `d_max_3` are below 0.02 after estimation, damage is
-treated as negligible and standard exact hashing is used, no user intervention
-required.
+The automatic damage profile is enabled if an end amplitude or the combined
+amplitude exceeds 0.02, or if the damage fit passes its validation check.
+Masking depends on the [observed excess at each position](wiki/Damage-Aware-Deduplication.md).
+A fitted tail alone cannot justify masking an unobserved position.
 
 #### Damaged/undamaged split output (optional)
 
-Route each deduplicated read to a separate file based on its per-read
-damaged/non-damaged LLR score. Useful for contamination estimation, variant calling
-on damaged reads only, or downstream library comparisons.
+Use the legacy split outputs to partition dereplicated reads by a
+damage score. A read below the threshold can still be ancient.
 
 ```bash
-fqdup derep -i sorted.fq.gz \
-    --min-length 30 \
-    --out-damaged   ancient.fq.gz \
-    --out-undamaged modern.fq.gz \
-    --damage collapse           # damage fit required for split scoring
+fqdup derep -i sorted.fq.gz --min-length 30 --damage collapse \
+    --out-damaged high-score.fq.gz --out-undamaged low-score.fq.gz
 ```
 
-`-o` is optional when both `--out-damaged` and `--out-undamaged` are provided.
-
-```
-  --out-damaged FILE    Write LLR-classified ancient reads to FILE
-  --out-undamaged FILE  Write LLR-classified modern reads to FILE
-  --split-threshold F   LLR decision boundary (default: 0.0)
-  --split-model MODE    auto (default) | bulk | empirical
-                          auto      — per-bin empirical if d_max > 0.01, else bulk
-                          bulk      — bulk exponential only, no extra file pass
-                          empirical — force per-bin scan regardless of damage level
-```
-
-`auto` runs a stripped length-stratified scan after the damage fit, building
-empirical per-bin C→T curves via mixture unmixing. Uses precomputed additive
-classifier coefficients (no transcendentals in the read loop) and 4 worker
-threads. Falls back to the free bulk exponential model on undamaged samples.
-See [wiki/Derep](wiki/Derep.md#damagedundamaged-split) for the LLR formula and
-per-mode performance numbers.
+You can omit `-o` when both outputs are named. `derep` uses the libtaph
+sample score. The
+[effective threshold](wiki/Derep.md#split-score) can differ from
+`--split-threshold` when the library supplies an estimate of damage
+prevalence. To retain an explicit unresolved category, use `fqdup split`
+with an output directory after deduplication.
 
 #### PCR error correction: Phase 3 (default: on)
 
@@ -522,58 +501,42 @@ per-mode performance numbers.
 
   --no-error-correct           Disable Phase 3
   --error-correct              Explicitly enable (already default)
-  --errcor-min-parent    INT   Min count to index as parent (default: 3)
-  --errcor-snp-threshold FLOAT SNP veto: sig/parent_count threshold (default: 0.20)
-  --errcor-snp-min-count INT   SNP veto: min absolute sig_count (default: 1)
-  --errcor-bucket-cap    INT   Max pair-key bucket size (default: 0 = unlimited)
-  --errcor-empirical           Empirical posterior-odds model (default: on)
-  --errcor-legacy-veto         Revert to pre-T5.8 count-ratio veto
-  --errcor-max-h2-count INT    Max child count eligible for H=2 absorption (default: 2)
-  --errcor-singleton-qual-min INT  Block absorption when mismatch Phred ≥ N (default: 25)
+  --errcor-empirical           Score sequence recurrence and base qualities (default)
+  --errcor-legacy-veto         Use the earlier alternate-count rule
+  --errcor-snp-threshold FLOAT Dispersion cutoff and legacy fraction threshold (default: 0.20)
+  --errcor-snp-min-count INT   Count threshold (default: 1, empirical floor: 2)
+  --errcor-bucket-cap INT      Limit pair-key buckets (default: 0, unlimited)
   --protect-transversions      Protect A↔T / C↔G (Channels H/G) from absorption (default: off)
-  --errcor-rescue-indels       Syncmer-indexed indel rescue, ed≤2 (default: off)
+  --errcor-rescue-indels       Recover pure gaps, incompatible with --cluster-format (default: off)
 
   PCR model (for D_eff log estimate only, does not affect absorption):
   --pcr-cycles      INT   Number of PCR cycles
   --pcr-efficiency  FLOAT Amplification efficiency per cycle, 0–1 (default: 1.0)
-  --pcr-error-rate  FLOAT Sub/base/doubling, Q5: 5.3e-7 (default),
-                          Phusion: 3.9e-6, Taq: 1.5e-4
+  --pcr-error-rate  FLOAT Substitutions per base per doubling (default: 5.3e-7)
 ```
+
+The [recurrence score](wiki/PCR-Error-Correction.md#decision-score)
+uses each disputed base quality and counts parent and child abundance
+once. A score of zero keeps groups separate. A positive score still has
+to pass the quality and recurrence checks. The score has no calibrated
+interpretation as the probability of a PCR error.
 
 ### `fqdup split`
 
-Classify reads as damaged or undamaged **without deduplication**. Runs damage
-profile estimation (Pass 0) and an optional length-stratified scan, then streams
-the input once. Input does **not** need to be sorted. Useful for splitting
-already-deduplicated reads or as a fast pre-filter before `fqdup derep`.
+To reproduce the profile preview, give both commands the same merged,
+deduplicated reads and the same library preparation if known.
 
+```bash
+fqdup profile -i dedup.fq.gz -o preview
+fqdup split -i dedup.fq.gz -o separated
 ```
-fqdup split -i INPUT [options]
 
-Required:
-  -i FILE                 Input FASTQ (raw or .gz); does not need to be sorted
-
-Outputs (at least one required):
-  --out-damaged  FILE     Write damaged reads here
-  --out-undamaged FILE    Write undamaged reads here
-
-Options:
-  --library-type STR      ds | ss | auto (default: auto)
-  --split-model STR       auto (default) | bulk | empirical
-                            auto      — fitted classifier without an extra bin scan
-                            bulk      — bulk exponential model only
-                            empirical — always run length-stratified LSD scan
-  --split-threshold F     LLR threshold for damaged call (default: 0.0)
-  --min-length N          Drop reads shorter than N bp before classify (default: 16; 0 = off)
-  --max-length N          Drop reads longer than N bp before classify (default: off)
-  --model-bin FILE        Reuse full split model from `fqdup profile --model-bin-out`
-                            (zero estimation: no Pass-0, no LSD scan); digest-validated
-  --damage-json FILE      Reuse scalar model from `fqdup profile --damage-json-out`
-                            (no bin scan in auto mode); digest-validated
-  --allow-model-mismatch  Permit a model whose input digest differs (off by default)
-  --damage-deam-sample N  Max reads for Pass 0 damage scan (default: 5000000; 0=all)
-  -p N                    Threads (default: all available, capped at 16 for I/O)
-```
+Check `separated/report.json` and keep all three outputs. In particular,
+include `unresolved.fq.gz` in the denominator when reporting the fraction
+selected from the input. See [the split tutorial](wiki/Split.md) for
+selection rules and examples. Naming output files individually selects
+the legacy classifier, which can disagree with the preview. Run
+`fqdup split --help-advanced` for those options.
 
 ### `fqdup view`
 
@@ -622,14 +585,6 @@ fqdup gen -o OUTPUT [options]
   --q-score N                      Constant Phred quality (default: 40)
 ```
 
-### `fqdup consensus` — currently disabled
-
-Designed to emit a per-cluster consensus FASTQ from a `.fqcl` cluster
-genealogy (lineage-collapsed Bayesian posterior per parent position, with
-damage-zone handling and per-cluster QC flags). Not runnable in this build:
-`main.cpp` routes `consensus` to a stub that prints "temporarily disabled
-(WIP refactor, task #20)" and exits 2.
-
 ---
 
 ## Output formats
@@ -674,6 +629,11 @@ original representatives. To inspect the final genealogy, use
 ---
 
 ## Algorithm summary
+
+The [worked examples](docs/Scientific-decisions.md) explain how the
+program scores a proposed change, which quantities come from the reads
+and which thresholds the developers chose. It quantifies the trade-off
+between correcting copied errors and retaining private alleles.
 
 - [Merge](wiki/Merge-algorithm.md) tests overlap placements before trimming.
   Accepted overlaps yield one consensus. Pairs that remain separate undergo

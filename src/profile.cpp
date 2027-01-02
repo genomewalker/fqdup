@@ -90,7 +90,7 @@ static int profile_with_type(int argc, char** argv, taph::SampleDamageProfile::L
     o.n_threads = static_cast<int>(std::thread::hardware_concurrency());
     if (o.n_threads < 1) o.n_threads = 1;
     std::string damage_json_out;   // scalar damage model for `split --damage-json`
-    std::string model_bin_out;     // full split model for `split --model-bin`
+    std::string model_bin_out;     // sample model and optional bin diagnostics
 
     for (int i = 1; i < argc; ++i) {
         std::string arg(argv[i]);
@@ -205,9 +205,21 @@ static int profile_with_type(int argc, char** argv, taph::SampleDamageProfile::L
     };
     // Damage-model export for `fqdup split`: split loads these instead of re-deriving them.
     auto export_model = [&](const taph::ProfileModelExportInput& in) -> int {
-        if (detected) *detected = in.library_type;
+        using Type = taph::SampleDamageProfile::LibraryType;
+        // The zero-read finalizer returns before applying even an explicit
+        // preparation. Its default DS value carries no evidence.
+        const bool empty_fit = !in.paired_mode && o.subst_in_paths.empty() && in.reads_scanned == 0;
+        const auto library = empty_fit ? o.forced_lib : in.library_type;
+        if (empty_fit) {
+            std::cout << "No reads entered the bulk fit. Disregard default library and damage values above.\n";
+        } else {
+            if (in.auto_evaluable)
+                std::cout << "Library p_* values are relative model weights. They do not establish the lab protocol.\n";
+            std::cout << "Bulk d_max measures terminal signal amplitude. "
+                         "It cannot determine the damaged read fraction on its own.\n";
+        }
+        if (detected) *detected = library;
         if (decision) {
-            using Type = taph::SampleDamageProfile::LibraryType;
             decision->preliminary_call = in.auto_type == Type::DOUBLE_STRANDED ? "ds" :
                                   in.auto_type == Type::SINGLE_STRANDED ? "ss" : "unknown";
             decision->evaluable = in.auto_evaluable;
@@ -223,26 +235,38 @@ static int profile_with_type(int argc, char** argv, taph::SampleDamageProfile::L
                          "cannot export in paired mode.\n";
             return 1;
         }
+        // libtaph's export maps every non-SS call to DS. Preserve the same
+        // unknown channel as direct estimation, including on model replay.
+        auto bulk = in.bulk_dp;
+        bulk.ss_mode = library == Type::SINGLE_STRANDED;
+        bulk.mode_3prime = bulk.ss_mode ? Damage3PrimeMode::ss_ct :
+                           library == Type::DOUBLE_STRANDED ? Damage3PrimeMode::ds_ga : Damage3PrimeMode::neutral;
+        if (library == Type::UNKNOWN)
+            std::cout << "Unknown preparation. The exported split model will abstain.\n";
+        else if (!empty_fit)
+            std::cout << "When eligible, the amplitude ratio pi_point sets a split prior or a low-abundance rank quota. "
+                         "The profile verdict reports a separate co-occurrence estimate.\n";
         const std::string in_digest = fqdup_model_io::compute_input_digest(in.in_path);
         if (!damage_json_out.empty()) {
-            if (!fqdup_model_io::write_damage_model_json(in.bulk_dp, damage_json_out, in.reads_scanned, in_digest)) {
+            if (!fqdup_model_io::write_damage_model_json(bulk, damage_json_out, in.reads_scanned, in_digest)) {
                 std::cerr << "Error: cannot write model: " << damage_json_out << "\n";
                 return 1;
             }
             std::cout << "Damage model (JSON): " << damage_json_out << "\n";
         }
         if (!model_bin_out.empty()) {
-            // Build the scorer the SAME way `split` does, so the binary IS what split would compute.
-            LengthStratifiedDamageProfile sm_lsd = estimate_damage_split_model(
-                in.in_path, in.bulk_dp, in.merged_lsd_hist.empty() ? nullptr : &in.merged_lsd_hist,
-                std::min(4, o.n_threads), o.min_length, o.max_length);
-            DamageSplitModel sm = DamageSplitModel::build(sm_lsd, in.bulk_dp);
+            DamageSplitModel sm;
+            sm.fallback = bulk;
+            if (!empty_fit && library != Type::UNKNOWN)
+                sm = estimate_damage_split_model(
+                    in.in_path, bulk, in.merged_lsd_hist.empty() ? nullptr : &in.merged_lsd_hist,
+                    std::min(4, o.n_threads), o.min_length, o.max_length);
             if (!fqdup_model_io::write_split_model_bin(sm, model_bin_out, in.reads_scanned, in_digest)) {
                 std::cerr << "Error: cannot write model: " << model_bin_out << "\n";
                 return 1;
             }
             std::cout << "Split model (binary): " << model_bin_out
-                      << " (" << sm.bins.size() << " bins)\n";
+                      << " (" << sm.bins.size() << " diagnostic bins, sample-level scoring)\n";
         }
         return 0;
     };
@@ -404,6 +428,7 @@ int simple_profile_split(bool split, int argc, char** argv) try {
                 throw std::runtime_error("Could not score double-stranded reads");
         } else if (type == "ss") {
             result.ss_blocked = decision.depleted;
+            std::cout << "SS selection fits a separate sample model on the original reads.\n";
             std::vector<std::string> args{"split","-i",input,"-p",threads,"--library-type","ss"};
             if (split) args.insert(args.end(), {"--out-damaged", selected, "--out-undamaged", rest,
                                                 "--out-unresolved", unknown});

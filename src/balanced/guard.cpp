@@ -31,7 +31,8 @@ void check(bool v,const char* s){if(!v)throw runtime_error(s);}
 // No inference from read names, endpoints, raw UMIs, or repeated letters.
 struct Link {
  string id;
- int q=-1;
+ static constexpr int absent=-1, invalid=-2;
+ int q=absent;
  bool operator==(const Link&) const = default;
 };
 Link parse_link(string_view h){
@@ -42,15 +43,15 @@ Link parse_link(string_view h){
   h.remove_prefix(p+1);p=h.find_first_of(" \t");
   auto f=h.substr(0,p);
   if(!f.starts_with("FQL:"))continue;
-  if(hit.q!=-1||!f.starts_with(prefix))return {};
+  if(hit.q!=Link::absent||!f.starts_with(prefix))return {string{},Link::invalid};
   f.remove_prefix(prefix.size());
   auto c=f.find(':');
-  if(c==f.npos||c==0||c>64)return {};
+  if(c==f.npos||c==0||c>64)return {string{},Link::invalid};
   auto id=f.substr(0,c),z=f.substr(c+1);
   if(id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")!=id.npos||
-     z.empty()||z.size()>2||z.find_first_not_of("0123456789")!=z.npos)return {};
+     z.empty()||z.size()>2||z.find_first_not_of("0123456789")!=z.npos)return {string{},Link::invalid};
   int q=0;for(char x:z)q=10*q+x-'0';
-  if(q>60)return {};
+  if(q>60)return {string{},Link::invalid};
   hit={string(id),q};
  }
  return hit;
@@ -177,17 +178,25 @@ bool observe(Mates& pair,const File& f,const File& g,L x,L y,U n,U j,char s,char
  double a0=likelihood(s),a1=likelihood(d),m=max(a0,a1);
  p={a0/m,a1/m};return true;
 }
-double integrate(const Obs* rows,U n,U flip){
- double p[130]={1};
- for(U i=0;i<n;i++){
-   double a=rows[i][flip],b=rows[i][!flip];
-   for(int k=i+1;k>=0;k--){
-     double q=p[k]*(299+i-k)/(300.+i)*a;
-     if(k)q+=p[k-1]*k/(300.+i)*b;
-     p[k]=q;
-   }
- }
- return accumulate(p,p+n+1,0.);
+// Bounded influence at one disputed site. The Q20 edit budget is a
+// design choice. It does not estimate a mutation rate or a genealogy.
+constexpr unsigned edit_error_denominator = 100;
+constexpr double alt_weight = 1.0 / (3 * edit_error_denominator);
+constexpr double edit_odds = edit_error_denominator - 1;
+constexpr char edited_quality = 33 + 20;
+static_assert(edit_error_denominator == 100 && edited_quality == '5');
+
+bool supports_edit(const Obs* rows, U n) {
+    // observe() max-normalizes the two likelihoods within each pair.
+    // A fully conflicting observation limits support to alt_weight.
+    // Two such observations cannot pass, regardless of donor count.
+    double keep = 1.0, change = 1.0;
+    for (U i = 0; i < n; ++i) {
+        const auto [s, d] = rows[i];
+        keep   *= (1 - alt_weight) * s + alt_weight * d;
+        change *= (1 - alt_weight) * d + alt_weight * s;
+    }
+    return change >= edit_odds * (keep + alt_weight * alt_weight);
 }
 bool repeated(const string& s){
  int n=s.size();if(n<2||s.find_first_not_of("ACGT")!=s.npos)return true;
@@ -249,8 +258,137 @@ inline Slot read_slot(int fd,U i){
     return v;
 }
 
-struct Patch{L pos;U n,j;char before,after;bool witness;};
-struct Bucket{U kept=0,reduced=0;int fd=-1;L rows=0;size_t bytes=0;vector<Patch> edits;L censored=0;};
+// For a labelled vote require a calibrated assertion for every pair.
+// A missing or malformed field must never masquerade as an unlabelled vote.
+// Round each bound up to the resolution of the best allowed label (Q60).
+// Integer summation makes the strict boundary independent of donor order.
+struct Membership {
+ static constexpr L scale=1000000;
+ string id;
+ L risk=0;
+ bool unlabelled=true;
+ void add(const Mates& pair){
+  // Continue tracking label presence even after the risk sum saturates.
+  unlabelled &= pair.a.link.q==Link::absent && pair.b.link.q==Link::absent;
+  if(risk>=scale/edit_error_denominator)return;
+  const auto& a=pair.a.link;
+  if(a.id.empty() || a!=pair.b.link || (!id.empty() && id!=a.id)){
+   risk=scale;
+   return;
+  }
+  if(id.empty())id=a.id;
+  static const auto units=[]{
+   array<L,61> v{};
+   for(int q=0;q<=60;++q)v[q]=L(ceil(pow(10.,(60-q)/10.)));
+   return v;
+  }();
+  risk+=units[a.q];
+ }
+ bool trusted() const {return !id.empty() && risk<scale/edit_error_denominator;}
+};
+
+struct Patch {
+ L pos;
+ U n,j;
+ char before,after;
+ bool witness;
+ char left_q=0,right_q=0;  // FASTQ bytes, both zero unless both mates called before
+ U donors=0;
+ bool linked=false, stable=false;
+};
+
+// A single cycle artifact must not turn a clone into two witnesses.
+// Compare insert measurements outside the disputed calls. The set of
+// variable cycles is independent of which voter we compare against.
+struct Donors {
+ string reference;
+ U first_cycle=UINT32_MAX;
+ double weakest=0;
+ bool diverse=false;
+
+ void add(const Mates& p,U n,U j,const Obs& v){
+  weakest=max(weakest,v[0]); // 1 if tied or opposed
+  if(diverse || weakest==1)return;
+  if(reference.empty()){
+   reference.reserve(4*n);
+   for(auto* r:{&p.a,&p.b}){
+    reference.append(r->seq,0,n);
+    reference.append(r->q,0,n);
+   }
+   return;
+  }
+  for(U i=0;i<n;++i){
+   const bool a=i!=j && (p.a.seq[i]!=reference[i] || p.a.q[i]!=reference[n+i]);
+   const bool b=i!=n-1-j && (p.b.seq[i]!=reference[2*n+i] || p.b.q[i]!=reference[3*n+i]);
+   if(!a && !b)continue;
+   if(first_cycle==UINT32_MAX)first_cycle=i;
+   else if(i!=first_cycle){diverse=true;break;}
+  }
+ }
+
+ bool stable(Obs query) const {
+  if(!diverse || weakest>=1)return false;
+  // All voters favour the proposed base, so y=1 and x<=weakest.
+  // Lower-bound D and upper-bound K for ANY two of those voters.
+  const double a=1-alt_weight;
+  const double k=a*query[0]+alt_weight*query[1];
+  const double d=a*query[1]+alt_weight*query[0];
+  const double upper=a*weakest+alt_weight;
+  return d*a*a >= edit_odds*(k*upper*upper+alt_weight*alt_weight);
+ }
+};
+
+bool transversion(char a,char b){
+ auto purine=[](char base){return base=='A'||base=='G';};
+ return purine(a)!=purine(b);
+}
+
+// Only the sparse, contested calls need a name. The byte address is
+// authoritative even for duplicate names or headers with comments.
+string merged_id(const File& merged,L pos){
+ check(pos>=2,"missing merged header");
+ L end=pos-1,begin=end;
+ while(begin){
+  size_t n=min<L>(begin,255);
+  auto chunk=merged.seq(begin-n,n);
+  auto nl=chunk.rfind('\n');
+  begin-=n;
+  if(nl!=string::npos){begin+=nl+1;break;}
+ }
+ string header(end-begin,char{});
+ check(!header.empty() && merged.read(header.data(),header.size(),begin)==header.size() &&
+       header.front()=='@',"merged allele header");
+ string_view name(header);
+ name.remove_prefix(1);
+ return string(name.substr(0,name.find_first_of(" \t\r")));
+}
+constexpr U max_donors=128;
+struct Bucket{U kept=0,reduced=0;int fd=-1;L rows=0;size_t bytes=0;vector<Patch> edits;L censored=0;
+ L sum_squares=0;
+ // Depth d counts donors, excluding the disputed singleton. The last
+ // bin includes every signature with more than max_donors copies.
+ array<L,max_donors+2> copies_by_depth{};
+ array<U,max_donors+1> proposals{};
+ U accepted_depth=0;
+
+ void select_unlabelled(){
+  if(!sum_squares)return;
+  using Wide=unsigned __int128;
+  // Largest integer m with 100*m*sum_squares < rows^2.
+  L room=(Wide(rows)*rows-1)/(Wide(edit_error_denominator)*sum_squares);
+  L deeper=accumulate(copies_by_depth.begin(),copies_by_depth.end(),L{});
+  for(U d=2;d<=max_donors;++d){
+   deeper-=copies_by_depth[d];
+   // A row at multiplicity c can have d other matches only if c>d.
+   // Every deeper approval also spends one unit of this allowance.
+   // room is the least remaining slack over all bounds seen so far.
+   room=min(room,deeper ? (deeper-1)/edit_error_denominator : L{});
+   if(proposals[d]>room)break;
+   room-=proposals[d];
+   accepted_depth=d;
+  }
+ }
+};
 Bucket bucket[256];
 struct Window{
  const File &f; L start=0,end=0;char buf[65536];
@@ -404,11 +542,23 @@ void resolve(U n,const File& merged,const File& extra,const File& left,const Fil
  Delta changes[2];changes[0].build(n/2);changes[1].build(n-n/2);
  // Traverse the distinct keys, with one query per singleton. When
  // one half has a large bucket, enumerate the substitution deltas.
+ b.sum_squares=b.rows;
  for(U h=2*cap;h<3*cap;h++)for(U root=heads[h];root;root=r[root-1].full){
    const U i=root-1;
-   if(r[i].duplicate)continue;
-   Slot q{};string s,donor;
-   bool witness=false,veto=false;U j=0,k=0,unique_key=0;Obs evidence[129];Member anchor;
+   if(r[i].duplicate){
+    // Screen discards only singletons. A hash collision can only
+    // lower the effective count. All donor matches still use bytes.
+    L copies=1;
+    for(U id=r[i].duplicate;id;id=r[id-1].duplicate)++copies;
+    b.sum_squares+=copies*(copies-1);
+    b.copies_by_depth[min<L>(copies,max_donors+1)]+=copies;
+    continue;
+   }
+   Slot q{};string s,donor;char q1=0,q2=0;
+   Membership membership;
+   Donors donors;
+   bool complete=true;
+   bool witness=false,veto=false;U j=0,k=0,unique_key=0;Obs evidence[max_donors+1];Member anchor;
    auto examine=[&](U t,U key){
     U u=key-1;
     if(!changes[1-t].has(r[u].h[1-t]^r[i].h[1-t]))return;
@@ -427,13 +577,28 @@ void resolve(U n,const File& merged,const File& extra,const File& left,const Fil
        donor=d;j=z;
        if(!r[u].duplicate)unique_key=key;
        if(!observe(at(i).mates,left,right,q.x,q.y,n,j,s[j],d[j],evidence[0],true,witness,anchor)){veto=true;return;}
+       // Save the two observations before donor lookup can evict the query.
+       const auto& pair=at(i).mates;
+       if(pair.a.seq[j]==s[j] && rc(pair.b.seq[n-1-j])==s[j]){
+        q1=pair.a.q[j];q2=pair.b.q[n-1-j];
+        membership.add(pair);
+       }
        k=1;
      }else if(d!=donor){veto=true;return;}
      Obs p;
      if(observe(at(id-1).mates,left,right,w.x,w.y,n,j,s[j],d[j],p,false,witness,anchor)){
-      if(k>128){veto=true;return;}
+      if(k>max_donors){veto=true;return;}
       evidence[k++]=p;
-     }else if(witness){veto=true;return;}
+      if(q1){
+       const auto& pair=at(id-1).mates;
+       membership.add(pair);
+       if(complete && membership.unlabelled && transversion(s[j],donor[j]))
+        donors.add(pair,n,j,p);
+      }
+     }else{
+      complete=false;
+      if(witness){veto=true;return;}
+     }
     }
    };
    for(U t=0;t<2&&!veto;t++){
@@ -453,7 +618,7 @@ void resolve(U n,const File& merged,const File& extra,const File& left,const Fil
    }
    if(veto||k<2||(k==2&&!unique_key)||!eligible(s)||!eligible(donor))continue;
    sort(evidence+1,evidence+k);
-   if(integrate(evidence,k,1)/(integrate(evidence,k,0)+1e-5)>=99&&!repeated(donor)&&!repeated(s))
+   if(supports_edit(evidence,k)&&!repeated(donor)&&!repeated(s))
    {
     // When just two observations support a decision, demand a reciprocal
     // isolated pair. Likelihood, never order, selects which one to change.
@@ -487,7 +652,9 @@ void resolve(U n,const File& merged,const File& extra,const File& left,const Fil
      }
      if(veto)continue;
     }
-    b.edits.push_back({q.pos,n,j,s[j],donor[j],witness});
+    const bool stable=q1 && complete && membership.unlabelled && donors.stable(evidence[0]);
+    if(stable)++b.proposals[k-1];
+    b.edits.push_back({q.pos,n,j,s[j],donor[j],witness,q1,q2,k-1,membership.trusted(),stable});
    }
 
  }
@@ -501,7 +668,9 @@ template<class Work>void pool(U jobs,Work f){
 struct Slice{string file;compact_anchor::Mark a,b;};
 #include "fused.hpp"
 int main(int argc,char**argv)try{
-  check(argc==5,"arguments");init();
+ const bool preserve=argc==6 && string_view(argv[5])=="--preserve-alleles";
+ const bool consensus=argc==6 && string_view(argv[5])=="--copy-consensus";
+ check(argc==5||preserve||consensus,"arguments");init();
  const L pairs=stoull(argv[4]);
  for(U i=2;i<=255;i++){
    log_cut[i]=log(1e-5/(max<L>(2,pairs)-1)/(1+3*i));
@@ -585,17 +754,49 @@ mutex lock;condition_variable changed;L available=permits;
    cerr<<"half_screen total="<<total<<" retained="<<used<<" fallback_buckets="<<dense<<"\n";
  }
  L changes=0,over=0,tied=0;
+ auto original_quality=[&](const Patch& e){
+  char q;
+  check(merged.read(&q,1,e.pos+e.j+e.n+3)==1&&q>=33&&q<=126,"quality original");
+  return q;
+ };
+ auto apply=[&](const Patch& e,char q){
+  L off=e.pos+e.j;
+  merged.patch(off,e.before,e.after);
+  if(q>edited_quality)merged.patch(off+e.n+3,q,edited_quality);
+  changes++;tied+=e.witness;
+ };
+ vector<const Patch*> disputed;
  for(U n=2;n<256;n++){
   auto& b=bucket[n];over+=b.censored;
+  if(!preserve && !consensus)b.select_unlabelled();
   for(const auto&e:b.edits){
-   L off=e.pos+e.j;
-   char q;check(merged.read(&q,1,off+e.n+3)==1&&q>=33&&q<=126,"quality original");
-   merged.patch(off,e.before,e.after);
-   if(q>53)merged.patch(off+e.n+3,q,char(53));
-   changes++;tied+=e.witness;
+   if(e.left_q)disputed.push_back(&e);
+   else apply(e,original_quality(e));
   }
   check(!close(b.fd),"bucket close");
  }
+ // All votes are frozen. A retained singleton cannot affect another vote.
+ // The late journal only covers non-read-through pairs with a disagreement.
+ sort(disputed.begin(),disputed.end(),[](auto a,auto b){return a->pos<b->pos;});
+ ofstream records;
+ records.exceptions(ios::failbit|ios::badbit);
+ records.open(dir+"/final/alleles.tsv");
+ records<<"sequence_offset\tread_id\tlength\tposition\tobserved\tobserved_q\tproposed\tproposed_q\tr1_q\tr2_q\tdonors\taction\n";
+ L previous=0;
+ for(auto ptr:disputed){
+  const auto& e=*ptr;
+  check(e.pos>previous,"duplicate allele offset");
+  previous=e.pos;
+  const auto q=original_quality(e);
+  const bool bounded=e.stable && e.donors<=bucket[e.n].accepted_depth;
+  const bool retain=preserve || (!consensus && !e.linked && !bounded);
+  records<<e.pos<<'\t'<<merged_id(merged,e.pos)<<'\t'<<e.n<<'\t'<<e.j+1<<'\t'
+         <<e.before<<'\t'<<q-33<<'\t'<<e.after<<'\t'<<min(q,edited_quality)-33<<'\t'
+         <<e.left_q-33<<'\t'<<e.right_q-33<<'\t'<<e.donors<<'\t'
+         <<(retain?"retained":"applied")<<'\n';
+  if(!retain)apply(e,q);
+ }
+ records.close();
  // After every family and external witness vote. Only staging bytes change.
  ifstream actions(out+"/late.m",ios::binary);
  check(bool(actions),"late merged journal");
@@ -607,13 +808,13 @@ mutex lock;condition_variable changed;L available=permits;
    check(merged.read(&c,1,p)==1&&merged.read(&q,1,p+item.span+3)==1&&q>=33&&q<=126,"protected merged site");
    if(c==item.base||c=='N')continue;
    merged.patch(p,c,item.base);
-   const char cap=min({q,item.q1,item.q2,char(53)});
+   const char cap=min({q,item.q1,item.q2,edited_quality});
    if(q!=cap)merged.patch(p+item.span+3,q,cap);
    ++restored;
  }
  check(actions.eof()&&!actions.bad()&&actions.gcount()==0,"late merged extent");
  check(!close(merged.fd),"merged close");merged.fd=-1;
  cerr<<"raw_agreement merged="<<restored<<"\n";
- cerr<<"copy_guard rows="<<count<<" index_bytes="<<count*stride()<<" tied="<<tied<<" edits="<<changes<<" oversized="<<large<<" high_count="<<over<<" index="<<middle-start<<" group="<<reduce-middle<<" patch="<<now()-reduce<<"\n";
+ cerr<<"copy_guard rows="<<count<<" index_bytes="<<count*stride()<<" tied="<<tied<<" concordant="<<disputed.size()<<" edits="<<changes<<" oversized="<<large<<" high_count="<<over<<" index="<<middle-start<<" group="<<reduce-middle<<" patch="<<now()-reduce<<"\n";
  return 0;
 }catch(const exception& e){cerr<<"copy guard failed: "<<e.what()<<"\n";return 1;}

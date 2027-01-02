@@ -8,7 +8,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
 ln -s "$tool" 'fqdup link'
 './fqdup link' merge --check
-"$tool" merge --version | grep -q 'balanced-ends fdffacffdcebf36f'
+"$tool" merge --version | grep -q 'balanced-ends 0dcc24c3782147a0'
 left=AGTTCGTACCTAGGATCGTGACCTATTTGTCAGTACCAAGTGCTACTCCTAACGAGACCG
 right=$(printf %s "$left" | rev | tr ACGT TGCA)
 record(){
@@ -53,7 +53,7 @@ test ! -e partial
 test -z "$(ls -A 'local tmp')"
 test -z "$(find . -maxdepth 1 -name '.fqdup-publish.*' -print -quit)"
 mkdir fixture
-engine="$(dirname "$tool")/fqdup-balanced-fdffacffdcebf36f"
+engine="$(dirname "$tool")/fqdup-balanced-0dcc24c3782147a0"
 cp "$engine/balanced_scratch.sh" fixture/
 cat >fixture/fqdup <<'END'
 #!/bin/bash

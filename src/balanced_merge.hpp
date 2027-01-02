@@ -30,6 +30,9 @@ inline int balanced_merge(int argc, char** argv) {
                "      --output-dir DIR  Alias for --output\n\n"
                "Options\n"
                "      --adapter2 DNA    Supply a known R2 adapter (at least 12 A/C/G/T bases)\n"
+               "      --preserve-alleles  Keep all calls both mates support in the final vote\n"
+               "      --copy-consensus    Use the copy score alone in the final vote\n"
+               "                          Default limits unlabelled overrides to stable transversions\n"
                "      --derep-evidence  Write evidence.bin for guarded derep of merged.fq\n"
                "      --debug            Write outcomes.jsonl and print stage timings\n"
                "      --scratch-dir DIR  Use local temporary storage, then publish to the output directory\n"
@@ -39,7 +42,8 @@ inline int balanced_merge(int argc, char** argv) {
                "      --help-advanced   Show adapter and trimming assumptions\n\n"
                "Use one library of four-line Phred+33 FASTQ (uppercase ACGTN, Unix line endings).\n"
                "Plain or gzip input. Allow space for decompressed inputs in scratch or beside the output.\n"
-               "Outputs are merged.fq, r1.fq, r2.fq and orphan.fq.\n\n"
+               "Outputs are merged.fq, r1.fq, r2.fq, orphan.fq and alleles.tsv.\n"
+               "alleles.tsv records proposed copy edits that contradict both mates.\n\n"
                "Example\n  fqdup merge -1 R1.fq.gz -2 R2.fq.gz -o new_library\n";
         if (option == "--help-advanced")
             out << "\nBalanced Ends assumes standard R1. The first 2,048 pairs distinguish standard\n"

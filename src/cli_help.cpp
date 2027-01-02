@@ -44,44 +44,9 @@ static void advanced_help(std::ostream& out, std::string_view cmd) {
         h.row("    --debug-stages", "Report intermediate stages");
         h.row("    --repair-shadow", "Collect repair diagnostics");
         h.row("    --legacy-merge", "Use the earlier merger. See --legacy-merge --help.");
-    } else if (cmd == "trim") {
-        h.row("    --scan-reads N", "Collapsed reads to scan (default: 1000000, 0 for all)");
-        h.row("    --stub5 DNA", "Specify the 5' stub on collapsed reads");
-        h.row("    --stub3 DNA", "Specify the 3' stub on collapsed reads");
-        h.section("Raw single-end reads");
-        out << "  Supply --single-end and --min-length. Omit stub and scan options.\n"
-               "  Use 1 to 64 threads. Exact adapter matches can also trim biological motifs.\n";
-        h.row("    --clip5 N", "Remove a fixed number of bases from the 5' end");
-        h.row("    --clip3 N", "Remove a fixed number of bases from the 3' end");
-        h.row("    --adapter5 DNA", "Specify a 5' adapter");
-        h.row("    --adapter3 DNA", "Specify a 3' adapter");
-        h.row("    --adapter-min-overlap N", "Minimum matching bases, required with an adapter");
-        h.row("    --quality-trim MODE", "none (default) or ends");
-        h.row("    --min-phred N", "Quality cutoff from 0 to 93, required with ends");
-        h.row("    --report FILE", "Write trimming statistics");
     } else if (cmd == "sort") {
-        h.row("-N, --natural", "Sort numeric suffixes by value");
+        out << "  Temporary chunks are plain FASTQ. A .gz suffix compresses the final output.\n";
         out << "  Use the same ordering for originals and extensions.\n";
-    } else if (cmd == "extend") {
-        h.row("    --no-damage", "Skip damage estimation and masking");
-        h.row("    --mask-5 N", "Override the 5' mask length. Also supply --mask-3.");
-        h.row("    --mask-3 N", "Override the 3' mask length. Also supply --mask-5.");
-        h.row("    --mask-threshold F", "Excess damage threshold (default: 0.05)");
-        h.row("    --damage-sample N", "Reads for estimation (default: 1000000, 0 for all)");
-        h.row("    --no-damage-qc", "Skip adapter and hexamer diagnostics");
-        h.row("    --damage-qc-scan-reads N", "Reads to inspect (default: 1000000, 0 for all)");
-        h.row("    --damage-clip-pass MODE", "off, report (default) or refit");
-        h.row("    --min-qual N", "Minimum base quality (default: 20)");
-        h.row("    --bbhash", "Use a lower-memory index");
-    } else if (cmd == "view") {
-        h.row("    --staircase N", "Show mismatches for cluster N");
-        h.row("    --bundle", "Group clusters by terminal k-mers");
-        h.row("    --end-k N", "Terminal k-mer length (default: 16)");
-        h.row("    --bundle-staircase HEX", "Show mismatches across a bundle");
-        h.row("    --min-bundle-size N", "Smallest bundle to show (default: 2)");
-        h.row("    --top-edges N", "Rank clusters by edge count");
-        h.row("    --dump-members", "Write membership as TSV or JSON Lines with --json");
-        h.row("    --member-of FILE", "Match FASTQ sequences exactly. Unmatched reads get -1.");
     } else if (cmd == "profile") {
         out << "  Paired QC and custom exports run without a split preview. Omit -o.\n";
         h.row("-1, --read1 FILE", "First mates for paired QC");
@@ -109,7 +74,6 @@ static void advanced_help(std::ostream& out, std::string_view cmd) {
         h.row("    --out-undamaged FILE", "Write reads classified as undamaged");
         h.row("    --out-unresolved FILE", "Write eligible reads when the fit abstains");
         h.row("    --unresolved-as-undamaged", "Send abstentions to --out-undamaged");
-        h.row("    --split-model MODEL", "auto (default), bulk or empirical");
         h.row("    --split-threshold F", "Log-odds threshold (default: 0)");
         h.row("    --min-length N", "Minimum length (default: 16, 0 disables)");
         h.row("    --max-length N", "Maximum length (default: no limit)");
@@ -132,15 +96,11 @@ static void advanced_help(std::ostream& out, std::string_view cmd) {
         h.row("    --damage-deam-sample N", "Sample reads to fit damage (default: 5000000, 0 for all)");
         h.row("    --out-damaged FILE", "Legacy log-odds split, damaged output");
         h.row("    --out-undamaged FILE", "Legacy log-odds split, undamaged output");
-        h.row("    --split-model MODE", "Sample LLR (auto, bulk and empirical use the same score)");
         h.row("    --split-threshold F", "Legacy log-odds threshold (default: 0)");
         h.row("    --errcor-rescue-indels", "Recover pure gaps only, incompatible with --cluster-format");
         h.section("Error correction");
-        h.row("    --errcor-empirical", "Use empirical posterior odds (default)");
+        h.row("    --errcor-empirical", "Use the recurrence score (default)");
         h.row("    --errcor-legacy-veto", "Use the earlier SNP protection rule");
-        h.row("    --no-b1-damage-adjust", "Protect transitions throughout the read");
-        h.row("    --b1-kappa-min F", "Minimum interior transition ratio (default: 2)");
-        h.row("    --b1-cs-min-total N", "Minimum child reads for cross-strand protection");
         h.row("    --errcor-snp-threshold F", "Protect variants above this frequency (default: 0.20)");
         h.row("    --errcor-snp-min-count N", "Minimum absolute variant count");
         h.row("    --errcor-snp-cutoff N", "Low coverage cutoff (default: 10)");
@@ -161,8 +121,8 @@ static void advanced_help(std::ostream& out, std::string_view cmd) {
         h.row("    --rescue-topk N", "Maximum candidate parents per child");
         h.row("    --rescue-bundle-hot N", "Skip bundles at or above this occupancy");
         h.row("    --rescue-hash-hot N", "Skip posting lists at or above this length");
-        h.row("    --rescue-alpha-ins F", "Log-odds penalty per insertion");
-        h.row("    --rescue-alpha-del F", "Log-odds penalty per deletion");
+        h.row("    --rescue-alpha-ins F", "Score penalty per insertion");
+        h.row("    --rescue-alpha-del F", "Score penalty per deletion");
         h.row("    --rescue-mask-bonus F", "Bonus for an indel in a damage mask");
         h.section("Damage model and PCR");
         h.row("    --damage-dmax F", "Terminal amplitude with --damage collapse");
@@ -186,7 +146,6 @@ void command_help(std::ostream& out, std::string_view cmd, bool advanced) {
     const bool qc = cmd == "profile";
     const bool split = cmd == "split";
     const bool dir = cmd == "merge" || qc || split;
-    const bool view = cmd == "view";
     const char* input = "Input FASTQ, plain or gzip (required)";
     const char* output = "Output FASTQ (required)";
     const char* threads = "Worker threads (default: automatic)";
@@ -201,10 +160,6 @@ void command_help(std::ostream& out, std::string_view cmd, bool advanced) {
         threads = "Worker threads (default: 1)";
         result = "merged.fq, r1.fq, r2.fq, orphan.fq and outcomes.jsonl by default.";
         example = "merge -1 R1.fq.gz -2 R2.fq.gz -o merged";
-    } else if (cmd == "trim") {
-        description = "Remove residual adapter stubs from collapsed reads.";
-        result = "One FASTQ containing the reads that pass the length filters.";
-        example = "trim -i merged.fq.gz -o trimmed.fq.gz --min-length 30";
     } else if (cmd == "sort") {
         syntax = "-i FILE -o FILE --max-memory SIZE";
         description = "Sort FASTQ records by read ID before deduplication.";
@@ -215,12 +170,6 @@ void command_help(std::ostream& out, std::string_view cmd, bool advanced) {
         input = "FASTQ sorted by read ID (required)";
         result = "Original read representatives. Extension bases are never written to the output.";
         example = "derep -i sorted.fq.gz -o dedup.fq.gz";
-    } else if (cmd == "extend") {
-        description = "Extend merged reads to identify duplicates with different trimmed ends.";
-        input = "Merged FASTQ (required)";
-        threads = "Worker threads (default: 1)";
-        result = "Extended sequences for matching. Retain the original reads for analysis.";
-        example = "extend -i merged.fq.gz -o extended.fq.gz";
     } else if (qc || split) {
         syntax = "-i READS.fq[.gz]";
         description = qc ? "Check library quality and preview how split will group the reads."
@@ -233,13 +182,6 @@ void command_help(std::ostream& out, std::string_view cmd, bool advanced) {
                     : "selected.fq.gz, remainder.fq.gz, unresolved.fq.gz and report.json.";
         example = qc ? "profile -i reads.fq.gz\n  fqdup profile -i reads.fq.gz -o sample.qc"
                      : "split -i reads.fq.gz -o sample.split";
-    } else if (view) {
-        syntax = "-i FILE.fqcl";
-        description = "Inspect cluster membership and duplicate relationships.";
-        input = "Cluster file from derep (required)";
-        output = "Write an HTML report (alias: --html)";
-        result = "A summary on standard output by default. Use -o for an HTML report.";
-        example = "view -i clusters.fqcl -o clusters.html";
     }
     std::string invocation(cmd);
     out << "Usage: fqdup " << invocation << ' ' << syntax << " [options]\n\n" << description << '\n';
@@ -251,8 +193,8 @@ void command_help(std::ostream& out, std::string_view cmd, bool advanced) {
     h.row(dir ? "-o, --output DIR" : "-o, --output FILE", output);
     if (dir) h.row("    --output-dir DIR", "Alias for --output");
     h.section("Options");
-    if (cmd == "sort") h.row("    --max-memory SIZE", "Memory limit, for example 8G (required)");
-    if (!view) h.row("-p, --threads N", threads);
+    if (cmd == "sort") h.row("    --max-memory SIZE", "Chunk budget in MiB or with K/M/G/T, e.g. 8G (required)");
+    h.row("-p, --threads N", threads);
     if (qc || split)
         h.row("    --preserve-ends", "Keep input ends during profiling (automatic for intact FQT merged reads)");
     if (qc || split) {
@@ -260,23 +202,15 @@ void command_help(std::ostream& out, std::string_view cmd, bool advanced) {
         h.row("    --witness-fastq FILE", "Same-library merged reads for --joint-split. Places supported unresolved reads in recovered.fq.gz on split.");
         h.row("    --ss-overlap", "Experimental merged SS evidence. Requires --library-type ss. Preserves ends.");
     }
-    if (qc || split || cmd == "extend" || cmd == "derep")
+    if (qc || split || cmd == "derep")
         h.row("    --library-type TYPE", "auto (default), ds or ss");
     if (cmd == "merge") {
         h.row("    --library-type TYPE", "ds (double-stranded) or ss (single-stranded)");
         h.row("    --adapter1 DNA", "Adapter sequence for first mates");
         h.row("    --adapter2 DNA", "Adapter sequence for second mates");
-    } else if (cmd == "trim") {
-        h.row("    --single-end", "Trim raw single-end reads. Requires --min-length.");
-        h.row("    --min-length N", "Minimum retained bases (default for collapsed reads: 15)");
-        h.row("    --max-length N", "Maximum retained bases (default: no limit)");
     } else if (cmd == "sort") {
         h.row("-t, --temp-dir DIR", "Temporary directory (default: current directory)");
-        h.row("    --fast", "Use uncompressed temporary files");
-    } else if (cmd == "extend") {
-        h.row("-k, --kmer-size N", "Odd k-mer length from 5 to 31 (default: 17)");
-        h.row("    --min-count N", "Minimum edge support (default: 2)");
-        h.row("    --max-extend N", "Maximum added bases per end (default: 100)");
+        h.row("-N, --natural", "Sort numeric suffixes by value");
     } else if (cmd == "derep") {
         h.row("    --extend", "Build extensions for grouping before deduplication");
         h.row("-e, --extended FILE", "Use existing extensions with matching IDs and order. Do not supply R2 reads.");
@@ -286,12 +220,9 @@ void command_help(std::ostream& out, std::string_view cmd, bool advanced) {
         h.row("    --family-model MODE", "standard (default without mates), guarded (with mates), auto, capture or oriented");
         h.row("    --evidence FILE", "Use evidence.bin from merge --derep-evidence with its original merged.fq");
         h.row("    --mate1 FILE --mate2 FILE", "Raw mates for full ungapped inserts, all three files sorted by ID");
+        h.row("    --pair-links FILE", "Report unmerged candidates as TSV, oriented with both raw mates");
         h.row("    --capture-evidence FILE", "Report local allele support as TSV (capture only)");
         h.row("    --cluster-format FILE", "Write substitution genealogy and counts for replay");
-    } else if (view) {
-        h.row("    --cluster N", "Show the tree for one cluster");
-        h.row("    --top-members N", "Show the largest N clusters by member count");
-        h.row("    --json", "Write the selected summary as JSON");
     }
     h.row("-h, --help", "Show options and examples");
     h.row("    --help-advanced", "Show additional controls");
@@ -309,8 +240,6 @@ void command_help(std::ostream& out, std::string_view cmd, bool advanced) {
         out << "  fqdup derep -i sorted.fq.gz -o dedup.fq.gz --extend\n"
                "  fqdup derep -i sorted.fq.gz -o dedup.fq.gz --extended extended.fq.gz\n";
     if (advanced && qc) out << "  fqdup profile -1 R1.fq.gz -2 R2.fq.gz --html paired.html\n";
-    if (advanced && cmd == "trim")
-        out << "  fqdup trim --single-end -i raw.fq.gz -o trimmed.fq.gz --min-length 30\n";
 }
 
 } // namespace fqdup

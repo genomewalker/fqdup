@@ -20,9 +20,7 @@ jobs:
             cmake build-essential \
             zlib1g-dev libzstd-dev libxxhash-dev libhts-dev
 
-      # No FetchContent cache: libtaph is fetched at GIT_TAG main (a floating ref), and
-      # caching build/_deps across runs would rebuild fqdup against a stale libtaph. CI
-      # fetches it fresh each run so it always tests the current libtaph.
+      # Fetch the exact source revisions declared in CMakeLists.txt and LIBTAPH_PIN.
 
       - name: Configure
         run: |

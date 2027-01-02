@@ -5,13 +5,12 @@ inline __m256i reverse_bytes(__m256i input){
  return _mm256_permute2x128_si256(_mm256_shuffle_epi8(input,indices),
                                    _mm256_shuffle_epi8(input,indices),1);
 }
-size_t certify_span(const Record& x,const Record& y,View a2,uint32_t& sum){
- sum=0;
+size_t certify_span(const Record& x,const Record& y,View a2){
  constexpr View a1="AGATCGGAAGAG";
  auto n=unique_marker12(x.seq,a1);
  if(n==View::npos||n<11||unique_marker12(y.seq,a2)!=n)return View::npos;
  static const auto comp=[](){std::array<char,256> t{};t['A']='T';t['C']='G';t['G']='C';t['T']='A';return t;}();
- size_t i=0;auto sums=_mm256_setzero_si256();
+ size_t i=0;
  const auto ascii=_mm256_broadcastsi128_si256(_mm_setr_epi8(0,'A',0,'C','T',0,0,'G',0,0,0,0,0,0,0,0));
  const auto pairs=_mm256_broadcastsi128_si256(_mm_setr_epi8(0,'T',0,'G','A',0,0,'C',0,0,0,0,0,0,0,0));
  for(;i+32<=n;i+=32){
@@ -21,11 +20,8 @@ size_t certify_span(const Record& x,const Record& y,View a2,uint32_t& sum){
   auto canonical=_mm256_shuffle_epi8(ascii,idx),other=_mm256_shuffle_epi8(pairs,idx);
   auto valid=_mm256_and_si256(_mm256_cmpgt_epi8(other,_mm256_setzero_si256()),_mm256_cmpeq_epi8(canonical,v));
   if(_mm256_movemask_epi8(_mm256_and_si256(valid,_mm256_cmpeq_epi8(u,other)))!=-1)return View::npos;
-  sums=_mm256_add_epi64(sums,_mm256_sad_epu8(u,_mm256_setzero_si256()));
  }
- alignas(32) uint64_t lanes[4];_mm256_store_si256(reinterpret_cast<__m256i*>(lanes),sums);
- sum=uint32_t(lanes[0]+lanes[1]+lanes[2]+lanes[3]);
- for(;i<n;++i){char c=comp[(unsigned char)y.seq[n-1-i]];if(!c||x.seq[i]!=c)return View::npos;sum+=static_cast<unsigned char>(x.seq[i]);}
+ for(;i<n;++i){char c=comp[(unsigned char)y.seq[n-1-i]];if(!c||x.seq[i]!=c)return View::npos;}
  return n;
 }
 template<class Evidence> bool render(const Record& x,const Record& y,size_t n,std::string& fq,std::string& js,Evidence& ev){

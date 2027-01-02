@@ -219,18 +219,22 @@ int main(int argc,char** argv){
    thread_local vector<size_t> spans;spans.clear();input.clear();
    for(size_t j=0;j<a.rows;j++){
     const char* xp=p;const char* yp=q;const size_t number=order*chunk+j+1;auto u=indexed_record(a,j,p,1,number),v=indexed_record(b,j,q,2,number);if(u.id!=v.id)input_guard::error(2,number,"The mate IDs differ. Check the file order and pairing.");
-    input.emplace_back(u,v);KeyRow key;uint32_t sum=0;auto span=certify_span(u,v,a2.substr(0,12),sum);spans.push_back(span);
+    input.emplace_back(u,v);KeyRow key;auto span=certify_span(u,v,a2.substr(0,12));spans.push_back(span);
     if(p-xp<=4096&&q-yp<=4096&&donor_key(u,v,a2,span,key.key)){
       key.eligible=true;key.loc={{{a.address(j),uint16_t(p-xp)},{b.address(j),uint16_t(q-yp)}}};
     }
-    if(key.eligible&&span!=View::npos){key.loc.mate[0].span=static_cast<uint16_t>(span);key.loc.mate[0].sum=sum;}
+    if(key.eligible&&span!=View::npos){key.loc.mate[0].span=static_cast<uint16_t>(span);}
     table->put(j,key);
    }
    record(1);auto snapshot=earlier.publish(table);record(2);
    EvidenceBlock evidence;evidence.family=table;local_evidence=&evidence;
    for(auto& channel:output)channel.clear();
    for(size_t j=0;j<a.rows;j++){auto& [u,v]=input[j];
-    focal_rescued=false;const size_t o1=output[2].size(),o2=output[3].size();const size_t start=output[0].size();bool agreed=render(u,v,spans[j],output[0],output[1],evidence);if(agreed){++nout;size_t changed=View::npos;audit_direct(snapshot,order*chunk+j,table->rows[j],u,a2,donor_fd,output[0],start,changed);}
+    focal_rescued=false;
+    const size_t o1=output[2].size(),o2=output[3].size(),start=output[0].size();
+    const bool agreed=render(u,v,spans[j],output[0],output[1],evidence);
+    // Only the final guard may revise concordant calls.
+    if(agreed)++nout;
     else {fallback(u,v,aligner,merger,a2,output,donor_fd,snapshot,table->rows[j],order*chunk+j);}
     uint64_t k1=0,k2=0;
     const bool paired=output[2].size()>o1&&output[3].size()>o2;

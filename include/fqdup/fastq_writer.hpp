@@ -14,7 +14,11 @@
 
 #include "fqdup/fastq_types.hpp"
 
+#include <climits>
 #include <cstdint>
+#include <cstdlib>
+#include <exception>
+#include <memory>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -69,10 +73,10 @@ public:
             }
 #endif
 #ifdef HAVE_ISAL
-            fp_ = fopen(path.c_str(), "wb");
-            if (!fp_) throw std::runtime_error("Cannot open output: " + path);
             out_buf_.resize(OUT_BUF_SIZE);
             level_buf_.resize(ISAL_DEF_LVL1_DEFAULT);
+            fp_.reset(fopen(path.c_str(), "wb"));
+            if (!fp_) throw std::runtime_error("Cannot open output: " + path);
             isal_deflate_init(&stream_);
             stream_.level          = 1;
             stream_.level_buf      = level_buf_.data();
@@ -98,15 +102,17 @@ public:
     }
 
     ~FastqWriter() {
-        try { close(); }
-        catch (const std::exception& e) {
-            std::cerr << "Fatal: " << e.what() << "\n";
-            std::exit(1);
+        try {
+            close();
+            return;
+        } catch (const std::exception& e) {
+            std::cerr << "Error closing FASTQ: " << e.what() << "\n";
+        } catch (...) {
+            std::cerr << "Error closing FASTQ: " << path_ << "\n";
         }
-        catch (...) {
-            std::cerr << "Fatal: unknown error closing output\n";
-            std::exit(1);
-        }
+        // During unwinding the caller already has an error to report and
+        // still needs to join workers and release temporary files.
+        if (std::uncaught_exceptions() == 0) std::exit(1);
     }
 
     void close() {
@@ -134,9 +140,8 @@ public:
                     throw std::runtime_error("isal_deflate failed finalizing " + path_);
             } while (stream_.internal_state.state != ZSTATE_END);
             flush_isal_buf();
-            if (fclose(fp_) != 0)
+            if (fclose(fp_.release()) != 0)
                 throw std::runtime_error("fclose failed writing " + path_);
-            fp_ = nullptr;
             return;
         }
 #endif
@@ -160,15 +165,9 @@ public:
                      rec.qual.data(),   rec.qual.size());
     }
 
-    // Backend-agnostic record write from raw field pointers+lengths. Lets
-    // callers with arena/zero-copy records (e.g. sort's FastqRecordArena) use
-    // this writer without a dependency on their record type.
+    // Sort chunks hold views into shared storage. All backends accept the same four fields.
     void write_fields(const char* h, size_t hl, const char* s, size_t sl,
                       const char* p, size_t pl, const char* q, size_t ql) {
-        // One call per record, not eight. Both backends buffer internally and take a lock
-        // (or a branch) per call, so a 188M-read merge was paying 1.5 billion of them to
-        // move ~4 short fields. Assemble the record once and hand it over whole: the byte
-        // stream is unchanged, only its call granularity is.
         rec_buf_.clear();
         rec_buf_.append(h, hl); rec_buf_.push_back('\n');
         rec_buf_.append(s, sl); rec_buf_.push_back('\n');
@@ -189,9 +188,11 @@ public:
         }
 #endif
         if (compress_) {
-            if (gzprintf(gzfp_, "%.*s\n%.*s\n%.*s\n%.*s\n",
-                         (int)hl, h, (int)sl, s, (int)pl, p, (int)ql, q) < 0)
-                throw std::runtime_error("gzprintf failed writing FASTQ record");
+            // gzprintf would format the record again and truncate long records.
+            if (rec_buf_.size() > INT_MAX ||
+                gzwrite(gzfp_, rec_buf_.data(), static_cast<unsigned>(rec_buf_.size())) !=
+                    static_cast<int>(rec_buf_.size()))
+                throw std::runtime_error("gzwrite failed writing " + path_);
         } else {
             // sort's temp chunks land here (written uncompressed by design).
             plain_out_.write(rec_buf_.data(), static_cast<std::streamsize>(rec_buf_.size()));
@@ -208,18 +209,20 @@ private:
 
 #ifdef HAVE_ISAL
     void isal_write(const char* data, size_t len) {
+        if (len > UINT32_MAX) throw std::length_error("Record too large for ISA-L");
         stream_.next_in  = const_cast<uint8_t*>(reinterpret_cast<const uint8_t*>(data));
         stream_.avail_in = static_cast<uint32_t>(len);
         while (stream_.avail_in > 0) {
             if (stream_.avail_out == 0) flush_isal_buf();
-            isal_deflate(&stream_);
+            if (isal_deflate(&stream_) != COMP_OK)
+                throw std::runtime_error("isal_deflate failed writing " + path_);
         }
     }
 
     void flush_isal_buf() {
         size_t n = out_buf_.size() - stream_.avail_out;
         if (n == 0) return;
-        if (fwrite(out_buf_.data(), 1, n, fp_) != n)
+        if (fwrite(out_buf_.data(), 1, n, fp_.get()) != n)
             throw std::runtime_error("fwrite failed writing " + path_);
         stream_.next_out  = out_buf_.data();
         stream_.avail_out = static_cast<uint32_t>(out_buf_.size());
@@ -232,7 +235,7 @@ private:
     bool          closed_ = false;
     gzFile        gzfp_;
 #ifdef HAVE_ISAL
-    FILE*                fp_ = nullptr;
+    std::unique_ptr<FILE, decltype(&std::fclose)> fp_{nullptr, &std::fclose};
     isal_zstream         stream_{};
     std::vector<uint8_t> out_buf_;
     std::vector<uint8_t> level_buf_;

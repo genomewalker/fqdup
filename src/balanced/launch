@@ -22,6 +22,9 @@ Input and output
       --output-dir DIR  Alias for --output
 
 Options
+      --preserve-alleles  Keep all calls both mates support in the final vote
+      --copy-consensus    Use the copy score alone in the final vote
+                          Default limits unlabelled overrides to stable transversions
       --derep-evidence  Save original mate support in evidence.bin
       --debug           Also write per-pair decisions and print stage timings
       --adapter2 DNA    Override second-mate adapter detection
@@ -34,7 +37,7 @@ Leave space beside the output for any decompressed inputs.
 The program leaves existing output untouched.
 
 Find merged reads in merged.fq, surviving pairs in r1.fq and r2.fq,
-and single reads in orphan.fq. Add --debug to write outcomes.jsonl.
+and single reads in orphan.fq. See alleles.tsv for copy edits opposed by both mates. Add --debug to write outcomes.jsonl.
 The report includes both input headers and the final outcome for each pair.
 
 The program checks matching adapter starts on up to 2,048 pairs.
@@ -68,10 +71,11 @@ case $1 in
   merge) shift;;
   *) hint "Expected merge, got $1";;
 esac
-r1=;r2=;out=;a=;debug=0;evidence=0
+r1=;r2=;out=;a=;debug=0;evidence=0;policy=()
 while (($#)); do
   case $1 in
     --help|-h) usage;exit 0;;
+    --preserve-alleles|--copy-consensus) ((${#policy[@]}==0)) || hint 'Choose only one copy policy, once';policy=("$1");shift;;
     --derep-evidence) ((evidence==0)) || hint 'Duplicate --derep-evidence'; evidence=1;shift;;
     --debug) ((debug==0)) || hint 'The debug option was given twice'; debug=1;shift;;
     -1|--read1|-2|--read2|-o|--output|--output-dir|--adapter2)
@@ -239,7 +243,7 @@ mark trim_wait
 IFS= read -r -N1 ready <&8 && [[ $ready == R ]] || problem "Incomplete insertion journal"
 exec 8<&-
 mark copy_start
-"${run[@]}" "$lib/guard" "$dir" "$r1" "$r2" "$pairs" 2>&7
+"${run[@]}" "$lib/guard" "$dir" "$r1" "$r2" "$pairs" "${policy[@]}" 2>&7
 mark copy_end
 fqdup_join mates
 merged="$dir/out/merged.fq"

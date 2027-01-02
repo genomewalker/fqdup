@@ -147,6 +147,8 @@ void push_bytes(std::vector<std::uint8_t>& out, const void* p, std::size_t n) {
 // Singleton-eligible: exactly one member, no genealogy/quality/damage data.
 // Damage track is left zero by callers for singletons (no per-cluster damage track yet).
 bool is_singleton_tiny_eligible(const ClusterRecord& rec) {
+    // Tiny blocks infer their flags from the ID and would lose eligibility.
+    if (rec.flags & ~static_cast<std::uint32_t>(kFlagHasMemberIds)) return false;
     if (rec.n_members != 1) return false;
     if (!rec.edges.empty()) return false;
     if (!rec.parent_qual.empty()) return false;
