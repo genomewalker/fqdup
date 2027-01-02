@@ -1,102 +1,81 @@
-# Performance
+# How much memory will I need?
 
-## Paired-end merging
+Take two libraries with the same number of reads and the same mean read length. In one we have sequenced many copies of a few fragments. In the other almost every fragment occurs once. Which one takes more memory to sort? Which one takes more memory to deduplicate?
 
-If you plan to merge gzipped reads, check the timings for compressed
-input. In the [December retest](Merge-benchmarks.md#real-libraries-10-million-pairs-each),
-fqdup had the shorter median time on both plain FASTQ libraries.
-AdapterRemoval 3 had the shorter median on both gzip inputs. In the
-[earlier experiment](Merge-benchmarks.md#speed-and-memory), fqdup had
-the shorter median in all four comparisons. Both experiments used
-10 million pairs per library and wrote uncompressed FASTQ.
-
-For accuracy, see the [independent holdout](Merge-benchmarks.md#independent-holdout-m).
-It compares 21 configurations of 11 programs on 400,000 simulated pairs
-with known fragment sequences. The real libraries used for timing have
-no such reference.
-
-## Historical deduplication benchmarks
-
-Sample `a88af16f35` contained 25.8 million ancient DNA reads merged
-with fastp. Mean read length was about 91 bp. The reported 5′ damage
-parameters were `d_max_5 ≈ 0.193` and `lambda_5 ≈ 0.25`. The files
-were on NFS.
-
-### How grouping and correction changed cluster counts
-
-The first row gives the output of extension grouping. The next three
-rows compare alternative ways of deduplicating those 5,582,073 reads.
-These measurements predate the unified command.
-
-| Historical configuration | Output groups or clusters | Wall time |
-|------|----------------|-----------|
-| Extension grouping of 25.8 million reads | 5,582,073 | ~25 s |
-| Exact hashing | 3,531,821 | ~22 s |
-| Damage-aware collapsing alone | 3,511,607 | ~31 s |
-| Damage-aware collapsing with error correction | 3,510,151 | ~33 s |
-
-Grouping reduced 25.8 million reads to 5.58 million groups, a reduction
-of about 78.4%. Among the three deduplication runs, damage-aware
-collapsing reduced the cluster count by 20,214 (0.57%) relative to exact
-hashing. Adding error correction reduced it by another 1,456 (0.04%).
-The counts alone cannot tell us how many differences arose from
-deamination or PCR errors.
-
-The run with damage estimation took about nine seconds longer than
-the exact-hash run. Adding correction took about two more seconds.
-These are differences between run times, so do not sum the three rows.
-
-In v2.3.0, `derep` enables error correction by default. To compare
-damage-aware collapsing with and without correction today, use
-`--damage collapse` for the corrected run and
-`--damage collapse --no-error-correct` for the other. Adding
-`--error-correct` to the first command leaves its settings unchanged.
-
----
+[Sorting](Sort.md) works on all the records. [Deduplication](Derep.md) also has to index the distinct sequences. Start with the number of records, then count how many different sequences and words we have to store.
 
 ## Memory
 
-Run a pilot on reads from the same library. Keep read length, thread
-count and output compression fixed. Two libraries with similar compressed
-file sizes can have very different numbers of distinct sequences, so
-measure peak resident memory and temporary disk use separately.
-
-| Stage | Quantity to measure | Planning consequence |
+| Step | What grows with the data? | What to measure |
 |---|---|---|
-| `sort` | Bytes of uncompressed records | Set `--max-memory` and reserve temporary disk space. |
-| `extend` | Distinct interior words in both orientations | A diverse library can have a much larger graph than a deeply sequenced target. |
-| `derep` | Number of distinct sequences, total retained bases and candidate list lengths | Repeated reads increase counts. Novel reads also increase the size of the index. |
+| `merge` | Paired input, intermediate data and the requested output streams | Peak resident memory and peak temporary disk use separately |
+| `sort` | Bytes in headers, sequences and qualities before compression | Run size, temporary files and memory above the `--max-memory` sort budget |
+| `extend` | Different interior words and graph connections | Number of distinct words in both orientations |
+| `derep` | Groups, retained bases, counts, candidate lists and requested membership data | Distinct sequences after filtering and peak memory of the selected model |
 
-A simple calculation gives the space needed for the bases alone.
-Suppose $\mathrm{U}$ distinct sequences have mean length $\mathrm{L}$
-and contain only A, C, G and T. At two bits per base, four bases fit
-in one byte. Ignoring padding, the sequences occupy
+Let $U$ be the number of distinct sequences and $\ell_i$ their lengths. With A, C, G and T we need two bits per base. If we pack all sequences consecutively, the minimum number of whole bytes for this encoding is
 
 $$
-\mathrm{M_{\mathrm{bases}}=\frac{U \times L}{4}\ \mathrm{bytes}.}
+B_{\mathrm{bases}}=\left\lceil\frac{\sum_{i=1}^{U}\ell_i}{4}\right\rceil.
 $$
 
-For 12.5 million distinct sequences averaging 65 bases, the bases alone
-take 203,125,000 bytes, about 203 MB. Offsets, qualities, counts,
-ambiguity markers and the index all add to that figure. Use the pilot
-to measure peak resident memory.
+If each sequence starts at a byte boundary we instead sum $\lceil\ell_i/4\rceil$ over sequences. For 12.5 million sequences of exactly 65 bases this gives 212.5 MB instead of 203.125 MB. We still have to account for offsets, ambiguous calls, qualities, counts and the index. Neither number predicts the resident memory of the process.
+
+### What does the pair report cost?
+
+Suppose we have $P$ raw pairs and $M$ merged records. To report on the $P-M$ missing pairs, the oriented model marks the ordinals of the merged pairs in a bitmap. It collects at most four 64-bit search keys per missing pair. It sorts and deduplicates these keys and indexes matching donors. It can then read the mates again and score one missing pair at a time.
+
+The bitmap needs approximately $P/8$ bytes. Before collapsing equal keys the key payload is at most
+
+$$
+B_{\mathrm{keys}}\leq 4\times 8\times(P-M)\ \text{bytes}.
+$$
+
+With 10 million raw pairs and 5,513,418 merged reads this gives 1.25 MB for the bitmap and at most 143.57 MB of keys. The donor lists, vector capacity and existing family data are separate. These allocations reach their maxima at different times.
+
+We measured both commands on the same node with six threads and plain FASTQ files. Both runs wrote representatives and a cluster file. The second also wrote 4,486,582 rows to the report.
+
+```bash
+/usr/bin/time -v fqdup derep -p 6 -i merged.fq --family-model oriented \
+    -o plain.fq --cluster-format plain.fqcl
+/usr/bin/time -v fqdup derep -p 6 -i merged.fq --family-model oriented \
+    -o linked.fq --cluster-format linked.fqcl \
+    --mate1 R1.fq --mate2 R2.fq --pair-links links.tsv
+cmp plain.fq linked.fq
+cmp plain.fqcl linked.fqcl
+```
+
+| Output requested | Wall time (s) | Peak RSS (KiB) | Peak RSS (GiB) |
+|---|---:|---:|---:|
+| FASTQ and families | 61.14 | 1,082,784 | 1.03 |
+| Same files and pair report | 113.30 | 1,104,660 | 1.05 |
+
+The two `cmp` checks gave identical files. Peak RSS increased by 21.4 MiB. The extra passes over the input cost time, particularly when we have to decompress it again. These are single measurements with the fqdup 3.0.0 code. Use them to plan a test with your library.
+
+## Paired-end merging
+
+For [merge benchmarks](Merge-benchmarks.md) we count **input pairs**. If a method retains fewer reads it may spend less time writing output. Compare the number of merged fragments, the two unmerged files and the orphans as well as elapsed time. Record which files were compressed and whether mate evidence was requested.
 
 ## Throughput and I/O
 
-Time the command with the input and output compression you plan to use.
-Divide the input count by elapsed seconds to report pairs per second
-for paired input or reads per second for single input. Record the machine,
-thread count, storage and whether the inputs were cached. On Linux,
-GNU `time` also reports maximum resident set size and CPU time.
+On Linux, use GNU `time` on the command you plan to run. Here we request four workers and put the temporary runs in the current directory.
 
 ```bash
 /usr/bin/time -v fqdup sort -i reads.fq.gz -o sorted.fq.gz \
     --max-memory 8G -t . -p 4
 ```
 
-On Linux, divide the sum of user and system CPU time by elapsed time.
-For example, 80 CPU seconds over 10 elapsed seconds means the process
-occupied eight logical CPUs on average. To measure speedup, compare
-elapsed times for the same workload at different thread counts.
+For $N$ input records, elapsed seconds $t_p$ at $p$ threads, user CPU seconds $u$ and system CPU seconds $s$, calculate
 
-[December merge timings](Merge-benchmarks.md#real-libraries-10-million-pairs-each) · [Earlier merge timings](Merge-benchmarks.md#speed-and-memory) · [Command reference](Usage.md)
+$$
+\text{records per second}=\frac{N}{t_p},\qquad
+\text{mean CPUs in use}=\frac{u+s}{t_p}.
+$$
+
+Speedup is $t_1/t_p$. If a run uses 80 CPU seconds in 10 seconds of wall time, it occupies eight logical CPUs on average. We still need the single-thread time to calculate speedup.
+
+The shared FASTQ reader inflates gzip on one thread with ISA-L when available and zlib otherwise. For compressed output the shared writer can use several threads with BGZF through htslib. Otherwise it uses ISA-L or zlib. The packaged paired-end merger has its own I/O path.
+
+Repeat the measurement with the same records uncompressed. Keep the output format, node, disk, thread count and cache conditions fixed. A large change suggests testing decompression separately before assigning more threads to sequence processing.
+
+[Choose a command](Usage.md) · [Read the merge comparison](Merge-benchmarks.md)

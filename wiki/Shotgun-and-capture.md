@@ -1,169 +1,174 @@
-# Shotgun and capture tutorial
+# How many different fragments do we have?
 
-Start with paired FASTQ files from one shotgun or capture library. The examples follow overlapping pairs through merging, damage profiling and deduplication. Keep the unmerged reads alongside the reconstructed fragments. [Choose files for DART, assembly or alignment](#choose-files-for-your-analysis).
+We will start with 336,135 pairs of reads from a horse capture library. We can merge 131,618 of them. After deduplication we have 124,240 sequences. Did we remove 7,378 PCR duplicates?
 
-**First run?** [Download one example library](#choose-an-example) and follow the steps in order. With your own data, start at the row that matches your files.
-
-| Your input | Start here |
-|---|---|
-| Two synchronized FASTQ files | [Merge the pairs](#merge-the-pairs) |
-| `merged.fq` and its matching `evidence.bin` | [Check the profile](#check-the-profile) |
-| A merged FASTQ without mate evidence | [Start from merged reads alone](#start-from-merged-reads-alone) |
-
-Process each library preparation separately, even for the same specimen.
-If one library spans several lanes, combine the lanes in the same order
-for R1 and R2. The commands below use three threads for profiling, sorting
-and deduplication. Adjust `-p 3` to suit your machine.
+Let's go through the files. If you are interested in shotgun data, you can follow the same exercise with the mammoth. We will compare the two libraries as we go along.
 
 ## Choose an example
 
-[Install fqdup](Installation.md) and open an empty directory for each run.
-If you have your own data, substitute your filenames for `R1.fq.gz` and
-`R2.fq.gz`. For an example, download both files from one row of the table
-and save them under the filenames shown.
+We need [fqdup](Installation.md), `curl`, `gzip` and `awk`. Use a separate directory for each library. Here we download the reads for horse SD67 from [ENA](https://www.ebi.ac.uk/ena/browser/view/SRR17184560).
 
-| Library | Run | Save as `R1.fq.gz` | Save as `R2.fq.gz` |
-|---|---|---|---|
-| Shotgun · Yuka mammoth | [SRR18349585](https://www.ebi.ac.uk/ena/browser/view/SRR18349585) | [Read 1](https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR183/085/SRR18349585/SRR18349585_1.fastq.gz) | [Read 2](https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR183/085/SRR18349585/SRR18349585_2.fastq.gz) |
-| Capture · horse SD67 | [SRR17184560](https://www.ebi.ac.uk/ena/browser/view/SRR17184560) | [Read 1](https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR171/060/SRR17184560/SRR17184560_1.fastq.gz) | [Read 2](https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR171/060/SRR17184560/SRR17184560_2.fastq.gz) |
+```bash
+mkdir horse
+cd horse
+url=https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR171/060/SRR17184560
+curl -fL "$url/SRR17184560_1.fastq.gz" -o R1.fq.gz
+curl -fL "$url/SRR17184560_2.fastq.gz" -o R2.fq.gz
+```
+
+For the Yuka mammoth [shotgun library](https://www.ebi.ac.uk/ena/browser/view/SRR18349585), run this block instead.
+
+```bash
+mkdir mammoth
+cd mammoth
+url=https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR183/085/SRR18349585
+curl -fL "$url/SRR18349585_1.fastq.gz" -o R1.fq.gz
+curl -fL "$url/SRR18349585_2.fastq.gz" -o R2.fq.gz
+```
+
+Count the records. These files have four lines per read.
+
+```bash
+for f in R1.fq.gz R2.fq.gz
+do
+    gzip -dc "$f" | awk -v file="$f" 'END {print file, NR/4}'
+done
+```
+
+For the horse we should get 336135 twice. For the mammoth we should get 571955 twice. The mates also have to be in the same order. If a library was sequenced in several lanes, keep the same lane order in R1 and R2. Process independent library preparations separately.
 
 ## Merge the pairs
 
-Choose a new directory name for `paired` and allow space beside it for the decompressed inputs. The first command checks the installed merger and processor support.
-
 ```bash
-fqdup merge --check
-fqdup merge -1 R1.fq.gz -2 R2.fq.gz \
-    -o paired --derep-evidence
+fqdup merge -1 R1.fq.gz -2 R2.fq.gz -o paired --derep-evidence
+head -n 4 paired/merged.fq
 ```
 
-Inspect `paired/merged.fq` for fragments reconstructed from overlapping mates. Keep `paired/evidence.bin` alongside it. When two fragments differ at one position, `derep` can use this file to check whether the original mates agreed there. Keep the two files together and in their original order.
+The first merged horse read is `SRR17184560.3`. Where are the first two pairs? We have only looked at one of the files.
 
-The rest of the tutorial uses only the merged fragments. Save `paired/r1.fq`,
-`paired/r2.fq` and `paired/orphan.fq` if your analysis also uses unmerged reads.
-The [merge guide](Merge.md#read-the-output) explains how to account for every input pair.
+```bash
+for f in paired/merged.fq paired/r1.fq paired/r2.fq paired/orphan.fq
+do
+    awk 'END {print FILENAME, NR/4}' "$f"
+done
+```
+
+| Outcome | Horse | Mammoth |
+|---|---:|---:|
+| One merged read | 131,618 | 567,391 |
+| Two separate mates | 184,344 | 3,841 |
+| One surviving mate | 885 | 8 |
+| Neither mate retained | 19,288 | 715 |
+| Input pairs | 336,135 | 571,955 |
+
+Try `head -n 8 paired/r1.fq` and `head -n 8 paired/r2.fq`. We find `SRR17184560.1` and `SRR17184560.2` in both files. Count `r1.fq` **once** for the second row. Every record has its mate in `r2.fq`. We get the fourth row by subtraction. See [how the merger places the mates](Merge-algorithm.md) for what happens when two placements fit equally well.
+
+Keep `paired/evidence.bin` with `paired/merged.fq`. Once we have replaced two observations by a consensus we cannot tell from the sequence alone whether both mates covered a particular base. We will use that information when we group copies. Leave the order, headers, sequences and qualities intact.
 
 ## Check the profile
-
-If you merged the reads earlier, replace `paired` with the directory
-containing `merged.fq` and `evidence.bin`.
 
 ```bash
 fqdup profile -i paired/merged.fq -p 3 -o preview
 ```
 
-Open `preview/profile.html`. Check how many fragments contributed to the fit before interpreting the damage estimate. Of the 131,618 merged horse fragments, 120,432 contributed and 11,186 fell below the default 30-base cutoff. Those shorter fragments remain available to `derep`.
+Open `preview/profile.html`. Compare the composition at each end with the interior of the reads. In `preview/profile.json` look for `library_artifact_reasons`. Both examples have warnings, including a possible adapter remnant at the 3′ end. Inspect the [terminal sequence counts](Trim.md) before attributing an excess to damage.
 
-Compare the inferred preparation with the lab record. The mammoth profile suggests a double-stranded preparation and the horse profile a single-stranded one. Either preparation can undergo capture. If the call is unexpected, [check how well the two models separate](Damage.md#library-type-detection) before choosing a [damage mask](Damage-Aware-Deduplication.md).
+| | Horse | Mammoth |
+|---|---:|---:|
+| Merged reads | 131,618 | 567,391 |
+| Shorter than 30 bp | 11,186 | 114,705 |
+| Used for the profile | 120,432 | 452,686 |
+| Inferred model | Single-stranded | Double-stranded |
 
-For [DART](#damage-aware-read-translation-with-dart), also save a binary profile of these merged fragments before deduplication.
+The capture protocol tells us which sequences we enriched. The library preparation tells us which ends to compare. Either preparation can be used for capture. Check the [inferred model](Damage.md) against the laboratory record.
 
-```bash
-fqdup profile -i paired/merged.fq --damage-summary library.tdmg
-```
+Open `preview/report.json` for the horse. The model says `ss`, but `split_status` is `fraction_unresolved`. All 131,618 reads remain unresolved. We can describe a library even when we cannot reliably [separate the reads](Split.md) by damage.
 
 ## Deduplicate with mate support
 
-Run `derep` on the original merge output. Sorting, trimming, filtering or changing
-the headers can break the match between the FASTQ and the evidence file.
-
 ```bash
-fqdup derep -i paired/merged.fq -p 3 \
-    -o dedup.fq.gz \
-    --cluster-format clusters.fqcl \
-    --evidence paired/evidence.bin
+fqdup derep -i paired/merged.fq -p 3 -o dedup.fq.gz \
+    --evidence paired/evidence.bin --cluster-format clusters.fqcl
+fqdup view -i clusters.fqcl --top-members 10
 ```
 
-Suppose a rare sequence differs from an abundant one at a single base. If both mates cover that position and agree on the rare base, the [guarded model](Derep.md#protecting-rare-changes-with-the-original-reads) can keep the sequences separate. Both mates read the same fragment, so they can also agree on a PCR error that arose before sequencing.
+Here are the first two families in the horse output.
 
-Save `clusters.fqcl` with the representative FASTQ. To [inspect a family](View.md), start with `fqdup view -i clusters.fqcl --top-members 10`.
+```text
+cluster_id  n_members  n_edges  parent_len
+850         10         0        16
+3983        9          0        20
+```
+
+Family 850 contains ten reads. Why does it have zero edges? The [cluster file](cluster-format.md) records membership separately from the links between sequence groups. Ten identical observations can belong to a family without requiring a single error-correction link. See [view](View.md) to examine individual members.
+
+Repeat the exercise with the mammoth. The largest family has 105 members and a 21 bp representative. Compare its sequence with those of the longer families before using family size to estimate amplification.
 
 ## Check your counts
 
-For the four-line FASTQ records written by fqdup, these commands print the
-number of merged fragments followed by the number of retained representatives.
-
 ```bash
-awk 'END {print NR/4}' paired/merged.fq
+awk 'NR%4 == 2 && length($0) < 16 {n++} END {print n+0}' paired/merged.fq
 gzip -dc dedup.fq.gz | awk 'END {print NR/4}'
 ```
 
-| Run with fqdup v2.3.0 | Input pairs | Merged fragments | Representatives |
-|---|---:|---:|---:|
-| Mammoth · shotgun | 571,955 | 567,391 | 566,166 |
-| Horse · capture | 336,135 | 131,618 | 124,240 |
+| | Horse | Mammoth |
+|---|---:|---:|
+| Merged reads | 131,618 | 567,391 |
+| Shorter than 16 bp | 4,986 | 105 |
+| Entering grouping | 126,632 | 567,286 |
+| Representatives | 124,240 | 566,171 |
+| Other members of the families | 2,392 | 1,115 |
+
+We used fqdup 3.0.0 and libtaph `151c056` for these counts. Check your versions with `fqdup --version` and `fqdup merge --version`.
 
 ### How many records did grouping remove?
 
-First subtract the fragments shorter than the default 16-base minimum for `derep`. Then subtract the representatives from the number that passed the filter.
+Let $M$ be the number of merged reads, $S$ the number below the length limit and $R$ the number of representatives. If the size of family $j$ is $n_j$, we keep one of its members. The number of additional members is
 
-| Library | Below 16 bases | Passed length filter | Removed by grouping |
-|---|---:|---:|---:|
-| Mammoth | 105 | 567,286 | 1,120 |
-| Horse | 4,986 | 126,632 | 2,392 |
+$$
+\sum_{j=1}^{R}(n_j-1)=(M-S)-R.
+$$
 
-In the horse library, the count fell by 7,378, but grouping accounts for only 2,392 of those records. The 30-base cutoff used to fit the damage profile has no effect on these counts.
+For the horse we get $131618-4986-124240=2392$. Of the 7,378 missing records, about two thirds were too short. Among the reads we actually compared, $2392/126632=1.89\%$ were grouped with another read. Using 30 bp here would give us fewer input reads than representatives. That is the length cutoff for the profile.
 
 ## Choose files for your analysis
 
-`dedup.fq.gz` contains representatives of the merged fraction. The `derep` command above leaves the unmerged pairs and singletons untouched.
+So far we have deduplicated **only the merged reads**. In the horse library more than half of the original pairs still have two separate mates. What would we lose if we used only `dedup.fq.gz`?
 
 ### Damage-aware read translation with DART
 
-Use `library.tdmg` from [the profiling step](#check-the-profile) with reads from the same library. To predict coding sequences in the representatives, run
+Estimate the profile before grouping. We can then supply the library profile when translating the representatives with [DART](https://github.com/genomewalker/dart).
 
 ```bash
-dart predict -i dedup.fq.gz -o predictions.gff \
-    --fasta-aa proteins.faa \
-    --damage-index predictions.agd \
-    --library-profile library.tdmg
+fqdup profile -i paired/merged.fq --damage-summary library.tdmg
+dart predict -i dedup.fq.gz -o predictions.gff --fasta-aa proteins.faa \
+    --damage-index predictions.agd --library-profile library.tdmg
 ```
 
-The profile describes the library before grouping. The predictions refer to the reads passed to `dart predict`. See the [DART workflow](https://github.com/genomewalker/dart) for protein search and assignment.
+Use a profile from the same library. If we translate just the representatives, we have no predictions for the separate mates or orphans.
 
 ### De novo assembly
 
-For an assembler that accepts paired and unpaired inputs, supply `paired/r1.fq` and `paired/r2.fq` together in their original order. Supply the reconstructed fragments and `paired/orphan.fq` as unpaired reads.
-
-Choose one source of reconstructed fragments. Use `paired/merged.fq` to retain observed copy counts or `dedup.fq.gz` to contribute one representative per retained family. Deduplication changes the abundance of sequence words used by the assembler. Supplying both files counts representatives twice.
+Supply `paired/r1.fq` and `paired/r2.fq` as a pair. Supply `paired/orphan.fq` and **one** of `paired/merged.fq` or `dedup.fq.gz` as single reads. Including both versions counts the representatives twice. If the assembler uses depth, check how grouping affects coverage of the enriched regions.
 
 ### Reference alignment
 
-Map the reconstructed fragments as single reads. Map `paired/r1.fq` and `paired/r2.fq` as mates and `paired/orphan.fq` as single reads. Mapping only reconstructed fragments favors molecules short enough to overlap.
-
-Keep the raw pairs if you need to inspect a disputed base. The [merger](Merge-algorithm.md#when-other-copies-can-change-a-base) can revise a call supported by both mates of a short fragment.
-
----
+Align the surviving pairs as pairs and the merged reads and orphans as single reads. Retain the library identifier. To measure how grouping affects a variant, compare separate alignments of all merged reads and the representatives at that site. Go back to R1 and R2 for the original base calls.
 
 ## Start from merged reads alone
 
-Use this route if you have the original merged reads without `evidence.bin`. Replace `merged.fq` with your filename. If you followed the paired workflow above, skip to [interpreting capture libraries](#interpreting-capture-libraries).
-
-If you still have both raw mates and full, ungapped inserts, check whether the [three-file input](Derep.md#choose-an-input) fits your data before sorting.
-
-With only a merged FASTQ, you can [inspect the terminal profile](Damage.md) before sorting. If you identify residual adapter sequence, [trim the stubs](Trim.md#residual-stubs-in-merged-reads) and substitute the cleaned file for `merged.fq` below. The example counts use the original merged reads without additional trimming.
+What happens if we no longer have the two observations? We can try this on our own data. Sort a copy of the merged reads by identifier and run standard deduplication.
 
 ```bash
-fqdup sort -i merged.fq \
-    -o sorted.fq.gz -p 3 \
-    --max-memory 1G
-fqdup derep -i sorted.fq.gz -p 3 \
-    -o standard.fq.gz
+fqdup sort -i paired/merged.fq -o sorted.fq.gz -p 3 --max-memory 1G
+fqdup derep -i sorted.fq.gz -p 3 -o standard.fq.gz
+gzip -dc standard.fq.gz | awk 'END {print NR/4}'
 ```
 
-[Sort](Sort.md) puts records in read ID order for the merged-only workflow. The `1G` budget controls the size of each sorting chunk. Allow extra memory for decompression, queues and output.
-
-The standard model uses abundance and recurrence to decide which nearby sequences to group. On the same merged files it retained 565,457 mammoth records and 124,413 horse records. Compared with the guarded workflow, that is 709 fewer mammoth records and 173 more horse records. The two models can change the count in either direction.
+We obtain 124,413 representatives for the horse and 565,460 for the mammoth. The difference changes sign. These are [different grouping rules](Family-models.md). Counting the representatives tells us how much the result changed. To decide which families are correct we need an independent way to identify the original molecules.
 
 ## Interpreting capture libraries
 
-Enrichment concentrates reads at selected loci. Independent fragments can
-share a sequence, and several copies can carry one early PCR error. The
-number of representatives alone cannot tell you how many molecules entered
-the library or whether a rare allele is genuine.
+Enrichment concentrates sequencing on a small part of the genome. Two molecules can cover the same target and have the same endpoints. If both carry the same sequence, even perfect base calls may leave us unable to distinguish them. Conversely, a variant seen in just one fragment may be real. Inspect the [mate evidence](Derep.md) and the [PCR error model](PCR-Error-Correction.md) before treating a low count as evidence for an error.
 
-Use the same workflow for shotgun and capture. If you need to compare
-grouping assumptions, [the experimental family models](Derep.md#other-family-models)
-describe which variants each model protects and when a singleton can be lost.
-
-[Inspect family membership](View.md) · [PCR error correction](PCR-Error-Correction.md) · [Merge benchmarks](Merge-benchmarks.md)
+[Command guide](Usage.md) · [Algorithms](Algorithm.md) · [Merge benchmarks](Merge-benchmarks.md)
