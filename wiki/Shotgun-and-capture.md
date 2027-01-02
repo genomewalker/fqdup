@@ -1,6 +1,6 @@
 # From shotgun reads to sequence families
 
-The Yuka mammoth library [SRR18349585](https://www.ebi.ac.uk/ena/browser/view/SRR18349585) has 571,955 pairs. [fqdup 3.0.0](Installation.md) merges 567,391 of them.
+We'll use a shotgun library from the Yuka mammoth ([SRR18349585](https://www.ebi.ac.uk/ena/browser/view/SRR18349585)). With [fqdup 3.0.0](Installation.md) we get 567,391 merged reads and 566,171 representatives. Where did the other 1,220 reads go?
 
 ## Download the reads
 
@@ -33,9 +33,9 @@ paired/r2.fq 3841
 paired/orphan.fq 8
 ```
 
-Count the 3,841 unmerged pairs once. Eight pairs kept only one mate. The remaining 715 yielded no reads.
+Have a look at the first record in `r1.fq` and `r2.fq`. Both belong to `SRR18349585.196`. We count those 3,841 pairs once. Eight more pairs have a single surviving mate and 715 lost both.
 
-`--derep-evidence` saves the mate observations in `paired/evidence.bin`. Keep this file with the merged FASTQ. Sorting or filtering the FASTQ breaks the correspondence.
+Keep `paired/evidence.bin` with `paired/merged.fq`. We'll use the original mate calls when grouping reads, so leave the merged FASTQ in its original order.
 
 ## Check the profile
 
@@ -43,7 +43,7 @@ Count the 3,841 unmerged pairs once. Eight pairs kept only one mate. The remaini
 fqdup profile -i paired/merged.fq -p 3 -o preview
 ```
 
-Open `preview/profile.html`. The fit uses 452,686 reads. Another 114,705 are shorter than 30 bp. They're still in the FASTQ. Check the [profile diagnostics](Damage.md) before interpreting the last few bases. This library has a flag for possible 3′ adapter remnants.
+Open `preview/profile.html`. The [damage fit](Damage.md) used only 452,686 reads. The other 114,705 are shorter than 30 bp, but they're still in the FASTQ. In `preview/profile.json`, `adapter_remnant_3prime` flags possible adapter sequence at the 3′ end.
 
 ## Deduplicate with mate support
 
@@ -60,9 +60,11 @@ The [report](View.md) lists the largest families first.
 | 5168 | 105 | 1 | 21 |
 | 3791 | 14 | 0 | 28 |
 
-An edge links two sequence groups. Family 3791 has no edges because all 14 reads were already in one group. Family 5168 has 105 reads, but its 21 bp sequence could occur in several independent molecules.
+Family 3791 has 14 reads and no edges. All 14 were already in one group. An edge joins two groups. The 105 reads in family 5168 share a 21 bp representative. At that length, independent molecules can easily have the same sequence.
 
 ## Check your counts
+
+By default `derep` skips reads shorter than 16 bp. Count them before subtracting the number of representatives.
 
 ```bash
 awk 'NR%4 == 2 && length($0) < 16 {n++} END {print n+0}' paired/merged.fq
@@ -75,7 +77,7 @@ gzip -dc dedup.fq.gz | awk 'END {print NR/4}'
 | Minimum length of 16 bp | 567,286 | 105 |
 | One representative per family | 566,171 | 1,115 |
 
-Of the 1,220 reads missing from the final FASTQ, 105 failed the length filter. Grouping removed 1,115 reads, or 0.197% of those that passed.
+So we lost 105 reads to the length filter and 1,115 to grouping (0.197% of the reads that passed).
 
 ## Choose files for your analysis
 
@@ -109,7 +111,7 @@ fqdup derep -i sorted.fq.gz -p 3 -o standard.fq.gz
 gzip -dc standard.fq.gz | awk 'END {print NR/4}'
 ```
 
-This gives 565,460 representatives, 711 fewer than with mate evidence. The two [grouping rules](Family-models.md) differ. These counts alone can't tell us which families are correct.
+We get 565,460 representatives, 711 fewer than before. To see how much of that difference comes from the mate calls, compare [`guarded` and `oriented`](Family-models.md) on the same reads.
 
 ## Interpreting capture libraries
 

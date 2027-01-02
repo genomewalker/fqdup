@@ -4,7 +4,7 @@ Two 75 bp reads from a 120 bp fragment share 30 bases. Merging gives one sequenc
 
 ## fqdup merge
 
-Place R1 and reverse-complemented R2 on a fragment of length $L$. For read lengths $a$ and $b$, the two intervals on the insert are
+Place R1 and reverse-complemented R2 on a fragment of length $L$. For read lengths $a$ and $b$, the mates cover these intervals
 
 $$
 I_1=[0,\min(a,L)),\qquad I_2=[\max(0,L-b),L).
@@ -71,7 +71,7 @@ Originals of 48, 52 and 50 bp give the 52 bp read a weight of three. Inferred fl
 
 [Derep](Derep.md) filters reads by length and groups identical keys. [Damage masking](Damage-Aware-Deduplication.md) can change which positions distinguish two keys.
 
-For PCR correction the standard search uses a reduced alphabet. A and T share a symbol, as do C and G. The search can therefore return candidates that differ at several bases. [PCR error correction](PCR-Error-Correction.md) checks those differences in the original sequences. [Family models](Family-models.md) covers how mate evidence affects a proposed join.
+The standard search groups A with T and C with G. Two reads can match in this reduced alphabet and still differ at several bases. [PCR error correction](PCR-Error-Correction.md) checks those differences in the original sequences. [Family models](Family-models.md) covers how mate evidence affects a proposed join.
 
 ## Canonical hashing
 

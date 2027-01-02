@@ -1,6 +1,6 @@
 # fqdup
 
-fqdup merges paired reads, estimates DNA damage and groups likely PCR duplicates directly from FASTQ files. No reference genome is required.
+Use fqdup to merge paired reads, check DNA damage and remove likely PCR duplicates before alignment, assembly or translation. You only need the FASTQ files.
 
 [Install fqdup](Installation.md) · [Shotgun tutorial](Shotgun-and-capture.md) · [Commands](Usage.md)
 
