@@ -57,7 +57,7 @@ Z=\frac{\sum_j w_j(y_j-bn_j)}
 {\sqrt{1+1.6b\sum_j w_j^2 n_j}}.
 $$
 
-We also want an excess near the ends. For bands $E=0$–$3$ and $I=6$–$11$, sum hits and opportunities in each. With $r=n_E/n_I$ define
+We also want an excess near the ends. Sum the hits and opportunities separately for the end band $E$ (positions 0–3) and the interior band $I$ (positions 6–11). With $r=n_E/n_I$ define
 
 $$
 S=\frac{y_E-r y_I}{\sqrt{1+y_E+r^2y_I}}.
