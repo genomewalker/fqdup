@@ -71,7 +71,7 @@ If the [profile TSV](Damage.md#mask-computation) differs from grouping, check [s
 
 ## What changes in a family
 
-The [grouping key](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/damage_keys.hpp#L51-L74) uses $M_i$ and $M_{L-1-i}$ at index $i$ of a length-$L$ read. Out-of-range entries count as zero.
+The [grouping key](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/damage_keys.hpp#L51-L74) uses $M_i$ and $M_{L-1-i}$ at index $i$ of a read of length $L$. Out-of-range entries count as zero.
 
 | Preparation | C and T get the same token when | G and A get a second token when |
 |---|---|---|

@@ -114,7 +114,7 @@ fqdup derep -i merged.sorted.fq.gz -o checked.fq.gz --damage off \
   --family-model guarded --mate1 R1.sorted.fq.gz --mate2 R2.sorted.fq.gz
 ```
 
-Either source selects `guarded` by default. The [raw join](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/mate_guard.hpp#L202-L220) needs a pair for each retained insert. Extra pairs are fine. For an ungapped insert of length $L<L_1+L_2$, [compare base $j$](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/mate_evidence.hpp#L56-L73) with R1 at $j$ and the complement of R2 at $L-1-j$ wherever covered. A merged A, C, G or T absent from both mates fails this join. Saved evidence can assign zero support to a consensus call.
+Either source selects `guarded` by default. The [raw join](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/mate_guard.hpp#L202-L220) needs a pair for each retained insert. Extra pairs are fine. For an ungapped insert of length $L<L_1+L_2$, [compare](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/mate_evidence.hpp#L56-L73) base $j$ with R1 at $j$ and the complement of R2 at $L-1-j$ wherever covered. A merged A, C, G or T absent from both mates fails this join. Saved evidence can assign zero support to a consensus call.
 
 ### Where both mates cover the base
 
