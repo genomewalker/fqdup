@@ -1,8 +1,6 @@
-# How much memory will I need?
+# Memory and runtime
 
-Take two libraries with the same number of reads and the same mean read length. In one we have sequenced many copies of a few fragments. In the other almost every fragment occurs once. Which one takes more memory to sort? Which one takes more memory to deduplicate?
-
-[Sorting](Sort.md) works on all the records. [Deduplication](Derep.md) also has to index the distinct sequences. Start with the number of records, then count how many different sequences and words we have to store.
+[Sort](Sort.md) processes every record. For [derep](Derep.md), the number of distinct sequences also matters.
 
 ## Memory
 
@@ -13,25 +11,23 @@ Take two libraries with the same number of reads and the same mean read length. 
 | `extend` | Different interior words and graph connections | Number of distinct words in both orientations |
 | `derep` | Groups, retained bases, counts, candidate lists and requested membership data | Distinct sequences after filtering and peak memory of the selected model |
 
-Let $U$ be the number of distinct sequences and $\ell_i$ their lengths. With A, C, G and T we need two bits per base. If we pack all sequences consecutively, the minimum number of whole bytes for this encoding is
+The [sequence arena](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/arena.hpp#L389-L419) packs four bases per byte. Each of the $U$ sequences starts on a byte boundary. For lengths $\ell_i$, the packed bases occupy
 
 $$
-B_{\mathrm{bases}}=\left\lceil\frac{\sum_{i=1}^{U}\ell_i}{4}\right\rceil.
+B_{\mathrm{bases}}=\sum_{i=1}^{U}\left\lceil\frac{\ell_i}{4}\right\rceil.
 $$
 
-If each sequence starts at a byte boundary we instead sum $\lceil\ell_i/4\rceil$ over sequences. For 12.5 million sequences of exactly 65 bases this gives 212.5 MB instead of 203.125 MB. We still have to account for offsets, ambiguous calls, qualities, counts and the index. Neither number predicts the resident memory of the process.
+A 65 bp sequence takes 17 bytes. For 12.5 million such sequences the payload is 212.5 MB. Offsets, lengths, eligibility flags, counts and the index require additional memory.
 
-### What does the pair report cost?
+### Pair report
 
-Suppose we have $P$ raw pairs and $M$ merged records. To report on the $P-M$ missing pairs, the oriented model marks the ordinals of the merged pairs in a bitmap. It collects at most four 64-bit search keys per missing pair. It sorts and deduplicates these keys and indexes matching donors. It can then read the mates again and score one missing pair at a time.
-
-The bitmap needs approximately $P/8$ bytes. Before collapsing equal keys the key payload is at most
+For $P$ raw pairs and $M$ merged records, [report_pair_links](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/pair_links.cpp#L190-L222) marks missing pairs in a bitmap and collects up to four 64-bit keys per missing pair. The bitmap takes about $P/8$ bytes. Before deduplication the key payload satisfies
 
 $$
-B_{\mathrm{keys}}\leq 4\times 8\times(P-M)\ \text{bytes}.
+B_{\mathrm{keys}}\leq 32(P-M)\ \text{bytes}.
 $$
 
-With 10 million raw pairs and 5,513,418 merged reads this gives 1.25 MB for the bitmap and at most 143.57 MB of keys. The donor lists, vector capacity and existing family data are separate. These allocations reach their maxima at different times.
+For 10 million raw pairs and 5,513,418 merged reads this gives 1.25 MB for the bitmap and at most 143.57 MB for keys. The program indexes matching donors and [rereads the mates](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/pair_links.cpp#L266-L290) to score one missing pair at a time.
 
 We measured both commands on the same node with six threads and plain FASTQ files. Both runs wrote representatives and a cluster file. The second also wrote 4,486,582 rows to the report.
 
@@ -50,15 +46,15 @@ cmp plain.fqcl linked.fqcl
 | FASTQ and families | 61.14 | 1,082,784 | 1.03 |
 | Same files and pair report | 113.30 | 1,104,660 | 1.05 |
 
-The two `cmp` checks gave identical files. Peak RSS increased by 21.4 MiB. The extra passes over the input cost time, particularly when we have to decompress it again. These are single measurements with the fqdup 3.0.0 code. Use them to plan a test with your library.
+Both `cmp` checks passed. The report added 21.4 MiB to peak RSS and 52.16 seconds to elapsed time in this single comparison with fqdup 3.0.0.
 
 ## Paired-end merging
 
-For [merge benchmarks](Merge-benchmarks.md) we count **input pairs**. If a method retains fewer reads it may spend less time writing output. Compare the number of merged fragments, the two unmerged files and the orphans as well as elapsed time. Record which files were compressed and whether mate evidence was requested.
+Compare [merge benchmarks](Merge-benchmarks.md) in input pairs per second. Record the compression settings, mate evidence option and output counts. A program that discards more reads also writes less data.
 
 ## Throughput and I/O
 
-On Linux, use GNU `time` on the command you plan to run. Here we request four workers and put the temporary runs in the current directory.
+Measure wall time, CPU time and peak resident memory with GNU `time`.
 
 ```bash
 /usr/bin/time -v fqdup sort -i reads.fq.gz -o sorted.fq.gz \
@@ -72,7 +68,7 @@ $$
 \text{mean CPUs in use}=\frac{u+s}{t_p}.
 $$
 
-Speedup is $t_1/t_p$. If a run uses 80 CPU seconds in 10 seconds of wall time, it occupies eight logical CPUs on average. We still need the single-thread time to calculate speedup.
+A run using 80 CPU seconds in 10 seconds averages eight logical CPUs. Measuring speedup $t_1/t_p$ also requires a single-thread run.
 
 The shared FASTQ reader inflates gzip on one thread with ISA-L when available and zlib otherwise. For compressed output the shared writer can use several threads with BGZF through htslib. Otherwise it uses ISA-L or zlib. The packaged paired-end merger has its own I/O path.
 

@@ -1,8 +1,15 @@
 # fqdup extend
 
-After orienting our reads in the same direction we have two ending in `AAGCCGATCGACGTCCA`. In another two reads we can see one more base, a C. Did we clip one base too many in the first two reads? Let's see what happens if we use the sequence on either side of a read to group copies.
+Use overlapping reads from a merged shotgun library to group copies that may have lost a few terminal bases. Keep the original and extended files in the same order.
 
-Here we have the forward and reverse reads from the 17-base example in `tests/extend_decisions.sh`. We will keep the qualities high and add at most one base at each end.
+```bash
+fqdup extend -i sorted.fq.gz -o extended.sorted.fq.gz
+fqdup derep -i sorted.fq.gz --extended extended.sorted.fq.gz -o dedup.fq.gz
+```
+
+For one run with defaults, use `fqdup derep -i sorted.fq.gz -o dedup.fq.gz --extend`. For decisions based on the original mates, see the [paired example](Shotgun-and-capture.md#deduplicate-with-mate-support).
+
+**Worked example.** In this [17-base test case](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/tests/extend_decisions.sh#L49-L76), two longer reads support the same extra base on opposite strands.
 
 ```bash
 cat > short.fq <<'EOF'
@@ -28,7 +35,7 @@ fqdup extend -i short.fq -o extended.fq -k 17 --no-damage --max-extend 1
 paste short.fq extended.fq
 ```
 
-Read the sequence of the second record from right to left, complementing each base. The G that we add to its left is the same observation as the C on the right of the forward sequence. We should see the following two changes.
+The forward read gains a C on the right and its reverse complement gains a G on the left.
 
 ```text
                   original             extended
@@ -36,7 +43,7 @@ forward           AAGCCGATCGACGTCCA    AAGCCGATCGACGTCCAC
 reverse           TGGACGTCGATCGGCTT    GTGGACGTCGATCGGCTT
 ```
 
-Now we can check what we would have kept with and without extension. We turn off PCR correction to isolate the effect of grouping.
+Compare groups with PCR correction disabled.
 
 ```bash
 fqdup derep -i short.fq -o plain.fq --damage off --no-error-correct -c plain.tsv.gz
@@ -47,77 +54,68 @@ gzip -dc grouped.tsv.gz
 cat grouped.fq
 ```
 
-With reverse complements pooled, the two lengths give us two groups of two. After extension we expect one group of four. Of the two 18-base originals, `@support` comes first. We keep that read with its original C and quality. We still cannot tell whether the short inserts really ended there. If the fragment ends are what we want to measure, we can keep the plain groups and check how much our result depends on that last base.
-
-For a library of merged reads we would usually let `extend` estimate the damage profile.
-
-```bash
-fqdup extend -i sorted.fq.gz -o extended.sorted.fq.gz
-fqdup derep -i sorted.fq.gz --extended extended.sorted.fq.gz -o dedup.fq.gz
-```
-
-Keep the original file and the extension file in exactly the same order. For one run with the graph defaults we can use `fqdup derep -i sorted.fq.gz -o dedup.fq.gz --extend`. To use the original mate support when deciding which changes to keep, follow the [paired example](Shotgun-and-capture.md#deduplicate-with-mate-support).
+Pooling reverse complements gives two groups of two before extension and one group of four afterwards. The [longest original](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extension_groups.cpp#L87-L112) wins, with ties going to the first occurrence. Here `@support` keeps its original C and quality. If fragment endpoints matter, compare both results. A supported continuation alone cannot establish the true end.
 
 ## Algorithm
 
 ### Choose interior words
 
-We build the graph from the reads in this file. We use zero-based positions and exclude the right endpoint of an interval. For a read of length $L$ bases, let $a_5,a_3$ be the requested exclusion lengths. We take the 5′ end first so the two intervals cannot overlap.
+For length $L$ and requested exclusions $a_5,a_3$, the [graph](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L866-L875) uses a zero-based, half-open interval.
 
 $$
 m_5=\min(a_5,L),\qquad m_3=\min(a_3,L-m_5),\qquad I=[m_5,L-m_3).
 $$
 
-How do we get $a_5$ and $a_3$?
+[Mask selection](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L755-L785) follows this order.
 
-* With `--no-damage` both are zero. This takes precedence over manual lengths.
-* With `--mask-5` and `--mask-3` we use the two lengths only to build the graph. We skip the fit. There is no allowance for a damaged base when walking back over the read and no replacement of terminal bases in the output.
-* Otherwise we fit the [terminal profile](Damage-Aware-Deduplication.md#from-terminal-frequencies-to-a-mask) on the first 1,000,000 records by default. Reads shorter than 30 bases use a sample slot but do not contribute to the fit.
+* `--no-damage` sets both exclusions to zero.
+* Paired `--mask-5` and `--mask-3` skip fitting. They exclude bases only from graph construction.
+* Otherwise the [terminal profile](Damage-Aware-Deduplication.md#from-terminal-frequencies-to-a-mask) uses the first million records by default. Reads shorter than 30 bases [occupy a sample slot](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/damage_profile_estimate.cpp#L51-L82) but contribute no observations to the fit.
 
-For the empirical mask let $j$ be the distance in bases from the end, starting at zero. At each available position below 32, the 5′ channel uses T among T and C. At 3′ we use A among A and G for double-stranded libraries, T among T and C for single-stranded libraries and no 3′ channel for a neutral fit. For channel $c$, let $n_{cj}$ count the opportunities, $f_{cj}$ the observed fraction and $b_c$ its baseline. The single-stranded 3′ baseline is the background T frequency divided by the sum of the background T and C frequencies, with a positive denominator. The other two channels use their fitted baselines.
+At distance $j$ from either end, starting at zero, the [empirical mask](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/include/fqdup/empirical_damage_mask.hpp#L13-L43) tests each available channel $c$ over at most [32 positions](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/include/taph/damage_profile.hpp#L99-L100). The 5′ fraction is T among T and C. At 3′ use A among A and G for double-stranded libraries, T among T and C for single-stranded libraries and no channel for a neutral fit.
+
+Let $n_{cj}$ count opportunities and $f_{cj}$ be the observed fraction. Baseline $b_c$ comes from the fit except at single-stranded 3′ ends, where it is $T_{\rm bg}/(T_{\rm bg}+C_{\rm bg})$ for a positive denominator. Missing or invalid bins give no support. The default $\theta$ is 0.05.
 
 $$
 M_j=\mathbf{1}\{\text{some channel }c\text{ has } n_{cj}\ge100,\quad
 0\le f_{cj},b_c\le1,\quad f_{cj}-b_c>\theta\}.
 $$
 
-Missing or invalid bins give no support. The default $\theta$ is 0.05. We use the contiguous run from the terminus in this shared mask.
+Each [active end](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L580-L591) uses the initial run of this shared mask.
 
 $$
 a=\min\bigl(\{j:0\le j<32,\ M_j=0\}\cup\{32\}\bigr).
 $$
 
-For each end we use $a$ only if the profile is enabled and that end has a finite positive amplitude. A neutral 3′ channel always gets zero. If positions 0 and 2 pass and position 1 fails, we exclude just the first base at an active end. The isolated mark at position 2 has no effect on extension.
+An end requires an enabled fit and finite positive amplitude. A neutral 3′ end always gets zero. For example, marks at 0 and 2 alone exclude just one base.
 
 ### Build the graph
 
-An anchor is a word of $k$ bases. Adjacent words share $k-1$ bases. Before checking the calls we have at most
+**Upper bounds.** Before filtering, the interior supplies at most $N_k$ words and $N_{k+1}$ adjacent pairs.
 
 $$
 N_k=\max(0,L-m_5-m_3-k+1),\qquad
 N_{k+1}=\max(0,L-m_5-m_3-k)
 $$
 
-word starts and adjacent pairs respectively. A 30-base read gives 14 words at $k=17$. Excluding two bases at the left and three at the right leaves nine words and eight adjacent pairs. A read of exactly 17 bases can supply a word but no next base.
+At $k=17$, a 30-base read gives 14 words. Excluding two bases on the left and three on the right leaves nine words and eight pairs.
 
-For a word $w$ starting at $p$ we require $[p,p+k)\subseteq I$. All bases must be A, C, G or T, in either case, with Phred+33 scores $Q_i=\operatorname{ASCII}(q_i)-33\ge Q_{\min}$, by default 20. We also require
+For a word $w$ starting at $p$, the [graph builder](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L873-L934) requires $[p,p+k)\subseteq I$, A/C/G/T in either case and $Q_i=\operatorname{ASCII}(q_i)-33\ge Q_{\min}$ (default 20). A flanking base at $p-1$ or $p+k$ must also pass these checks to contribute an edge. Each word needs [at least three distinct dinucleotides](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L127-L135).
 
 $$
 \left|\{w_iw_{i+1}:0\le i<k-1\}\right|\ge3.
 $$
 
-For example, `ATATA` contains only AT and TA. We skip it even if all the calls have Q40. Each neighboring base, at $p-1$ or $p+k$, must itself be inside $I$, have a valid base and pass the quality cutoff to supply an edge.
-
-We encode A, C, G and T as 0, 1, 2 and 3. For codes $x_i$, the complement is $3-x_i$. The two orientations of a word share a key.
+For example, `ATATA` has only AT and TA. The [encoding](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L79-L125) assigns A, C, G and T codes $x_i=0,1,2,3$. Both strands share the [canonical key](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L935-L948).
 
 $$
 F(w)=\sum_{i=0}^{k-1}x_i4^{k-1-i},\qquad
 R(w)=\sum_{i=0}^{k-1}(3-x_i)4^i,\qquad K(w)=\min(F(w),R(w)).
 $$
 
-An odd word cannot equal its reverse complement because the middle base would have to complement itself. At $k=31$ we need 62 bits. The packed observation reserves seven of its 64 bits for flags and flanking bases. The table keeps the low 57 key bits and uses the high bits in choosing one of 4,096 shards. In particular two 31-mers with identical low bits can retain different successors.
+Odd $k$ rules out self-complementary words. A 31-mer uses 62 bits. Each [packed observation](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L239-L260) reserves seven bits for flags and flanks, keeps 57 key bits and uses the high bits to choose among 4,096 shards.
 
-A right neighbor contributes its base in the observed direction. A left neighbor contributes its complement in the opposite direction. This is how `@support` and `@support_rc` together reach the default minimum of two observations. For an oriented word $u$ and base $b$, let $N(u,b)$ count these observations, including repeated copies. The stored count and the set of supported bases are
+A right neighbour contributes its base in the observed direction. A left neighbour contributes its complement in the opposite direction. For oriented word $u$ and base $b$, let $N(u,b)$ count observations including copies. [Stored counts](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L392-L405) saturate at 255. [Support](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L620-L631) requires $t$ observations, two by default.
 
 $$
 C(u,b)=\min(255,N(u,b)),\qquad
@@ -126,15 +124,13 @@ $$
 
 ### Walk only unambiguous edges
 
-We try the rightmost word first for the right end, moving one position to the left on each retry. For the left end we start with the reverse complement of the leftmost word and move to the right. We try every encodable word, including words over fitted positions. We do not apply the quality cutoff again to the query. A word with an N cannot be an anchor.
-
-At start $p$, the number $s$ of already sequenced bases between the anchor and the end is
+Try [anchors](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L1129-L1208) from each end inward, one base at a time. The left walk uses reverse complements. Query words may overlap fitted positions and need only be encodable. An N disqualifies a word. At start $p$, the number of observed bases to retrace is
 
 $$
 s_{\rm right}=L-p-k,\qquad s_{\rm left}=p.
 $$
 
-For each step from $u$ we look up its oriented counts. Normally we need one supported base $b$. We drop the first base, append $b$ and check the new word $v$ from the other direction.
+An ordinary [step](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L658-L690) drops the first base of $u$, appends $b$ and checks the new word $v$ from the opposite direction.
 
 $$
 F(v)=(4F(u)+x_b)\bmod 4^k,\qquad
@@ -146,23 +142,24 @@ $$
 \deg^-(v)=|B(\operatorname{rc}(v))|=1.
 $$
 
-A missing word, no supported edge or several supported edges stop an ordinary step. At $k=5$, suppose `AACGT` continues only to `ACGTA`. If `TACGT` also leads to `ACGTA` with sufficient support, the second check sees two predecessors and we stop before adding A.
+Missing words or ambiguous edges stop the walk. For example, even if `AACGT` leads only to `ACGTA`, a second supported predecessor `TACGT` blocks the step.
 
-Number the steps $h=0,1,\ldots$ and use the fitted exclusion length $m$ for the end we are walking towards. For $h<s-m$ we must reproduce the observed base. On the right this is the base at $p+k+h$. On the left it is the complement of the base at $p-1-h$. An unknown base fails this check. For $s-m\le h<s$ the path can cross a fitted terminal position without agreeing with the call. Only steps $h\ge s$ add sequence.
+At step $h=0,1,\ldots$, let $m$ be the [fitted exclusion](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L745-L748) for this end. For $h<s-m$, the [retrace check](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L662-L666) requires agreement with the base at $p+k+h$ on the right or the complement at $p-1-h$ on the left. Unknown bases fail. For $s-m\le h<s$ the path may disagree. Only $h\ge s$ adds sequence.
 
-Take `AACGTG` and two copies of `AACGTAC` as in the junction example in `tests/extend_decisions.sh`. From `AACGT` the graph predicts A and then C. We still have one observed base to cross, a G. With no fitted mask the A fails and we cannot append C to make `AACGTGC`.
+In the [junction test](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/tests/extend_decisions.sh#L29-L47), two copies of `AACGTAC` predict A after `AACGT`. The observed G in `AACGTG` blocks the unmasked walk before it can append C.
 
-For a requested maximum $E$ bases per side and $w$ successful steps, the walk budget and the number of new bases are
+For maximum extension $E$ per side and $w$ successful steps, the [512 extra slots](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L742-L743) in the [walk buffer](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L1355-L1356) set the [walk budget and added length](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L1153-L1165).
 
 $$
 H=\min(s+E,E+511),\qquad 0\le w\le H,\qquad \ell=\max(0,w-s).
 $$
 
-The scratch buffer has $E+512$ slots and reserves one. Check `walk_budget_truncated` in `fqdup-extend.log` for attempts with $s>511$. We take the first anchor that gives $\ell>0$ on each side. We discard the retraced part and reverse complement the new left flank back into read orientation.
+One slot stays free. Attempts with $s>511$ increment [`walk_budget_truncated`](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L1329-L1338) in `fqdup-extend.log`. Each side keeps the first anchor yielding $\ell>0$. The [left flank](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L1193-L1206) returns to read orientation by reverse complementation.
 
-### When can we cross a fork?
+<a id="when-can-we-cross-a-fork"></a>
+### Crossing a fork
 
-There is one exception to the two degree checks. We must be retracing a fitted position, $0\le h<s$ and $s-h\le m$, with exactly two supported bases. They must be the expected pair in the direction of the walk.
+The [fork rule](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L636-L658) applies only during fitted retracing, $0\le h<s$ and $s-h\le m$. Exactly two bases must reach $t$.
 
 | End of the original read | Intact and damaged calls in the read | Intact and damaged calls in the walk |
 |---|---|---|
@@ -170,22 +167,22 @@ There is one exception to the two degree checks. We must be retracing a fitted p
 | 3′, double-stranded | G and A | G and A |
 | 3′, single-stranded | C and T | C and T |
 
-Let $U,D$ be the stored counts for the intact and damaged choices. With end amplitude $A$, decay $\lambda$ per base and channel background $b$, we calculate
+Let $U,D$ be stored counts for intact and damaged calls. With end amplitude $A$, decay $\lambda$ per base and channel background $b$, follow the intact base if $p_j$ is finite and
 
 $$
 j=s-1-h,\qquad p_j=A\exp(-\lambda j)+b,\qquad
 \frac{D}{U+D}\le\min(0.25,p_j+0.05).
 $$
 
-Both counts must reach $t$ and $p_j$ must be finite. When the inequality holds we follow the intact base and skip the predecessor check for this step. Otherwise the fork stops us. This rule never resolves a fork beyond the read.
+This step skips the predecessor check. All other forks stop the walk.
 
-With 18 C and 2 T observations on a single-stranded 3′ walk, $2/20=0.10$. At $p_j=0.08$ the cutoff is 0.13 and we follow C. The five percentage points are a tolerance. The cap requires $U\ge3D$, so a saturated $D=255$ always fails. Saturation of $U$ alone can inflate the observed fraction and stop a walk. These counts give us a rule for choosing a path, with no estimate of the probability that a particular molecule followed it.
+**Example.** With 18 C and 2 T observations at a single-stranded 3′ end, $2/20=0.10$. At $p_j=0.08$ the cutoff is 0.13, so C wins. The cap implies $U\ge3D$. A saturated $D=255$ always fails. Saturating $U$ can inflate the damaged fraction.
 
 ## Output format
 
-The output has one four-line record per input record in the same order, with the original header and qualities. Its length is $L+\ell_5+\ell_3$. Added bases receive `#` (Phred 2). A `.gz` suffix selects compression.
+**Use the extended file for grouping only.** The [writer](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L1250-L1288) preserves input order, headers and original qualities. Each record has $L+\ell_5+\ell_3$ bases. Added bases receive `#` (Phred 2).
 
-**Keep this file for grouping only.** Even if both new flanks have length zero, fitted positions in the original sequence can contain byte `0x01` for C or T at 5′ and single-stranded 3′ ends, or `0x02` for G or A at double-stranded 3′ ends. The writer leaves other bases and inferred flanks alone. Supply the original reads to `-i` and this file to `--extended`. See [how derep chooses the representative](Derep.md#extension-handling) and compare [family counts](cluster-format.md) before interpreting a decrease in distinct sequences.
+Even without extension, [fitted positions](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L568-L577) can contain byte `0x01` for C/T at 5′ or single-stranded 3′ ends, or `0x02` for G/A at double-stranded 3′ ends. Inferred flanks remain unchanged. Supply originals to `-i` and grouping records to `--extended`. See [representative selection](Derep.md#extension-handling) and [family counts](cluster-format.md).
 
 ## CLI reference
 

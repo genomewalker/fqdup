@@ -1,70 +1,47 @@
 # fqdup
 
-fqdup processes ancient DNA reads from shotgun and capture libraries without a reference genome. It merges overlapping mates, estimates terminal damage and groups likely PCR duplicates. The [tutorial](wiki/Shotgun-and-capture.md#choose-files-for-your-analysis) shows which outputs to use for damage-aware read translation with DART, de novo assembly and reference alignment.
+fqdup merges paired reads, estimates DNA damage and groups likely PCR duplicates in ancient DNA libraries. It works directly on FASTQ files without a reference genome.
 
-[Installation](#installation) · [Shotgun and capture tutorial](wiki/Shotgun-and-capture.md) · [Merge](wiki/Merge.md) · [Deduplication](wiki/Derep.md) · [Wiki](https://github.com/genomewalker/fqdup/wiki)
+[Installation](#installation) · [Shotgun tutorial](wiki/Shotgun-and-capture.md) · [Merge](wiki/Merge.md) · [Deduplication](wiki/Derep.md) · [Wiki](https://github.com/genomewalker/fqdup/wiki)
 
 ## Merge a paired library
 
+Run once per library with synchronized mates. Choose a new output directory.
+
 ```bash
 fqdup merge --check
-fqdup merge -1 library_R1.fastq.gz -2 library_R2.fastq.gz -o new_library
+fqdup merge -1 library_R1.fastq.gz -2 library_R2.fastq.gz -o paired --derep-evidence
 ```
 
-Run once per library with synchronized mates. Choose a new output directory.
-Use `new_library/merged.fq` for reconstructed fragments. Keep `r1.fq`,
-`r2.fq` and `orphan.fq` if longer fragments matter to your analysis.
-Selecting only merged reads favors molecules short enough to overlap.
+`paired/merged.fq` contains reconstructed fragments. Keep `r1.fq`, `r2.fq` and `orphan.fq` as well. Using only merged reads favors short fragments.
 
 ### Deduplicate with mate support
 
-To keep track of which bases the original mates support, use this workflow
-instead of the merge command above.
-
 ```bash
-fqdup merge -1 library_R1.fastq.gz -2 library_R2.fastq.gz -o paired --derep-evidence
 fqdup derep -i paired/merged.fq -o dedup.fq.gz --evidence paired/evidence.bin
 ```
 
-Use the two files from the same run. Do not sort, trim or filter the merged
-reads between commands. `derep` checks the pairing and uses mate support
-when deciding whether to group fragments that differ at a base.
+Keep the merged reads in their original order. If you only need the merged FASTQ, omit `--derep-evidence` from `merge`.
 
 ## How it works
 
-**Paired input.** `fqdup merge` places R1 against reverse-complemented
-R2 before quality trimming. It clips read-through adapters, builds a
-consensus for accepted overlaps and checks uncertain calls against other
-reads in the library. Short matches need stronger evidence because they
-occur more often by chance.
+* [Merge](wiki/Merge-algorithm.md) tests overlaps before quality trimming. It clips adapters and calls a [consensus](wiki/Consensus.md) for each accepted pair. Unmerged mates undergo separate trimming and a joint check of the surviving ends.
+* [Profile](wiki/Damage.md) estimates damage at fragment ends. Run it before grouping to inspect the original library.
+* [Derep](wiki/Derep.md) selects one representative per family. With mate evidence it can check whether both mates support a rare base. See [family models](wiki/Family-models.md) for capture libraries.
 
-For unmerged mates, Balanced Ends first finds a high-quality interval.
-It then estimates the error cost of retaining more sequence at each 3′ end.
-The final adjustment keeps more paired sequence across the library or
-falls back to the original endpoints. The [method](wiki/Merge-algorithm.md)
-explains the overlap odds, the trimming score and the shared error budget.
-
-**Consensus and deduplication.** `merge` keeps one record per merged pair.
-The final copy vote can change a base that both mates support. Without
-molecule labels it only considers [transversions that pass additional
-checks](wiki/Merge-algorithm.md#when-both-mates-support-the-original-base).
-The file `alleles.tsv` records both calls so you can recover the observed
-base and quality. Use `--preserve-alleles` when a single copy may matter.
-[Deduplication](wiki/Derep.md) then selects a representative
-from each retained sequence family. A family can contain more than one
-original molecule, especially at targets enriched by capture.
+`alleles.tsv` lists final proposals that conflict with both mates, including rejected edits. Use [`--preserve-alleles`](wiki/Merge-algorithm.md#when-both-mates-support-the-original-base) to protect private calls supported by both mates.
 
 ## Starting with merged reads alone
 
+
 If you have a merged FASTQ without mate evidence, sort it by read ID first.
-Run `fqdup profile` before grouping if you want to inspect terminal damage.
 By default, `derep` reports damage estimates. Use `--damage collapse` only
 if you want terminal masking to affect which reads group together.
 
 ### Deduplication with extensions
 
 ```bash
-fqdup sort -i new_library/merged.fq -o sorted.fq.gz --max-memory 8G
+fqdup sort -i paired/merged.fq -o sorted.fq.gz --max-memory 8G
 fqdup derep -i sorted.fq.gz -o dedup.fq.gz --extend
 ```
 
@@ -113,6 +90,11 @@ a different command line.
 
 ## Options
 
+[Command guide](wiki/Usage.md) · [Output formats](#output-formats)
+
+<details>
+<summary>fqdup merge</summary>
+
 ### `fqdup merge`
 
 ```bash
@@ -147,6 +129,11 @@ Run `fqdup merge --version` to record the merger build or
 [merge guide](wiki/Merge.md) covers adapter sequences, scratch space,
 record counts and troubleshooting.
 
+</details>
+
+<details>
+<summary>Preview and split one library</summary>
+
 ### Preview and split one library
 
 Use `profile` to preview counts and `split` to write the corresponding FASTQ
@@ -164,6 +151,11 @@ Only use `--witness-fastq` with a separate file from the same library.
 Recovered queries have their own stream. Witness reads never become output.
 For legacy model files and explicit output destinations use
 `profile --help-advanced` or `split --help-advanced`.
+
+</details>
+
+<details>
+<summary>fqdup profile</summary>
 
 ### `fqdup profile`
 
@@ -235,21 +227,17 @@ For [DART](https://github.com/genomewalker/dart), run `fqdup profile` on the mer
 
 The v3 profile includes `pi_damaged_point`, the estimated fraction of damaged molecules. A value of `-1.0` means the length-stratified mixture fit could not resolve that fraction. DART uses a resolved estimate as an empirical prior. Counting the same terminal signal again as independent evidence would double-count it.
 
-The `--json` output is libtaph's damage profile, with detail controlled by
-`--json-level` (`summary` < `standard` < `full`); `--no-oxog` drops the 8-oxoG
-channels from it. The fields themselves (deamination, CpG context, interior
-C→T clustering, 8-oxoG asymmetry, depurination, the damage-context summary,
-the eight damage-type channels, the ancient-fraction mixture decomposition,
-the preservation score, library QC) are libtaph's, not fqdup's — see the
-libtaph repository's `docs/fields/` (one page per field) and
-`docs/interpretation.md` for what each one means and how to read it. This
-README documents only what `fqdup profile` writes and which flags change it.
+Use `--json-level` to select `summary`, `standard` or `full`. The libtaph [field guide](https://github.com/genomewalker/libtaph/tree/151c0564f34621c37c35951d426de1ce6ce39fad/docs/fields) describes the output. `--no-oxog` omits the 8-oxoG channels.
 
-Library-type classification returns `unknown` when no damage signal is detectable
-(BIC cannot distinguish DS from SS on a flat profile). This is the correct conservative
-call — downstream `fqdup derep` treats `unknown` as DS for masking purposes.
+A flat profile can leave the library type `unknown`. For damage masking, `derep` treats `unknown` as double-stranded.
+
+</details>
+
+<details>
+<summary>fqdup trim</summary>
 
 ### `fqdup trim`
+
 
 Use `trim` on merged reads when the preparation and the terminal sequence
 suggest residual adapter. Check the [paired end and interior counts](wiki/Trim.md)
@@ -352,6 +340,11 @@ are the same at 1, 8 and 16 threads. Configuring with
 `-DFQDUP_RAW_SE_MUTANT=N` (N = 1–26) builds the suite against a deliberately
 broken copy of the trimmer, and each copy must fail its named check.
 
+</details>
+
+<details>
+<summary>fqdup extend</summary>
+
 ### `fqdup extend`
 
 ```
@@ -379,6 +372,11 @@ fqdup extend -i INPUT -o OUTPUT [options]
 
 Added bases receive quality '#' (Phred 2); original bases keep their original quality scores.
 
+</details>
+
+<details>
+<summary>fqdup sort</summary>
+
 ### `fqdup sort`
 
 ```
@@ -394,6 +392,11 @@ fqdup sort -i INPUT -o OUTPUT --max-memory SIZE [options]
 
 Temporary chunks use plain FASTQ. A `.gz` suffix compresses the final output.
 See [Sort](wiki/Sort.md) for memory use and the order of tied records.
+
+</details>
+
+<details>
+<summary>fqdup derep</summary>
 
 ### `fqdup derep`
 
@@ -521,6 +524,11 @@ once. A score of zero keeps groups separate. A positive score still has
 to pass the quality and recurrence checks. The score has no calibrated
 interpretation as the probability of a PCR error.
 
+</details>
+
+<details>
+<summary>fqdup split</summary>
+
 ### `fqdup split`
 
 To reproduce the profile preview, give both commands the same merged,
@@ -537,6 +545,11 @@ selected from the input. See [the split tutorial](wiki/Split.md) for
 selection rules and examples. Naming output files individually selects
 the legacy classifier, which can disagree with the preview. Run
 `fqdup split --help-advanced` for those options.
+
+</details>
+
+<details>
+<summary>fqdup view</summary>
 
 ### `fqdup view`
 
@@ -558,6 +571,11 @@ fqdup view -i FILE.fqcl [options]
   --json                  Emit structured JSON (schema fqdup.view.v1)
   --html PATH             Write self-contained HTML visualisation (top 50 clusters)
 ```
+
+</details>
+
+<details>
+<summary>fqdup gen</summary>
 
 ### `fqdup gen`
 
@@ -585,7 +603,7 @@ fqdup gen -o OUTPUT [options]
   --q-score N                      Constant Phred quality (default: 40)
 ```
 
----
+</details>
 
 ## Output formats
 
@@ -628,31 +646,9 @@ original representatives. To inspect the final genealogy, use
 
 ---
 
-## Algorithm summary
+## Methods
 
-The [worked examples](docs/Scientific-decisions.md) explain how the
-program scores a proposed change, which quantities come from the reads
-and which thresholds the developers chose. It quantifies the trade-off
-between correcting copied errors and retaining private alleles.
-
-- [Merge](wiki/Merge-algorithm.md) tests overlap placements before trimming.
-  Accepted overlaps yield one consensus. Pairs that remain separate undergo
-  quality trimming and a joint check of the surviving ends.
-- [Standard deduplication](wiki/Algorithm.md#fqdup-derep) groups reads by
-  sequence, then tests whether nearby sequences could be PCR copies.
-  By default a sequence and its reverse complement share a fingerprint.
-  [Damage masking](wiki/Damage-Aware-Deduplication.md) changes the fingerprint
-  when you select `--damage collapse`.
-- [Guarded deduplication](wiki/Derep.md#protecting-rare-changes-with-the-original-reads)
-  checks proposed joins against the original mate observations. For capture
-  libraries, see the [family models](wiki/Derep.md#other-family-models) for
-  assumptions about strand, recurrence and rare variants.
-
-The [algorithm guide](wiki/Algorithm.md) also covers sorting, extension and
-memory use. See [PCR error correction](wiki/PCR-Error-Correction.md) for
-the substitution rules and their limits.
-
----
+[Algorithms](wiki/Algorithm.md) · [Worked examples](docs/Scientific-decisions.md) · [Damage masking](wiki/Damage-Aware-Deduplication.md) · [PCR error correction](wiki/PCR-Error-Correction.md)
 
 ## Citation
 
@@ -665,6 +661,9 @@ Report the version of [fqdup](https://github.com/genomewalker/fqdup/releases) us
 - Fernandez-Guerra et al. (2025) [Two-million-year-old microbial communities from the Kap København Formation in North Greenland](https://doi.org/10.1101/2023.06.10.544454). *bioRxiv*.
 - Potapov & Ong (2017) Examining sources of error in PCR by single-molecule sequencing. *PLOS ONE*. doi:10.1371/journal.pone.0169774
 - Rochette NC et al. (2023) On the causes, consequences, and avoidance of PCR duplicates. *Mol Ecol Resour* 23:1299–1318. doi:10.1111/1755-0998.13800
+
+<details>
+<summary>Experimental double-stranded models</summary>
 
 ## Experimental DS event probability
 
@@ -721,3 +720,5 @@ A forward calculation sums the unchanged and converted ancestral possibilities a
 The native solver fits a mixture over the Python prototype's finite grid on a seeded reservoir of at most 40000 eligible reads. Its support search, optimizer and random generator differ from Python. It retains the whole library in packed memory for overlap queries. A 15-base internal seed beginning after the first six bases is checked in both orientations. It must contain all four letters. The query's first six bases do not enter the agreement check. For supporting reads extending at least five bases before the query, require 21 exact aligned bases or at least 24 with at most one mismatch. Supporting reads of 30 to 45 bases may also extend one to four bases before the query. These closer starts require 23 exact bases or at least 26 with at most one mismatch. A matching T near a supporting fragment end may itself reflect conversion. The native scorer estimates background T/C disagreement from complementary A/G observations outside the expected direction of damage, using one mismatch per 100 pseudo-observations in each direction. This combines sequence variation, base errors and overlap ambiguity. It assumes strand symmetry. It estimates the probability of conversion at the farthest agreeing offset from the fitted mixture. Each site receives one likelihood ratio comparing the observed supporting base under converted and unchanged target states. Multiple reads do not multiply this evidence. The log reports both control counts and smoothed disagreement rates. Co-starting reads never count as supporting reads. A supporting read may span both ends. Conflicts exclude a site. Multiple copies at the same relative start count once. Extremely repetitive seeds and saturated index buckets are skipped. The conditional model is approximate. Closely related genomes may supply matching sequence at the same relative position. Homologs can still yield misleading votes.
 
 Peak memory grows with the number and length of reads. For 500 million eligible 60-base reads the main arrays are projected at approximately 19.2 GiB with about 1.6 indexed ends per read. Allow additional memory for allocation overhead, wider directory blocks, co-running tools and input variation. Scores stream in input order. For very large runs use shell pipefail with compression and provision separate output space. Do not divide a single library into independent chunks for ranking, since cross-chunk overlaps would be lost. Rank separate libraries separately.
+
+</details>

@@ -1,19 +1,8 @@
 # fqdup view
 
-In our [35-read example](cluster-format.md) two reads differ from the
-most frequent sequence at positions 24 and 34. Did we also see a read
-with just the change at 24? Let's open `run.fqcl` from that example.
-
-```bash
-fqdup view -i run.fqcl
-fqdup view -i run.fqcl --top-members 10
-fqdup view -i run.fqcl --cluster 0
-fqdup view -i run.fqcl --staircase 0
-```
-
-If you want to follow along with your own library, save the tree when
-you run [derep](Derep.md). For example, with the original merged reads
-and the matching mate evidence from [merge](Merge.md), run
+Save the cluster tree when you [deduplicate](Derep.md) merged shotgun
+reads with their matching [mate evidence](Merge.md). The representative
+FASTQ alone cannot recover the tree.
 
 ```bash
 fqdup derep -i paired/merged.fq --evidence paired/evidence.bin \
@@ -24,22 +13,26 @@ fqdup view -i clusters.fqcl --top-edges 10
 fqdup view -i clusters.fqcl --html clusters.html
 ```
 
-Use `-i` or `--input` with the cluster file. Without a query we get
-the cluster count and metadata. Check the input name and library settings
-before comparing runs. The representative FASTQ alone cannot recover
-the tree. For a larger file, substitute an ID from the ranking for 0.
+With just `-i` or `--input`, `view` prints the cluster count and metadata.
+Use an ID from a ranking to inspect one family.
 
 ## Read the tree
 
-The root, node 0, is the packed sequence used for grouping. Its strand
-or masked bases can differ from the representative in the FASTQ.
-Each edge changes one base of its immediate parent. Positions start
-at zero in the root orientation. In the staircase a dot means the base
-matches the **root**. A letter shows the base we get after applying
-every change on the path.
+These commands use `run.fqcl` from the [35-read example](cluster-format.md).
 
-Here are just the four columns of `run.fqcl` where at least one row
-differs. We have labelled each row by the change that led to it.
+```bash
+fqdup view -i run.fqcl
+fqdup view -i run.fqcl --top-members 10
+fqdup view -i run.fqcl --cluster 0
+fqdup view -i run.fqcl --staircase 0
+```
+
+Node 0 is the packed root. Its strand or masked bases can differ from
+the FASTQ representative. Each edge changes one base of its immediate
+parent. Positions start at zero in the root orientation.
+
+In the [staircase](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/view.cpp#L161-L192), dots match the **root**. Letters show
+differences. Only four columns vary in this example.
 
 | Row | 18 | 24 | 34 | 40 | Subtree weight |
 |---|---|---|---|---|---:|
@@ -49,60 +42,57 @@ differs. We have labelled each row by the change that led to it.
 | Child | . | T | C | . | 3 |
 | Grandchild | . | T | C | A | 1 |
 
-The first step has three reads below it. All three continue to the
-next step, leaving $3-3=0$ at the first one. We have no read with just
-the T at 24. This matters if we want to take sequences from the display
-and align them. Check the [terminal nodes](cluster-format.md#reading-a-cluster)
-first. A staircase includes intermediate sequences inferred while
-writing the edits.
 
-More generally, for a node with incoming weight $W$ and immediate
-outgoing weights $W_1,\ldots,W_k$, its own support is
-$W-\sum_{i=1}^{k}W_i$. Use `n_members` as the incoming weight of the
-root. A root with ten reads and a single branch of weight three has
-seven reads of its own. Imported counts contribute to these weights.
+All three reads with T at 24 also carry C at 34. Subtracting the
+outgoing weight from the incoming weight leaves $3-3=0$ reads with
+just T at 24. Check [node support](cluster-format.md#reading-a-cluster)
+before treating a row as an observed sequence.
 
-### Which families do we see?
+If a path edits the same position twice, the [staircase](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/view.cpp#L104-L119)
+walks back toward the root, so the earlier edit wins. The
+[lookup index](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/view.cpp#L849-L865) applies edits from parent to child.
 
-For cluster $j$ let $N_j$ be `n_members` and let $d_g$ be the number of
-substitutions linking an absorbed group $g$ to its assigned parent.
-The number of edges is
+<a name="which-families-do-we-see"></a>
+### Ranking families
+
+For cluster $j$, let $N_j$ be `n_members` (including imported counts).
+The [writer](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep.cpp#L881-L900) emits one edge per substitution. A link from
+absorbed group $g$ to its parent with $d_g$ differences thus contributes
+$d_g$ to the total
 
 $$
 E_j=\sum_{g\ \mathrm{absorbed\ in}\ j} d_g.
 $$
 
-`--top-members N` sorts by decreasing $N_j$ and `--top-edges N` by
-decreasing $E_j$. For $J$ clusters and positive integer $N$, we get
-$\min(N,J)$ rows. The comparison uses only the chosen count. A tie
-does not expand the list. Our example has 35 members, four edges
-and five nodes, including the root. Depth counts edges from the root,
-so the grandchild is at depth three.
+[Rankings](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/view.cpp#L234-L265) return $\min(N,J)$ of $J$ clusters for positive
+$N$, largest first by $N_j$ (`--top-members`) or $E_j$ (`--top-edges`).
+Ties don't expand the list. The example has 35 members, four edges and
+five nodes. The grandchild's [depth](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/view.cpp#L288-L323) is three edges from the root.
 
 ```bash
 fqdup view -i clusters.fqcl --top-edges 20 --html changes.html
 fqdup view -i clusters.fqcl --top-members 10 --end-k 12 --json
 ```
 
-The self-contained HTML report includes the 50 largest families by
-member count by default. Choose one ranking per command. Selecting
-by edge count helps us find long paths. Neither selection gives a
-representative sample for estimating a library-wide error rate.
+The self-contained [HTML report](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/view.cpp#L1011-L1015) defaults to the 50
+largest families by member count. Choose one ranking per command.
+Either ranking selects a biased sample for library-wide error estimates.
 
-### Which changes are near the ends?
+<a name="which-changes-are-near-the-ends"></a>
+### Terminal substitutions
 
-For a sequence of length $L$ bases and an edge at $0\le p<L$, distances
-from the 5′ and 3′ ends are $p$ and $L-1-p$. Write $[P]$ for 1 when
-$P$ holds and 0 otherwise. The report uses fixed windows of 15 bases.
+For length $L$ and edge position $0\le p<L$, the [report](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/fqcl_viz.js#L28-L33)
+uses fixed [15-base windows](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/view.cpp#L39-L44). Write $[P]$ for 1 if $P$ holds
+and 0 otherwise.
 
 $$
 I_5(p)=[p<15],\qquad I_3(p)=[L-1-p<15].
 $$
 
-For edge $e$ let $x_e$ and $y_e$ be the reference and alternate bases
-and $p_e$ its position. The terminal totals are $\sum_e I_5(p_e)$ and
-$\sum_e I_3(p_e)$. The interior total is
-$\sum_e(1-I_5(p_e))(1-I_3(p_e))$. The damage-like counts are
+The [edge totals](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/fqcl_viz.js#L464-L477) are $\sum_e I_5(p_e)$, $\sum_e I_3(p_e)$
+and $\sum_e(1-I_5(p_e))(1-I_3(p_e))$ for the 5′ end, 3′ end and
+interior. For reference base $x_e$ and alternate $y_e$, the
+[damage-like counts](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/view.cpp#L326-L343) are
 
 $$
 D_5=\sum_e I_5(p_e)[x_e=C][y_e=T],
@@ -110,32 +100,32 @@ D_5=\sum_e I_5(p_e)[x_e=C][y_e=T],
 D_3=\sum_e I_3(p_e)[x_e=G][y_e=A].
 $$
 
-An edge counts once per applicable window, whatever its subtree weight.
-For $L=20$, positions 5 through 14 belong to both windows. A C→T at
-position 8 increases both terminal totals and only $D_5$. A G→A there
-increases only $D_3$ of the two damage-like counts. All four changes
-in our 60-base example are interior. After identifying damage-like
-edges the report groups remaining A↔G and C↔T changes as transitions
-and other substitutions as transversions. These descriptive windows
-play no part in fitting a [damage mask](Damage.md).
+Each edge counts once per applicable window regardless of subtree weight.
+For $L=20$, positions 5–14 overlap. A C→T at 8 adds to both terminal
+totals and only $D_5$. All four edits in the 60-base example are interior.
 
-### How many edges have a score?
+The [report](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/fqcl_viz.js#L23-L27) classifies remaining A↔G and C↔T changes as
+transitions and other substitutions as transversions. These windows
+are independent of the [damage mask](Damage.md).
+
+<a name="how-many-edges-have-a-score"></a>
+### Edge scores
 
 ```bash
 fqdup view -i run.fqcl --cluster 0 --json
 fqdup view -i run.fqcl --staircase 0 --json
 ```
 
-A finite score of zero is a measurement. A missing or nonfinite score
-appears as `score: null` with `score_evaluated: false`. Only the first
-edge of a multi-base link can carry its score. Use the model recorded
-for the run to interpret the value. The standard correction path can
-store its [likelihood score](PCR-Error-Correction.md), while the
-[family models](Family-models.md) pass their link score to the writer.
+[JSON](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/view.cpp#L344-L347) treats zero as a valid score and reports nonfinite
+values as `score: null` with `score_evaluated: false`. Only the
+[first edge](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep.cpp#L886-L896) of a link can carry its score. Interpret it
+using the run's model. [Standard correction](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L1109-L1141) can store a
+[likelihood score](PCR-Error-Correction.md). [Family models](Family-models.md)
+pass the [link's `log_bf`](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep.cpp#L1471-L1479) to the writer.
 
-For the displayed cluster let $S$ contain the edges with finite scores
-$s_e$. The report shows $|S|$ scored out of $E_j$ edges. For a histogram
-bin $B$ and nonempty $S$ we have
+For the displayed cluster, let $S$ contain edges with finite scores $s_e$.
+The [histogram](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/fqcl_viz.js#L397-L430) counts edges per bin $B$ and computes the
+mean for nonempty $S$.
 
 $$
 n_B=\sum_{e\in S}[s_e\in B],
@@ -143,44 +133,41 @@ n_B=\sum_{e\in S}[s_e\in B],
 \bar s=\frac{\sum_{e\in S}s_e}{|S|}.
 $$
 
-The range is the smallest through largest finite score. The plot marks
-zero and the mean. It extends from $\min(\min s_e-0.5,-3)$ to
-$\max(\max s_e+0.5,3)$ and uses the plotting scale's ticks for bin
-boundaries with a request for 20 ticks. With no scored edges we get
-a message and no mean. Scores and counts here describe recorded links.
-We cannot estimate the fraction of proposals rejected from this file.
+The plot marks zero and the mean. It requests 20 ticks for bin boundaries
+over $[\min(\min s_e-0.5,-3),\max(\max s_e+0.5,3)]$. The
+[summary](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/fqcl_viz.js#L447-L450) gives $|S|$ of $E_j$, the mean and the observed
+range. With no scores, the report omits the mean. Rejected proposals
+are absent from the file.
 
 ## Counting bundles
 
-We can look for surviving families of the same length with similar ends.
+Group surviving roots by length and sequence ends.
 
 ```bash
 fqdup view -i clusters.fqcl --bundle
 fqdup view -i clusters.fqcl --bundle --end-k 12 --min-bundle-size 2
 ```
 
-Copy a hexadecimal key from the first column of the second command
-and keep the same `--end-k` when we open it.
+Copy the hexadecimal key from the second command without `0x` and
+keep the same `--end-k`.
 
 ```bash
 fqdup view -i clusters.fqcl --bundle-staircase HEX --end-k 12
 ```
 
-Replace `HEX` with the printed digits, without a `0x` prefix.
-The bundle size is the number of roots with that key. The default
-minimum is 2. Set `--min-bundle-size 1` to include lone roots. Both
-the minimum and requested end length $K$ must be positive integers.
-`view` defaults to $K=16$ and records `end_k` in the top-query JSON.
+[Bundle size](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/view.cpp#L195-L217) counts roots per key. The minimum defaults
+to 2. Use `--min-bundle-size 1` to include lone roots. Both the minimum
+and requested end length $K$ must be positive integers. `view` defaults
+to $K=16$ and records `end_k` in top-query JSON.
 
-For $L>0$ the effective number of bases per end is
+For $L>0$, the [effective end length](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/include/fqdup/bundle_key.hpp#L25-L32) is
 $k=\max(1,\min(K,\lfloor L/2\rfloor))$. A 20-base root contributes
-ten bases per end at the default setting. A one-base root uses that
-base twice. The empty sequence has key zero.
+ten bases per end by default. A one-base root uses that base twice.
+The empty sequence has key zero.
 
-To reproduce the key, take the first and last $k$ decoded bases in
-stored orientation as strings $u$ and $v$. For a string $x$ use the
-64-bit FNV-1a hash $H(x)=h_{|x|}$ with ASCII bytes $x_i$, bitwise XOR
-$\oplus$ and hexadecimal constants
+Let $u,v$ be the first and last $k$ decoded bases in stored orientation.
+For ASCII bytes $x_i$, the [64-bit FNV-1a hash](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/include/fqdup/bundle_key.hpp#L12-L19) is
+$H(x)=h_{|x|}$, with $\oplus$ denoting bitwise XOR.
 
 $$
 h_0=\mathtt{cbf29ce484222325}_{16},
@@ -188,7 +175,7 @@ h_0=\mathtt{cbf29ce484222325}_{16},
 h_{i+1}=((h_i\oplus x_i)\cdot\mathtt{100000001b3}_{16})\bmod 2^{64}.
 $$
 
-The key printed as 16 hexadecimal digits is
+The [bundle key](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/include/fqdup/bundle_key.hpp#L23-L32) prints as 16 hexadecimal digits.
 
 $$
 K_L=H(u)\oplus
@@ -196,18 +183,15 @@ K_L=H(u)\oplus
 \oplus (2L).
 $$
 
-A shared key is a reason to compare the interiors. Distinct molecules
-can share ends and hashes can collide. The recurrence fit in `derep`
-uses candidate parents earlier in the analysis and defaults to 12
-bases per end. Even with `--end-k 12` its counts can differ from ours.
+Distinct molecules can share ends, and hashes can collide. Compare the
+interiors. Even at `--end-k 12`, counts can differ from the
+[`derep` calculation](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L48-L59), which uses eligible groups before correction.
 
-A root with an N can have the same packed sequence as one with an A.
-For a root flagged as unusable, `view` keeps counts and IDs, returns
-a null sequence and bundle key in the relevant JSON queries, and
-leaves the staircase empty. The bundle report counts these roots under
-`unkeyable_roots` separately from keys below the minimum size. Older
-files may lack the flag. Recreate them from the original reads if
-ambiguity could affect the result.
+N and A can share packed bits. For flagged roots, `view` keeps counts
+and IDs, returns a null sequence or key in relevant JSON queries and
+leaves the staircase empty. [Bundle JSON](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/view.cpp#L421-L454) counts
+`unkeyable_roots` separately from keys below the minimum. Older files
+may lack this flag.
 
 ## Why a lookup can return −1
 
@@ -217,28 +201,27 @@ fqdup view -i clusters.fqcl --dump-members
 fqdup view -i clusters.fqcl --dump-members --json
 ```
 
-For query sequence $s$ let $x$ be its uppercase form, $r(x)$ its reverse
-complement and $H$ here the XXH3 128-bit hash. The lookup key is
+For uppercase sequence $x$ from query $s$, reverse complement $r(x)$
+and XXH3 128-bit hash $H$, the [lookup key](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/view.cpp#L793-L824) is
 
 $$
 F(s)=\left(|x|,\min\{H(x),H(r(x))\}\right).
 $$
 
-The comparison uses the high word first and the low word to break ties.
-Reverse complementation maps non-ACGT symbols to N. The index includes
-all reconstructed nodes of each nonempty, usable root. The first
-cluster indexed for a key wins. A masked relative can differ from
-every node and give `-1`. The inferred row with only the T at 24
-could give a hit even though none of our reads had that sequence.
-Use a hit to find a tree to inspect. It cannot establish read provenance.
+Compare high words first, then low words. Reverse complementation maps
+non-ACGT symbols to N. The [index](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/view.cpp#L836-L878) includes every reconstructed
+node of each usable, nonempty root. The first cluster for a key wins.
+A masked relative can miss every node and return `-1`. The inferred
+sequence with just T at 24 can match even though no read had that
+sequence. A hit alone cannot establish read provenance.
 
-`--member-of` always prints tab-separated read name and cluster ID.
-It removes the leading `@` or `>` and stops the name at the first
-space or tab. `--dump-members` prints cluster ID and stored member
-string, one pair per line. Those strings identify representatives and
-internal groups, without the original names. With `--json` the dump is
-one JSON object per line with `cluster_id` and `members`. Other JSON
-queries use the `fqdup.view.v1` envelope with `fqcl`, `query` and `data`.
-The staircase lists differences from the root under `mutations`.
+[`--member-of`](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/view.cpp#L886-L906) prints tab-separated read name and cluster
+ID. Names omit the leading `@` or `>` and stop at the first space or tab.
+`--dump-members` prints cluster ID and stored member string per line.
+These identify representatives and groups, without original read names.
+With `--json`, the dump gives one object per line with `cluster_id` and
+`members`. Other JSON queries use the `fqdup.view.v1` envelope with
+`fqcl`, `query` and `data`. [Staircase JSON](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/view.cpp#L354-L381) lists differences
+from the root under `mutations`.
 
 [Cluster file format](cluster-format.md) · [Family decisions](Family-models.md)

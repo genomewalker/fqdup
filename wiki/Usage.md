@@ -1,20 +1,20 @@
-# Which files do we need?
+# Commands
 
-If you still have R1 and R2, keep them. Once we merge the reads we may have one T at a position where one mate had a C and the other had a T. From the merged sequence alone we cannot recover the disagreement.
+Keep R1 and R2 if you need to check disagreements between mates. A merged base alone cannot recover both observations.
 
 ## Command index
 
-| Starting material | Question | Command | Keep |
-|---|---|---|---|
-| Paired reads | How long is the insert? | [merge](Merge.md) | Merged reads, separate mates, orphans and optional mate evidence |
-| Single reads | Where does the adapter start? | [trim](Trim.md) | Trimmed FASTQ |
-| One library | Which substitutions accumulate at the ends? | [profile](Damage.md) | Fitted profile and diagnostic plots |
-| Reads and a damage model | Which reads can we classify? | [split](Split.md) | Selected, remainder and unresolved reads |
-| Reads in arbitrary order | How do we match identifiers? | [sort](Sort.md) | Sorted FASTQ |
-| Reads with different endpoints | Can we infer a common flank? | [extend](Extend.md) | Extended grouping sequences |
-| Copies from a library | Which fragments group together? | [derep](Derep.md) | Representatives and optional membership file |
-| A family file | What happened to a particular read? | [view](View.md) | Family sizes, links or an HTML report |
-| A sequence for a simulation | Where should we introduce substitutions? | [gen](Gen.md) | Simulated reads |
+| Starting material | Command | Keep |
+|---|---|---|
+| Paired reads | [merge](Merge.md) | Merged reads, separate mates, orphans and optional mate evidence |
+| Single reads | [trim](Trim.md) | Trimmed FASTQ |
+| One library | [profile](Damage.md) | Fitted profile and diagnostic plots |
+| Reads and a damage model | [split](Split.md) | Selected, remainder and unresolved reads |
+| Reads in arbitrary order | [sort](Sort.md) | Sorted FASTQ |
+| Reads with different endpoints | [extend](Extend.md) | Extended grouping sequences |
+| Copies from a library | [derep](Derep.md) | Representatives and optional membership file |
+| A family file | [view](View.md) | Family sizes, links or an HTML report |
+| A sequence for a simulation | [gen](Gen.md) | Simulated reads |
 
 ## Before deduplication
 
@@ -28,9 +28,9 @@ fqdup derep -i paired/merged.fq --evidence paired/evidence.bin \
 fqdup view -i clusters.fqcl --top-members 10
 ```
 
-`profile` reads the merged FASTQ without rearranging it. We can examine `preview/profile.html` before we group the reads. Do not trim or sort this FASTQ between `merge` and `derep`. Each entry in `evidence.bin` belongs to one merged record in order.
+Check `preview/profile.html` before grouping. Do not trim or sort `paired/merged.fq`. The records must stay in the same order as `paired/evidence.bin`.
 
-Where are the unmerged pairs? Look in `paired/r1.fq` and `paired/r2.fq`. Check `paired/orphan.fq` for reads whose mate was discarded. See the [worked example](Shotgun-and-capture.md#choose-files-for-your-analysis) before using just the representatives.
+Unmerged pairs are in `paired/r1.fq` and `paired/r2.fq`. Check `paired/orphan.fq` for reads whose mate was discarded. See the [worked example](Shotgun-and-capture.md#choose-files-for-your-analysis) before using just the representatives.
 
 ### From merged reads alone
 
@@ -43,7 +43,7 @@ fqdup derep -i sorted.fq.gz -o dedup.fq.gz
 
 ### Reuse existing extensions
 
-Suppose we want to compare grouping with and without [extensions](Extend.md). We can use the same originals for both runs.
+Use the same original reads to compare grouping with and without [extensions](Extend.md).
 
 ```bash
 fqdup extend -i sorted.fq.gz -o extended.sorted.fq.gz
@@ -55,18 +55,18 @@ The identifiers must agree in order. Supply the original reads with `-i`. If you
 
 ## Choose a model
 
-How many sequences are identical down to the last base? To get a count for sequences in the same orientation, start with the sorted FASTQ and leave extension grouping off.
+To count exact matches in the same orientation, start with the sorted FASTQ and leave extension grouping off.
 
 ```bash
 fqdup derep -i sorted.fq.gz --no-error-correct --damage off \
     --no-revcomp -o identical.fq.gz
 ```
 
-Check the number of reads that passed the length filter. Now omit `--no-revcomp` to group reverse complements as well. If the count changes, we know how much strand orientation matters in this library. Keep the same input and length limit when comparing the following decisions.
+Omit `--no-revcomp` to group reverse complements. Keep the same input and length limits when comparing counts.
 
 * [Masking](Damage-Aware-Deduplication.md) changes the key at susceptible positions.
 * [PCR correction](PCR-Error-Correction.md) tests whether a sequence could have arisen from a more abundant one.
-* [Family models](Family-models.md) use different combinations of sequence, abundance and mate support. Examine the consequences for rare variants in a capture library.
+* [Family models](Family-models.md) use different combinations of sequence, abundance and mate support.
 
 ## Option reference
 

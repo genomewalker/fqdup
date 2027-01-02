@@ -1,60 +1,37 @@
 # Paired-end merge benchmarks
 
-We have 100,000 pairs from a simulated single-stranded library, M-L3.
-After changing the merger we recover exactly the same number of complete,
-correct fragments, 86,977. We also lose 70,684 fewer positions. Did we
-keep more errors? Let's look at the two rows in the
-[per-library counts](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/evidence/scores.tsv).
-From the repository root run
-
-```bash
-awk -F '\t' 'NR==1 || ($1=="M-L3" && ($2=="fqdup" || $2=="fqdup56"))' \
-    benchmarks/merge/holdout-m/evidence/scores.tsv
-```
-
-The candidate (`fqdup56`) has six more positions with only incorrect
-calls than the staged build (`fqdup`). Its rate per million covered
-positions goes **down**. We'll work out why and see what we would
-choose if we needed intact fragments or as many terminal bases as
-possible.
+These [archived measurements](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/README.md#L1-L16) cover **fqdup v2**.
+For v3 conflict handling and allele evidence, see [Merge](Merge.md)
+and the [merge algorithm](Merge-algorithm.md).
 
 ## Merge accuracy and throughput
 
-We used **fqdup v2** for the measurements in the
-[benchmark archive](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/README.md). The v3 merger has different
-rules for conflicting observations and writes allele evidence. Use
-[Merge](Merge.md) and the [merge algorithm](Merge-algorithm.md) for
-the current workflow. None of the numbers below measures v3.
+Compare profiles within a panel. F and M used different molecules and
+fqdup builds. DS means double-stranded and SS means single-stranded.
 
-| Comparison | fqdup builds | What we can learn |
+| Comparison | fqdup builds | Measure |
 |---|---|---|
-| [Independent holdout M](#independent-holdout-m) | `57aaa2e94653c07d` against `d4a7c0195e08f13e` and 19 external profiles | How the frozen choices transferred to fresh draws |
-| [Development panel F](#development-panel-f) | retest `8becc7d63974b7e5` and 19 external profiles | How the profiles differed on reusable simulations |
-| [Real libraries](#real-libraries-10-million-pairs-each) | Retest, previous package and evidence writers identified below | Elapsed time, memory and the cost of saving support |
-
-Compare profiles on the same pairs. F and M contain different molecules.
-A DS library is double-stranded and an SS library is single-stranded.
+| [Independent holdout M](#independent-holdout-m) | Candidate `57aaa2e94653c07d`, staged `d4a7c0195e08f13e` and 19 external profiles | Accuracy on fresh draws |
+| [Development panel F](#development-panel-f) | Retest `8becc7d63974b7e5` and 19 external profiles | Accuracy and runtime on reusable simulations |
+| [Real libraries](#real-libraries-10-million-pairs-each) | Retest, previous package and evidence writers listed below | Time and memory on 10 million pairs |
 
 ## Independent holdout M
 
-The [protocol](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/protocol/protocol.md) fixed the
-settings and decision criteria before generating the data. The nine
-artificial references used seed 2026122060. Libraries M-L1 through
-M-L4 used seeds 2026122061 through 2026122064, respectively. Each
-library supplied 100,000 pairs of 151-base reads. The checks covered
-$4\times100{,}000\times2\times151=120{,}800{,}000$ input bases and
-found no coordinate or truth-base mismatches. There were no indels.
-We have new draws from four existing simulation profiles. Related
-copies within a library limit what we can infer from the pair count.
+The [protocol](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/protocol/protocol.md#L3-L14) fixed settings and decision criteria
+before simulation. Nine artificial references used seed 2026122060.
+M-L1 through M-L4 used seeds 2026122061–2026122064, respectively,
+with 100,000 pairs of 151-base reads each. The reported checks found
+no indels, coordinate errors or truth-base mismatches across
+$4\times100{,}000\times2\times151=120{,}800{,}000$ bases.
+These were fresh draws from four existing profiles. Related copies
+limit the number of independent observations.
 
 ### Fragment recovery
 
-The simulator supplies the expected complete sequence for 361,652
-pairs. The other 38,348 pairs have no merge target. In the
-[scorer](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/protocol/score.rb) an absent, empty, `-`
-or literal `null` target means no target. Let $T$ be the set of pair
-IDs with targets $t_i$, $J$ the IDs with a merged output $y_i$, and
-$[P]$ equal 1 for a true statement and 0 otherwise.
+Of 400,000 pairs, 361,652 had a target and 38,348 had none.
+The [scorer](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/protocol/score.rb#L68-L89) treats null, empty, `-` and literal `null` as
+no target. Let $T$ contain IDs with targets $t_i$, $J$ those with
+merged outputs $y_i$, and $[P]$ equal 1 when $P$ holds and 0 otherwise.
 
 $$
 \begin{aligned}
@@ -65,12 +42,11 @@ U &= |T\setminus J|,\qquad F=|J\setminus T|.
 \end{aligned}
 $$
 
-$E$ counts exact reconstructions. $S$ counts correct-length fragments
-with substitutions, once per fragment even if ten bases differ.
-$L$ counts truncated or extended fragments. $U$ counts missed targets,
-including those that yield two usable mates. $F$ counts false joins
-among pairs with no target. Thus $|T|=E+S+L+U$ and $|J|=E+S+L+F$.
-For profile $p$ the rank is $1+\sum_q[E_q>E_p]$. Ties share rank.
+$E$ counts exact fragments, $S$ correct-length fragments with one or
+more substitutions, and $L$ wrong lengths. $U$ counts missed targets
+even if both mates survive. $F$ counts false joins. Thus
+$|T|=E+S+L+U$ and $|J|=E+S+L+F$.
+[Rank](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/tables.rb#L49-L54) is $1+\sum_q[E_q>E_p]$ for profile $p$. Ties share rank.
 
 | Profile | Rank | Exact | Missed | False | Length errors | Substitutions |
 |---|---:|---:|---:|---:|---:|---:|
@@ -96,27 +72,18 @@ For profile $p$ the rank is $1+\sum_q[E_q>E_p]$. Ties share rank.
 | BBMerge-strict-ecct | 20 | 201,280 | 150,940 | 0 | 0 | 9,432 |
 | BBMerge-strict | 21 | 162,216 | 191,507 | 0 | 0 | 7,929 |
 
-For the candidate, $349{,}380+9{,}307+0+2{,}965=361{,}652$.
-Even with zero false joins we have 9,307 merged fragments with base
-errors. The candidate recovered **one more exact fragment than staged
-fqdup** and **3,008 more than SeqPrep**, the highest external profile
-by this measure. PEAR default missed 176 fewer targets and made 235
-false joins. Each leeHom version missed 160 fewer and made three false
-joins. The [archived ranking](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/RESULTS.md) includes
-both fqdup builds, so SeqPrep ranks third among all 21 profiles.
+The candidate recovered one more exact fragment than staged fqdup
+and 3,008 more than SeqPrep, the highest external profile. PEAR default
+missed 176 fewer targets than the candidate but made 235 false joins.
+Both leeHom versions missed 160 fewer and made three false joins each.
 
 ### Base retention and error
 
-Let's follow one molecule position in a pair whose mates survived
-separately. If R1 has the correct base and R2 the wrong one, we have
-one mixed position. If both are wrong we have one wrong-only position,
-even if the two bases differ from each other.
-
-For each pair $i$, take the union $P_i$ of molecule coordinates observed
-in its two input reads. Ignore adapter positions. For each $p\in P_i$
-let $c_{ip}$ and $w_{ip}$ count correct and incorrect passing observations
-placed there across merged reads, mates and singletons. Sum over
-unambiguously scored pairs and their distinct input positions.
+Count each [input molecule coordinate](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/protocol/score.rb#L122-L136) once per unambiguous pair,
+excluding adapters. At position $p$ of pair $i$, let $c_{ip}$ and
+$w_{ip}$ count correct and incorrect observations across passing
+outputs. The [scorer](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/protocol/score.rb#L85-L112) classifies each position as correct only
+($C$), wrong only ($W$), conflict ($M$) or omitted ($O$).
 
 $$
 \begin{aligned}
@@ -127,19 +94,18 @@ O&=\sum_{i,p}[c_{ip}=0][w_{ip}=0].
 \end{aligned}
 $$
 
-The tables call $M$ conflict. $C$, $W$ and $O$ count correct-only,
-wrong-only and omitted positions. The pooled rate uses the **covered**
-positions. Pool the counts before dividing. A zero denominator gives
-`NA`.
+One correct and one incorrect mate give a conflict. Two incorrect
+mates count once as wrong only. [Pool counts](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/tables.rb#L17-L21) before dividing
+by covered positions. The [per-library scorer](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/protocol/score.rb#L139-L144) returns `NA` for zero coverage.
 
 $$
 D=C+W+M,\qquad \mathrm{wrong\text{-}only\ ppm}=10^6\frac{W}{D}
 \quad (D>0).
 $$
 
-For the candidate $D=35{,}163{,}290+20{,}035+28=35{,}183{,}353$.
-We get $10^6\times20{,}035/35{,}183{,}353=569.45$ ppm after rounding.
-Another 983,053 positions were omitted.
+**Example.** The candidate covered $35{,}163{,}290+20{,}035+28=35{,}183{,}353$
+positions. Its 20,035 wrong-only positions give 569.45 ppm.
+The denominator excludes 983,053 omissions.
 
 | Profile | Correct only | Wrong only | Wrong-only ppm | Conflict | Omitted | Excluded pairs | Adapter bases |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -165,51 +131,40 @@ Another 983,053 positions were omitted.
 | BBMerge-strict-ecct | 36,044,541 | 78,227 | 2162.97 | 43,638 | 0 | 0 | 31,987,874 |
 | BBMerge-strict | 36,028,721 | 77,724 | 2149.07 | 59,961 | 0 | 0 | 39,539,446 |
 
-Compare the candidate with AR3 Mott 0.01. We have 2,130,095 fewer
-omissions and 324 fewer wrong-only positions. AR3 Mott 0.01 has fewer
-correct-length fragments with substitutions, but 9,830 merges of the
-wrong length. The scoring rule charges every input molecule position
-in those pairs as omitted. We cannot attribute the whole difference
-to trimming.
+Compared with AR3 Mott 0.01, the candidate had 2,130,095 fewer omissions
+and 324 fewer wrong-only positions. AR3 had fewer substitution-bearing
+fragments, but its 9,830 wrong-length merges count every input molecule
+position in those pairs as omitted. Trimming alone cannot explain the gap.
 
-Compared with leeHom 1.3.1 the candidate has 58,165 fewer wrong-only
-positions and **982,147 more omissions**. Both leeHom versions omit
-906 positions. Seven profiles omit none and each retains at least
-14,646 adapter bases. If we need complete fragments, we would start
-with the exact counts. For an analysis of terminal damage we would
-also inspect where the omissions fall and compare end profiles before
-settling on a trimming policy. These totals cannot tell us which end
-we lost.
+Compared with leeHom 1.3.1, the candidate had 58,165 fewer wrong-only
+positions and 982,147 more omissions. Both leeHom versions omitted 906.
+Seven profiles omitted none and retained at least 14,646 adapter bases
+each. For damage analysis, inspect end profiles separately. Totals
+cannot show which end lost bases.
 
 ### How the scorer places reads
 
-The [channel readers](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/protocol/score-all.rb) combine
-the two AR2 collapsed files, reverse-complement PEAR's unassembled
-reverse mate and exclude failed leeHom reads. Pair IDs use the first
-header token without the leading `@` or final `/1` or `/2`. The scorer
-rejects duplicate or incompatible outputs.
+The [channel readers](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/protocol/score-all.rb#L8-L52) combine AR2 collapsed files,
+reverse-complement PEAR’s unassembled R2 and skip failed leeHom reads.
+[Pair IDs](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/protocol/score.rb#L15-L33) use the first header token without `@` or a trailing
+`/1` or `/2`. Duplicate or incompatible outputs stop scoring.
 
-* A merge with the expected length maps directly to its target.
-  A false or wrong-length merge receives no coordinate credit. The
-  `synthetic` column sums the lengths in bases of these outputs,
+* [Correct-length merges](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/protocol/score.rb#L76-L89) map directly to targets. False and
+  wrong-length merges receive no coordinate credit. Their combined
+  output length is the synthetic base count
   $\sum_{i\in J\setminus T}|y_i|+\sum_{i\in J\cap T}|y_i|[|y_i|\ne|t_i|]$.
-* For a surviving mate we use its reported `FQT` mate and zero-based
-  interval $[s,e)$ with $0\le s$, $e=s+\text{output length}$ and
-  $e$ no greater than the input mate length. Otherwise we require
-  a unique occurrence in the indicated input mate, searching both
-  if the singleton has no mate label. For `fastp-correction` and
-  `BBMerge-strict-ecct` trimming is off and the start is fixed at zero.
-  This preserves substitutions without choosing a placement by truth.
-* Compare each placed base with the truth in that mate's orientation.
-  Every retained non-molecule base in unmerged output adds one to the
-  adapter count. An ambiguous placement excludes the whole pair from
-  coordinate and adapter counts. Nine pairs were excluded for AR3 Mott
-  0.01 on M. The fragment results still include them. An untraced mate
-  with no placement stops scoring.
+* [Mate placement](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/protocol/score.rb#L43-L66) uses the `FQT` mate and zero-based interval
+  $[s,e)$ with $0\le s$, $e=s+\text{output length}\le\text{input length}$.
+  Without a trace, require a unique match in the indicated mate or
+  search both for an unlabelled singleton. No match stops scoring.
+  `fastp-correction` and `BBMerge-strict-ecct` disable trimming, so
+  the reader fixes $s=0$ to preserve substitutions.
+* [Unmerged bases](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/protocol/score.rb#L89-L112) use truth in mate orientation. Each retained
+  non-molecule base counts as adapter. Ambiguity excludes the whole
+  pair from coordinate and adapter counts only (nine pairs for AR3 Mott 0.01).
 
-For pairs outside $J$, count two passing reads as paired, one as orphan
-and zero as dropped. These three counts plus $|J|$ must equal 400,000.
-The last column counts bases, the preceding three count pairs.
+Outside $J$, two passing reads count as paired, one as orphan and
+zero as dropped. These counts plus $|J|$ sum to 400,000 per profile.
 
 | Profile | Paired | Orphan | Dropped | Synthetic bases |
 |---|---:|---:|---:|---:|
@@ -237,8 +192,7 @@ The last column counts bases, the preceding three count pairs.
 
 ### Library effects
 
-The preparations differ in duplication, damage and uracil removal.
-Here are the candidate counts. UDG denotes uracil-DNA glycosylase.
+[Candidate counts](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/evidence/scores.tsv#L1-L85) by preparation. UDG denotes uracil-DNA glycosylase.
 
 | Library | Preparation | Targets | Exact | Missed | Wrong only | Omitted |
 |---|---:|---:|---:|---:|---:|---:|
@@ -247,10 +201,9 @@ Here are the candidate counts. UDG denotes uracil-DNA glycosylase.
 | M-L3 | SS, untreated | 90,152 | 86,977 | 815 | 5,943 | 491,771 |
 | M-L4 | DS, untreated | 90,767 | 88,271 | 736 | 3,342 | 30,010 |
 
-M-L2 and M-L3 account for 907,674 of 983,053 omissions. The frozen
-comparison uses candidate minus staged for each count $X$,
-$\Delta X=X_{\mathrm{candidate}}-X_{\mathrm{staged}}$. For ppm,
-subtract the rates computed from unrounded counts.
+M-L2 and M-L3 account for 907,674 of 983,053 omissions.
+[Differences](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/tables.rb#L30-L48) use $\Delta X=X_{\mathrm{candidate}}-X_{\mathrm{staged}}$
+and subtract unrounded rates for ppm.
 
 | Library | Exact | Missed | False | Length errors | Substitutions | Correct only | Wrong only | Conflict | Omitted | Excluded | Adapter bases | Wrong-only ppm |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -260,44 +213,46 @@ subtract the rates computed from unrounded counts.
 | M-L4 | 0 | 0 | 0 | 0 | 0 | +2,352 | -61 | 0 | -2,291 | 0 | 0 | -6.90 |
 | Combined | +1 | -1 | 0 | 0 | 0 | +89,790 | -305 | 0 | -89,485 | 0 | 0 | -10.14 |
 
-The protocol required more exact merges, fewer misses, more correct-only
-positions and fewer omissions in aggregate. False joins, length errors,
-wrong-only positions, conflicts, exclusions and adapter bases could
-not increase. The combined rows meet those conditions. In M-L3 we
-gained 70,678 correct-only positions and six wrong-only positions.
-The denominator grew by 70,684, enough to lower the rate by 5.02 ppm.
-If our question concerns **how many** errors we kept, the answer for
-this library is six more.
+The candidate met all pooled criteria. Exact and correct-only counts
+rose, misses and omissions fell, and none of the six remaining checks
+(false joins, length errors, wrong-only positions, conflicts, exclusions
+and adapter bases) increased.
 
-On a separate [repeat-rich development panel R](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/dev/paired.tsv)
-the candidate joined 5,757 pairs without targets and got 2,661 lengths
-wrong among 400,000 pairs. We should expect the sequence composition
-of a new library to matter. Zero observed false joins on M gives no
-guarantee on repetitive fragments.
+**M-L3 example.** Both builds recovered 86,977 exact fragments.
+The candidate covered 70,684 more positions, including 70,678 correct
+only and six wrong only. The larger denominator lowered the rate by
+5.02 ppm despite six additional errors. Inspect the [two rows](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/evidence/scores.tsv#L44-L64)
+from the repository root.
+
+```bash
+awk -F '\t' 'NR==1 || ($1=="M-L3" && ($2=="fqdup" || $2=="fqdup56"))' \
+    benchmarks/merge/holdout-m/evidence/scores.tsv
+```
+
+On [repeat-rich development panel R](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/dev/paired.tsv#L10-L17), summing the four
+`fqdup` rows gives 5,757 false joins and 2,661 length errors in
+400,000 pairs. Zero false joins on M did not carry over to repeats.
 
 ## Comparing the four development libraries
 
-The four libraries F-L1 through F-L4 use artificial sequence seed
-2026121880 and library seeds 2026121881 through 2026121884. The
-[retest](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/README.md) used `8becc7d63974b7e5`. We have 361,351 targets
-and 38,649 pairs without targets. The other 19 profiles kept their
-binaries and arguments. First-round predictions supplied the scores.
+F-L1 through F-L4 used [reference seed](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/README.md#L189-L193) 2026121880 and
+library seeds 2026121881–2026121884. The [retest](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/README.md#L9-L14)
+replaced staged fqdup with `8becc7d63974b7e5`, keeping the other
+19 binaries and arguments fixed. First-round predictions covered
+361,351 targets and 38,649 pairs without targets.
 
 ### Fragment reconstruction
 
-Read the first seven columns of the [retest table](#retest-results)
-together. The same [four outcomes](#fragment-recovery) account for
-every target. Here $349{,}033+9{,}321+0+2{,}997=361{,}351$.
-Compared with SeqPrep, fqdup recovered 3,044 more exact fragments.
-PEAR default missed 101 fewer targets and made 252 false joins. Each
-leeHom version missed 85 fewer and made two false joins.
+In the [F retest](#development-panel-f), fqdup recovered 3,044 more
+exact fragments than SeqPrep. Relative to fqdup, PEAR default missed
+101 fewer targets and made 252 false joins. Both leeHom versions
+missed 85 fewer and made two false joins each.
 
 ### Base errors and omissions
 
-These are the remaining counts summed from the
-[80 library rows](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/scores.tsv). Use them with the
-omissions, adapter bases and exclusions in the retest table. The
-[placement rules](#how-the-scorer-places-reads) apply here too.
+These [sums](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/full.rb#L72-L78) use the same [placement rules](#how-the-scorer-places-reads)
+for all [80 library rows](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/scores.tsv). See the [retest table](#development-panel-f)
+for omissions, adapter bases and exclusions.
 
 | Profile | Correct only | Wrong only | Conflict | Paired | Orphan | Dropped | Synthetic bases |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -322,36 +277,34 @@ omissions, adapter bases and exclusions in the retest table. The
 | BBMerge-strict-ecct | 36,225,789 | 78,194 | 43,789 | 188,946 | 0 | 0 | 0 |
 | BBMerge-strict | 36,209,413 | 77,691 | 60,668 | 229,510 | 0 | 0 | 0 |
 
-For fqdup we get $10^6\times19{,}738/(35{,}327{,}419+19{,}738+22)$,
-or 558.40 ppm. AR3 Mott 0.01 excluded four pairs on F.
+**Example.** The fqdup [rate](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/full.rb#L33-L36) is
+$10^6\times19{,}738/(35{,}327{,}419+19{,}738+22)=558.40$ ppm
+after rounding. AR3 Mott 0.01 excluded four pairs on F.
 
 ### Time and memory on panel F
 
-For profile $p$, library $l$ and repetition $r$, let $t_{plr}$ be elapsed
-seconds including startup and writing, and $R_{plr}$ the peak sampled
-resident set size of the process tree in MiB. Scoring was separate.
-The table reports
+For profile $p$, library $l$ and repetition $r$, $t_{plr}$ includes
+startup and writing but excludes scoring. $R_{plr}$ is peak sampled
+process-tree RSS in MiB. The [aggregation](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/full.rb#L79-L101) and
+[rounding](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/report.rb#L20-L26) give
 
 $$
 t_p=\sum_{l=1}^4\operatorname{median}_{r=1,2,3} t_{plr},
 \qquad R_p=\left\lceil\max_{l,r} R_{plr}\right\rceil.
 $$
 
-These 240 short runs used local NVMe storage and CPUs 80–95 on a shared
-node with an initial one-minute load of 86 on 96 logical CPUs. Order
-rotated and thread counts varied by program. The 12 leeHom 1.3.1 cases
-ran separately with the GCC 13.2 C++ runtime after a loader failure.
-Failed launches contributed no timings. Use the larger runs below for
-a comparison at 10 million pairs.
+The [240 runs](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/README.md#L53-L62) used local NVMe and CPUs 80–95 on a shared
+node (initial one-minute load 86 on 96 logical CPUs). Order rotated.
+Thread counts varied by program. After a loader failure, the 12
+leeHom 1.3.1 cases ran separately with GCC 13.2 libstdc++.
+Failed launches contributed no timings.
 
 ## Retest results
 
-The first table is the simulated F retest. The second uses real
-Ellesmere reads and a separate allocation. In that second table
-`fqdup` and `fqdup with evidence` are `8becc7d63974b7e5`. The previous
-package `13a0b3cd9bd70204` contains the M candidate repackaged after
-removing local build paths. The table comes directly from the
-[retest report](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/RESULTS.md).
+The [retest](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/RESULTS.md) used `8becc7d63974b7e5` for fqdup with and without
+evidence. The real-library comparison used a separate allocation.
+Its previous package `13a0b3cd9bd70204` was the [M candidate](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/README.md#L9-L12)
+repackaged without local build paths.
 
 <!-- begin retest -->
 ### Development panel F
@@ -393,25 +346,21 @@ Each cell shows median wall seconds (range) and peak sampled proportional memory
 | ss gzip | 5.75 (5.66–5.79) / 146 | 5.53 (5.48–5.57) / 74 | 6.21 (5.94–6.25) / 164 | 11.11 (10.81–11.85) / 161 | +5.36 s |
 <!-- end retest -->
 
-In the real-data rows both programs used 16 physical cores on
-`dandycmpn01fl`, a standard R2 adapter on DS and a shortened one on SS.
-The first 10 million pairs of each library supplied both the plain
-and level 1 gzip inputs. The driver rotated the arms, checked the four
-fqdup FASTQ outputs at warm-up and excluded an earlier attempt with
-the wrong SS adapter. These libraries have no known sequence truth.
+The [Ellesmere runs](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/README.md#L85-L107) used 16 physical cores on `dandycmpn01fl`,
+standard R2 for DS and shortened R2 for SS. Plain and level-1 gzip
+inputs contained the same first 10 million pairs per library.
+The [driver](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/throughput.sh#L47-L68) checked all four fqdup FASTQs at warm-up.
+Order rotated. An earlier attempt used the wrong SS adapter and was
+excluded. These reads have no known sequence truth.
 
-For three timed runs write $t=\operatorname{median}(t_1,t_2,t_3)$.
-Parentheses give $[\min_r t_r,\max_r t_r]$. At 10 million pairs,
-throughput is $10/t$ million pairs per second. Thus the plain DS
-median of 4.30 s gives about 2.33 million pairs per second. In these
-rows fqdup finished sooner on plain input and AR3 on gzip input.
-AR3 used less proportional memory in all four comparisons.
+For [median time](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/report.rb#L37-L45) $t$, throughput is $10/t$ million pairs
+per second. **Example.** Plain DS took 4.30 s, about 2.33 million
+pairs per second. Default fqdup finished sooner on plain inputs
+and AR3 on gzip. AR3 used less proportional memory in all four rows.
 
-The final number in each cell is peak sampled process-tree proportional
-set size (PSS), rounded to MiB. RSS charges each resident page in full
-to each process. PSS divides a shared page's bytes among its sharers.
-For resident pages $p$ in process $j$ at sample $s$, with size $b_p$
-bytes and sharing count $n_p$, the corresponding sampled peaks are
+The [sampler](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/time.rb#L5-L35) sums Linux process counters. In the idealized
+page accounting below, $b_p$ is page size in bytes, $n_p$ the number
+of sharers and $j(s)$ the pages resident in process $j$ at sample $s$.
 
 $$
 \mathrm{RSS}=2^{-20}\max_s\sum_j\sum_{p\in j(s)} b_p,
@@ -419,24 +368,21 @@ $$
 \mathrm{PSS}=2^{-20}\max_s\sum_j\sum_{p\in j(s)}\frac{b_p}{n_p}.
 $$
 
-Sampling can miss short peaks. Unmapped temporary files consume extra
-RAM on tmpfs. The observed ranges describe three runs, without enough
-information to estimate performance on a different node.
+[Sampling](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/time.rb#L47-L67) can miss short peaks. Unmapped tmpfs files use
+additional RAM. Three runs describe the observed range on this host.
 
 ### Saving mate evidence
 
-Extra time in the real-data table is $t_{\mathrm{evidence}}-t_{\mathrm{default}}$
-from unrounded medians. That build wrote 529,197,256 bytes for DS and
-415,999,009 for SS at warm-up. These timings depend
-on the writer. Two separate experiments used the same library sizes,
-16 physical cores, a warm-up and three timed runs per arm in rotation.
-Compare times within a row of one experiment.
+[Extra time](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/report.rb#L37-L45) is $t_{\mathrm{evidence}}-t_{\mathrm{default}}$
+using unrounded medians. Warm-up evidence files held 529,197,256 bytes
+for DS and 415,999,009 for SS. Each separate experiment below used
+10 million pairs, 16 physical cores, a warm-up and three timed runs
+per arm in rotation. Compare arms within each row.
 
-In the [writer comparison](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/writer/README.md) the default
-and parallel arms used `fdffacffdcebf36f`. The serial arm used
-`8becc7d63974b7e5`. Both serial and parallel arms saved evidence.
-Seconds saved are $t_{\mathrm{serial}}-t_{\mathrm{parallel}}$ before
-rounding. The driver checked matching FASTQ and evidence digests.
+The [writer comparison](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/writer/README.md) used `fdffacffdcebf36f` for default
+and parallel, `8becc7d63974b7e5` for serial. Both writers saved evidence.
+[Savings](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/writer/report.rb#L12-L22) are $t_{\mathrm{serial}}-t_{\mathrm{parallel}}$
+before rounding. The [driver](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/writer/compare.sh#L46-L63) checked FASTQ and evidence digests.
 
 <!-- begin writer -->
 | Library | Default (s) | Serial (s) | Parallel (s) | Saved (s) | PSS MiB, default / serial / parallel |
@@ -447,15 +393,14 @@ rounding. The driver checked matching FASTQ and evidence digests.
 | ss gzip | 7.94 | 13.51 | 9.34 | 4.16 | 164 / 157 / 208 |
 <!-- end writer -->
 
-In the [inline comparison](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/inline/README.md) replay
-used `fdffacffdcebf36f` with evidence. Default and inline used
-`4e54a35f8fc4757f` without and with evidence, respectively. Paired
-columns show replay then inline. CPU seconds are median accumulated
-CPU time. PSS and scratch are the largest sampled values over timed
-runs. Scratch includes staged outputs and temporary files, in units
-of $2^{30}$ bytes. The incomplete SS gzip block was discarded after
-a sampler failure and repeated on another set of cores on the same
-shared host.
+The [inline comparison](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/inline/README.md) used `fdffacffdcebf36f` for replay with
+evidence and `4e54a35f8fc4757f` for default without evidence and inline
+with evidence. Paired columns show replay then inline.
+[Summaries](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/inline/report.rb#L11-L23) use median wall and CPU seconds,
+maximum sampled PSS and maximum [allocated scratch](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/time.rb#L38-L67)
+including staged outputs and temporary files ($2^{30}$ bytes per GiB).
+After a sampler failure the incomplete SS gzip block was discarded
+and repeated on other cores of the same shared host.
 
 | Library | Default (s) | Replay (s) | Inline (s) | CPU s | PSS MiB | Scratch GiB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -466,11 +411,9 @@ shared host.
 
 ## Programs and settings
 
-Within each panel we gave all profiles the same input pairs. These v2
-fqdup builds applied Mott 0.01 and an end model to unmerged mates.
-AR3 Mott 0.01 could also shorten a merged fragment. PEAR and FLASH2
-received no adapter sequence. Keep these differences in mind when
-comparing even the profiles with the same minimum overlap.
+All profiles received identical pairs within a panel. These v2 builds
+used Mott 0.01 and an end model on unmerged mates. AR3 Mott 0.01 could
+also shorten merged fragments. PEAR and FLASH2 received no adapters.
 
 | Program | Version | Profiles in the tables |
 |---|---|---|
@@ -486,24 +429,22 @@ comparing even the profiles with the same minimum overlap.
 | SeqPrep | 1.3.2 | Both adapters, 11-base minimum overlap |
 | VSEARCH | 2.29.1 | Staggered overlaps allowed, 11-base minimum, 8% maximum differences |
 
-The three matched AR3 profiles use a minimum length of one, at most
-1,000,000 Ns, overlap and merge thresholds of 11, mismatch rate 0.08
-and no pre- or post-trim poly-X filter. The additive profile uses a
-merge threshold of 11 and disables both poly-X filters but retains the
-default length and N filters. The raw tables call the untrimmed profile
-`AR3-speed` and the additive profile `AR3-t29`.
+The three matched AR3 profiles used minimum length 1, at most
+1,000,000 Ns, overlap and merge thresholds 11, mismatch rate 0.08 and
+both poly-X filters off. Additive used merge threshold 11 and disabled
+both poly-X filters while keeping default length and N filters.
+`AR3-speed` means untrimmed and `AR3-t29` additive.
 
 AR2 used one worker and seed 1729. leeHom 1.3.1 used seed 20261217
-and gzip level zero. The older leeHom used default compression.
-For the full arguments see the [profile list](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/profiles.tsv),
-[holdout commands](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/protocol/predict) and
-[executable pins](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/protocol/pins.tsv). For F, use the
-[retest binaries](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/binaries.tsv).
+and gzip level zero. The older version used default compression.
+See the [profiles](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/profiles.tsv), [commands](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/protocol/predict#L35-L101),
+[M pins](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/protocol/pins.tsv) and [F binaries](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/binaries.tsv).
 
 ## Check the numbers
 
-We can check the archived tables without downloading the reads.
-From the repository root with Ruby 3 and CSV, run
+From the repository root, use Ruby 3 and CSV to check the archive
+without reads. `full.rb --summary` reports the older F reference.
+The diffs check the separate retest and holdout reports.
 
 ```bash
 cd benchmarks/merge
@@ -514,14 +455,10 @@ ruby full.rb --summary
 (cd holdout-m && ruby tables.rb | diff -u RESULTS.md -)
 ```
 
-Each successful empty diff means the table matches its archive.
-For M, sum the four [library rows](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/evidence/scores.tsv)
-per profile, using `fqdup56` for the candidate and `fqdup` for staged.
-On F the retest uses `fqdup` for its candidate. The single holdout
-predictions per library support the accuracy comparisons. To repeat
-the experiments we would also need the simulator, quality profiles,
-pinned executables and original input reads. The
-[retest instructions](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/README.md) give the commands and
-checksums.
+On M, `fqdup56` denotes the candidate and `fqdup` the staged build.
+On F, `fqdup` denotes the retest candidate in `retest/scores.tsv`.
+M used one prediction per profile per library. Repeating the experiments
+requires the simulator, quality profiles, pinned binaries and original
+reads. See the [commands and checksums](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/README.md).
 
 [Run fqdup merge](Merge.md) · [How it works](Merge-algorithm.md) · [Performance](Performance.md)

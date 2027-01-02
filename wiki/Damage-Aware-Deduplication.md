@@ -1,10 +1,10 @@
 # Damage-aware deduplication
 
-Suppose we find two fragments in the [horse capture library](Shotgun-and-capture.md) that start with `CAGT` and `TAGT`. The rest of the sequence is identical. Do we want to count them together? If we are interested in variation at that C, we need to see both sequences. If we suspect a terminal substitution, we can ask how many families we would join by allowing it.
+`--damage report` (default) leaves grouping keys unchanged. `collapse` can group, for example, otherwise identical reads starting `CAGT` and `TAGT` if the mask marks offset zero. Use `off` to skip damage and quality control.
 
 ## Compare the two policies
 
-Let's use the same merged reads twice. We switch off PCR correction so that we can see what the damage mask does on its own.
+Run both policies on the [SRR18349585 mammoth shotgun reads](Shotgun-and-capture.md). Disable PCR correction to isolate the effect of masking.
 
 ```bash
 fqdup derep -i paired/merged.fq -o report.fq.gz \
@@ -22,19 +22,17 @@ do
 done
 ```
 
-Column three is `count`. With the same reads retained we expect its sum to stay the same. When two singletons join we have one fewer family overall, two fewer singletons and one more family of size two. To see the whole distribution, run `gzip -dc collapsed.tsv.gz | awk 'NR>1 {print $3}' | sort -n | uniq -c` and compare it with `report.tsv.gz`. The hashes themselves can change when we change the mask.
-
-`--damage report` is the default. We get a damage estimate and the original grouping keys. `off` skips the damage and quality control pass. With `collapse` we allow the estimate to change the keys. Let's work out when our two reads can end up together.
+Compare family and singleton counts. With the same reads retained, total copies (column three, `count`) should agree. Joining two singletons removes one family and two singletons. Hashes can change between runs.
 
 ## From terminal frequencies to a mask
 
-First we check the library. Let $d_5$, $d_3$ and $d_c$ be the two end amplitudes and the combined amplitude from the [profile fit](Damage.md#how-much-of-the-excess-can-we-attribute-to-damage). Let $V$ denote validation by the joint damage model. The automatic mask is active in `collapse` when
+In `collapse`, [activation](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/damage_profile_estimate.cpp#L254-L259) depends on [joint validation](Damage.md#conversion-and-joint-validation) $V$, the end amplitudes $d_5,d_3$ and the combined amplitude $d_c$.
 
 $$
 V \quad\text{or}\quad \max(d_5,d_3,d_c)>0.02.
 $$
 
-Now we check individual positions. Count inwards from zero at each end. At distance $j$, let $n_{ej}$ be the number of eligible bases and $f_{ej}$ the observed product fraction at end $e$. We use the [terminal counts and backgrounds](Damage.md#reading-a-terminal-curve) as follows.
+The [empirical mask](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/include/fqdup/empirical_damage_mask.hpp#L13-L44) tests [observed fractions](Damage.md#reading-a-terminal-curve) $f_{ej}$ against background $b_e$ at each offset $j$ from end $e$.
 
 | End | Eligible bases | Product | Background |
 |---|---|---|---|
@@ -43,16 +41,16 @@ Now we check individual positions. Count inwards from zero at each end. At dista
 | 3′, single-stranded (SS) | C and T | T | Interior T divided by interior T plus C |
 | 3′, unknown | None | — | Excluded |
 
-For SS we need a positive, finite sum of the two interior frequencies. For either end we need finite support and both $f_{ej}$ and the background $b_e$ in $[0,1]$. Write $U_{ej}$ for those checks including the availability of the channel. The threshold $t$ is `--mask-threshold`, with $0<t<1$ and default 0.05. Before testing any positions, `derep` clears all 32 entries. For $j=0,\ldots,14$ it sets
+$U_{ej}$ requires an available channel, finite coverage $n_{ej}$ and both fractions in $[0,1]$. SS also needs a finite, positive interior T+C frequency. With `--mask-threshold` $0<t<1$ (default 0.05), offsets 0–14 follow
 
 $$
 M_j=\mathbf{1}\left\{\exists e\in\{5,3\}\colon
  U_{ej},\quad n_{ej}\ge100,\quad f_{ej}-b_e>t\right\}.
 $$
 
-**We use the same mask at both ends.** A 5′ observation can therefore join a 3′ G and A in a DS library, even when the 3′ channel alone has too few observations. If preparation is unknown, only 5′ contributes evidence and the key uses the DS base classes below. Positions 15–31 stay clear.
+**Both ends use the same mask.** A 5′ excess alone can mask a DS 3′ G/A pair. Unknown preparation uses only 5′ evidence. Gaps stay clear, as do offsets 15–31.
 
-Try it with a 5′ background of 0.48 and no supporting 3′ excess.
+**Worked example.** Assume a 5′ background of 0.48 and no 3′ excess.
 
 | Offset | T | C | Excess | Marked |
 |---|---:|---:|---:|---|
@@ -61,42 +59,38 @@ Try it with a 5′ background of 0.48 and no supporting 3′ excess.
 | 2 | 56 | 44 | 0.08 | Yes |
 | 3 | 54 | 36 | 0.12 | No, only 90 bases |
 
-An excess equal to the threshold fails. We leave the gap at offset 1 and stop at the observations, even if a fitted curve would continue above the threshold.
-
-How much confidence can we put in the first row? For $n$ independent Bernoulli observations with probability $p$,
+**Sampling bound.** For $n$ independent Bernoulli observations with probability $p$,
 
 $$
 \operatorname{SE}(\hat p)=\sqrt{\frac{p(1-p)}{n}}\le\frac{1}{2\sqrt n}.
 $$
 
-At 100 observations this bound is 0.05, as large as the default cutoff. We have also estimated the background, tried several offsets and possibly counted several copies of a molecule. Neither cutoff supplies a significance test. Sequence composition and adapter sequence can also shift a terminal fraction.
+At $n=100$ the bound equals the default cutoff, 0.05. The mask performs no significance test. Estimated backgrounds, duplicate copies and adapter sequence can affect it.
 
-If the [profile TSV](Damage.md#mask-computation) and the groups surprise us, check the reads used for the fit. `derep` samples the first 5,000,000 records by default (`--damage-deam-sample`) and scans up to 1,000,000 for adapter evidence (`--damage-scan`). Set either limit to 0 for all reads. A file sorted by length can give us a very different sample. `--damage-clip-pass report` reports suspected stubs. With `refit` the fit can use copies clipped at matching six-base stubs. `off` disables that clipping pass.
+If the [profile TSV](Damage.md#mask-computation) differs from grouping, check [sampling and clipping](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep.cpp#L1978-L2001). `--damage-deam-sample` takes the first 5,000,000 reads and `--damage-scan` scans up to 1,000,000 for adapters. Set either to 0 for all reads. `--damage-clip-pass report` reports stubs, `refit` can clip matching six-base stubs on copies for fitting and `off` skips clipping.
 
 ## What changes in a family
 
-For a read of length $L$ and sequence index $i$ we look up $M_i$ and $M_{L-1-i}$, taking out-of-range entries as zero. We replace bases in a temporary copy used for grouping.
+The [grouping key](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/damage_keys.hpp#L51-L74) uses $M_i$ and $M_{L-1-i}$ at index $i$ of a length-$L$ read. Out-of-range entries count as zero.
 
 | Preparation | C and T get the same token when | G and A get a second token when |
 |---|---|---|
 | DS or unknown | 5′ distance marked | 3′ distance marked |
 | SS | Either distance marked | Either distance marked |
 
-Both conditions can hold on a short read. The two tokens remain distinct. All other bases keep their original bytes. With reverse-complement grouping enabled (the default), we mask the reverse complement separately and take the smaller of the two XXH3 128-bit hashes, comparing the high half first. A tie keeps the forward orientation.
+The tokens stay distinct even where the ends overlap. By default, fqdup [masks both orientations](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep.cpp#L329-L354) separately and keeps the smaller XXH3 128-bit hash, high half first, forward on ties. The FASTQ retains one observed [representative](Derep.md). Keep `report` if the terminal variant matters.
 
-So our `CAGT` and `TAGT` fragments can share a key when offset 0 is marked and masking is active. An A at the same position stays distinguishable from the C. We still write an observed [representative](Derep.md). If we keep the read starting with C, the T has disappeared from the representative FASTQ. When we want to measure that variation, we keep the `report` result and compare the profiles before and after grouping.
-
-The [PCR correction search](PCR-Error-Correction.md#damage-zone-handling) treats the ends differently from the first grouping pass. Let $r$ be the number of consecutive marked offsets starting at zero, up to 32. The excluded lengths are
+[PCR correction](PCR-Error-Correction.md#damage-zone-handling) [excludes](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/damage_keys.hpp#L76-L83) only the initial run of $r$ consecutive marked offsets, up to 32.
 
 $$
 k_5=\min(L,r),\qquad k_3=\min(L-k_5,r).
 $$
 
-For marked offsets 0, 1 and 4, we mask all three in the first pass. On a sufficiently long read only the first two bases at either end fall outside the interior comparison. Offset 4 still counts there.
+For example, marking 0, 1 and 4 masks all three for grouping. On long reads offset 4 still enters the PCR comparison.
 
 ### Using a manual mask
 
-We can also repeat the comparison with a stated model. Here we give the 5′ end a half-distance of two bases and turn off the 3′ contribution to the calculation.
+This example gives the 5′ excess a half-distance of two bases and sets the 3′ amplitude to zero.
 
 ```bash
 fqdup derep -i paired/merged.fq -o manual.fq.gz -c manual.tsv.gz \
@@ -104,12 +98,12 @@ fqdup derep -i paired/merged.fq -o manual.fq.gz -c manual.tsv.gz \
     --damage-dmax 0.12,0 --damage-lambda 0.34657359
 ```
 
-These are example parameters. Use `--library-type ss` for SS token rules. Without that explicit setting the manual key uses the DS rules. One `--damage-dmax` value sets both ends. Two comma-separated values set 5′ then 3′. We can set them separately with `--damage-dmax5` and `--damage-dmax3`. A lone 5′ value carries over to 3′, whereas a lone 3′ value leaves 5′ at zero. Amplitudes lie in $[0,1]$. At least one positive amplitude activates the manual mask.
+[Manual settings](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep.cpp#L2002-L2014) use DS rules unless `--library-type ss` is explicit. `--damage-dmax` takes one value for both ends or two in 5′,3′ order. A lone `--damage-dmax5` sets both, a lone `--damage-dmax3` leaves 5′ at zero. Amplitudes lie in $[0,1]$. Any positive amplitude activates masking.
 
-`--damage-lambda` sets both decay rates in inverse bases. `--damage-lambda5` and `--damage-lambda3` set one each. Rates must be positive and default to 0.5. For each $j=0,\ldots,31$ the test is
+`--damage-lambda` sets both positive rates (default 0.5 per base). Use `--damage-lambda5` or `--damage-lambda3` for one end. The [manual mask](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/include/taph/damage_profile.hpp#L104-L110) tests offsets 0–31 without coverage, the 0.02 activation cutoff or `--damage-bg`.
 
 $$
 M_j=\mathbf{1}\left\{\max\left(d_5 e^{-\lambda_5 j},d_3 e^{-\lambda_3 j}\right)>t\right\}.
 $$
 
-We are supplying excesses directly. Coverage, the automatic activation threshold and `--damage-bg` (default 0.02) do not enter this comparison. With $\lambda_5=\log(2)/2$ the excess is 0.06 at offset 2 and about 0.042 at offset 3. We mark 0–2 **at both ends**, even though we set the 3′ amplitude to zero.
+In this example $\lambda_5=\log(2)/2$ gives 0.06 at offset 2 and about 0.042 at offset 3. Offsets 0–2 are marked at both ends.

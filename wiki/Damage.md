@@ -1,14 +1,14 @@
 # fqdup profile
 
-Let's take the [horse SD67 capture library](Shotgun-and-capture.md). After merging we have 131,618 fragments. How many of them tell us what is happening at the ends? And if we see an excess of T at the 5′ end, can we put a number on the fraction of damaged reads?
+Profile one physical library at a time. Start with the [Yuka mammoth shotgun reads](Shotgun-and-capture.md) from SRR18349585.
 
 ```bash
-fqdup profile -i paired/merged.fq -o preview
+fqdup profile -i paired/merged.fq -p 3 -o preview
 ```
 
-Open `preview/profile.html`. In the tutorial example 120,432 fragments entered the bulk fit. The other 11,186 were shorter than 30 bases. Keep them. We can still use them in [derep](Derep.md). If we quote a damage estimate for this library we should say which fragments contributed.
+Open `preview/profile.html`. Of 567,391 merged fragments, 114,705 were shorter than 30 bp. The [bulk fit](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_update.cpp#L127-L163) used **452,686**. Short reads remain available to [derep](Derep.md).
 
-We get the values behind the plots in `preview/profile.json` and a preview of [split](Split.md) in `preview/report.json`. Use a fresh directory each time. For the rest of the exercise we want the counts as well, so let's name the files ourselves.
+`preview/profile.json` holds the estimates. `preview/report.json` previews [split](Split.md) on the same input. Use a fresh directory. For per-position counts, name the exports separately.
 
 ```bash
 fqdup profile -i paired/merged.fq --json profile.json --tsv profile.tsv
@@ -19,7 +19,7 @@ column -t profile.tsv
 
 ## Options
 
-Use one physical library at a time. With `-i` alone we can read the summary in the terminal. Add `-o DIR` to keep the reports. Leave out `-o` for paired input and individual exports. The [split options](Split.md) for preserving ends and using overlaps also apply to the directory preview.
+With `-i` alone the summary goes to the terminal. Use `-o DIR` for reports on single or merged reads. Paired input and individual exports omit `-o`. [Split options](Split.md) also apply to the directory preview.
 
 | Flag | Use | Default |
 |---|---|---|
@@ -42,13 +42,13 @@ Use one physical library at a time. With `-i` alone we can read the summary in t
 | `--no-oxog` | Disable the additional 8-oxoG analysis on merged input | Analysis on for merged input |
 | `--min-length N`, `--max-length N` | Length filters in bases for individual exports, 0 removes the corresponding bound | 0, 0 |
 
-The adapter scan samples a prefix. If we have sorted the file by length or quality we can use `--adapter-scan-reads 0`. Matching stubs can be clipped for profiling. When all the records carry intact fqdup merge tags with the original length and full span, the wrapper preserves the ends. For directory output we can request `--preserve-ends` explicitly. Keep the treatment of the ends the same when comparing runs. The two split model exports require a replayable single-end file.
+The adapter scan samples a prefix. For sorted files consider `--adapter-scan-reads 0`. Matching stubs may be clipped for profiling. The [directory command](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/profile.cpp#L321-L379) preserves ends when all merge tags record intact full spans or with `--preserve-ends`. Both split model exports need replayable single-end input.
 
-A positive `--min-length` below 30 allows a separate short-fragment calculation from $\max(16,\text{min-length})$ through 29 bases. It leaves the 30-base cutoff for the bulk fit in place.
+A positive `--min-length` below 30 enables [separate short-fragment counts](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_update.cpp#L90-L147) from $\max(16,\text{min-length})$ through 29 bp. The bulk cutoff stays at 30.
 
 ## Reading a terminal curve
 
-Pick the first row of `profile.tsv`. For a read of length $L$, offset $j$ refers to index $j$ from the left and $L-1-j$ from the right, with $j=0,\ldots,14$. For the three possible observations, count the indicated bases at that end and position.
+For length $L$, [terminal counts](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_update.cpp#L149-L203) use indices $j$ and $L-1-j$ for $j=0,\ldots,14$. The 3′ product depends on the preparation, double-stranded (DS) or single-stranded (SS).
 
 $$
 f_{5j}=\frac{T_{5j}}{C_{5j}+T_{5j}},\qquad
@@ -56,15 +56,15 @@ f_{3j}^{DS}=\frac{A_{3j}}{G_{3j}+A_{3j}},\qquad
 f_{3j}^{SS}=\frac{T_{3j}}{C_{3j}+T_{3j}}.
 $$
 
-DS means double-stranded and SS single-stranded. Call the denominator $n_j$. If 150 reads reach the first base and only 90 carry C or T, we have 90 observations for the 5′ curve. The TSV writes `-1` below 100 observations. Leave those values out of averages.
+Coverage $n_j$ counts only bases in the denominator. For example, 90 C or T calls among 150 reads give 5′ coverage 90. Exclude the TSV sentinel `-1` for coverage below 100.
 
-Where do we measure the background? On each merged fragment we pool A, C, G and T counts over the half-open interval
+The [interior window](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_update.cpp#L300-L330) on a merged fragment is
 
 $$
 \left[\max(15,\lfloor L/3\rfloor),\ \min(L-15,\lfloor 2L/3\rfloor)\right).
 $$
 
-A 60-base fragment supplies indices 20–39. A 30-base fragment supplies terminal observations and no interior positions. Let $u_X$ be the proportion of interior calls carrying base $X$ after pooling. With $[x]_a^b=\min(b,\max(a,x))$, the two initial fitted backgrounds are
+A 60-base fragment supplies indices 20–39. A 30-base fragment supplies none. With [pooled interior proportions](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_init.cpp#L216-L230) $u_X$ and clipping $[x]_a^b=\min(b,\max(a,x))$, the initial backgrounds are
 
 $$
 b_T=\left[\frac{u_T}{u_T+u_C+0.001}\right]_{0.001}^{0.999},
@@ -72,36 +72,30 @@ b_T=\left[\frac{u_T}{u_T+u_C+0.001}\right]_{0.001}^{0.999},
 b_A=\left[\frac{u_A}{u_A+u_G+0.001}\right]_{0.001}^{0.999}.
 $$
 
-The small addition is on the frequency scale. Check how much interior sequence we have before interpreting a fit to very short molecules.
-
 ### Fitting the decrease towards the interior
 
-Suppose we count 60 T and 40 C at offset zero and have $b_T=0.48$. We get $f_{50}=0.60$ and an excess of 0.12. We still have no way of knowing which of those 60 T calls, if any, were originally C.
-
-The initial fits in libtaph use T at 5′ and A at 3′. Once the preparation is resolved, SS gets a separate 3′ T fit by the same procedure. For background $b$, frequency excess $A$ at zero and rate $\lambda$ in inverse bases, we predict
+The [decay fit](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_helpers.hpp#L70-L156) uses [5′ T and 3′ A](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_decay.cpp#L5-L19), with a [separate 3′ T fit](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize.cpp#L113-L135) for SS. The half-distance follows from the rate $\lambda$ per base.
 
 $$
 \hat f_j=b+A e^{-\lambda j},\qquad j_{1/2}=\frac{\log 2}{\lambda}.
 $$
 
-With $A=0.12$ and a half-distance of two bases we expect 0.54 at offset 2. Let's see why the fitted curve can miss the first point.
+**Example.** With 60 T, 40 C and $b_T=0.48$, the observed excess is 0.12. A curve with $A=0.12$ and half-distance two predicts 0.54 at offset 2.
 
-1. Start with $\lambda=0.2$ and $A=\max(0,f_1-b)$ if $n_1\ge100$, otherwise zero. Fewer than five covered offsets among 1–9 returns these initial values and an error sentinel of 1.
-2. If $A>0.01$, take offsets 1–9 with $n_j\ge100$ and $f_j-b>0.005$. Set $w_j=n_j$ and $y_j=\log(f_j-b)$. With weighted means denoted by bars, the slope and intercept are
+Start at $\lambda=0.2$ and $A=\max(0,f_1-b)$ if $n_1\ge100$, else $A=0$. Fewer than five covered offsets among 1–9 returns these values and error 1. For $A>0.01$, regress $y_j=\log(f_j-b)$ at offsets 1–9 with $n_j\ge100$ and excess above 0.005. Bars denote means weighted by $w_j=n_j$.
 
 $$
 s=\frac{\sum_j w_j(j-\bar j)(y_j-\bar y)}
         {\sum_j w_j(j-\bar j)^2},\qquad a=\bar y-s\bar j.
 $$
 
-3. Fit only if $\sum w_j$ times the slope denominator exceeds $10^{-6}$. Use $\lambda=[-s]_{0.05}^{0.5}$ and accept $e^a$ as the amplitude if $0<e^a<1-b$. Otherwise retain the initial amplitude. Bound the resulting amplitude to $[0,1-b-0.001]$.
-4. Check the residuals on the frequency scale over covered offsets 1–14. The reported error is
+Fit only if the slope denominator times $\sum w_j$ exceeds $10^{-6}$. Set $\lambda=[-s]_{0.05}^{0.5}$. Replace $A$ by $e^a$ only for $0<e^a<1-b$, then clip to $[0,1-b-0.001]$. Covered offsets 1–14 give
 
 $$
 \mathrm{RMSE}=\sqrt{\frac{\sum_j n_j(f_j-\hat f_j)^2}{\sum_j n_j}}.
 $$
 
-Offset zero never enters that regression. To check for a displaced peak, libtaph compares the unsmoothed terminal and interior fractions. Write $E_j$ for their difference. Either $E_0<-0.005$ with $E_1>0.01$, or $E_1>0.02$ with $E_1-E_0>0.03$, flags a gap. At 5′ an excess of G above 0.07 also flags the first base. At 3′ the A fraction among A and G can instead exceed the pooled fraction at 1–4 by more than 0.05. Look at `position_0_artifact_5prime` and `fit_offset_5prime` in the [context evidence](#damage-context-profile-json-only).
+The [first-base check](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_init.cpp#L31-L138) uses unsmoothed excesses $E_j$. It flags $E_0<-0.005$ with $E_1>0.01$, or $E_1>0.02$ with $E_1-E_0>0.03$. A 5′ G excess above 0.07 or a 3′ A fraction among A/G more than 0.05 above offsets 1–4 also flags that end.
 
 ### Paired-end mode
 
@@ -110,9 +104,7 @@ fqdup profile -1 R1.fq.gz -2 R2.fq.gz \
     --json paired.json --html paired.html
 ```
 
-We use R1 for the 5′ end and its middle for the background. Complementing the start of R2 puts the 3′ end in fragment orientation. Running the mates separately would count both starts as 5′.
-
-Both mates need at least 30 bases. For every candidate insert length $m$ from 15 through the shorter mate length, compare the first 15 R2 bases with the reverse complement of R1 indices $[m-15,m)$. An N counts as a mismatch. At most three mismatches at any candidate length excludes the pair as possible read-through. Check `library_call.bic.pe_short_insert_skipped`. A genuine repeated motif can pass this screen.
+[Paired profiling](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_update.cpp#L2099-L2237) uses the start and middle of R1 for 5′ and background, and complements the start of R2 for 3′. Both mates need 30 bases. For each insert length $m$ from 15 through the shorter mate length, compare the first 15 R2 bases with reverse-complemented R1 indices $[m-15,m)$. An N counts as a mismatch. At most three mismatches at any length excludes possible read-through (`library_call.bic.pe_short_insert_skipped`).
 
 ### Library-type detection
 
@@ -120,16 +112,16 @@ Both mates need at least 30 bases. For every candidate insert length $m$ from 15
 jq '.library_call.bic' profile.json
 ```
 
-For the horse example we want to know why the profile suggests SS. Look at `library_bic_winner_model`, `library_bic_second_model` and `library_bic_margin`. Then compare the final call with the laboratory record. The preparation determines whether we look for A among G and A or T among C and T at 3′.
+For SRR18349585, `M_DS_symm` scored 9,635,000.62 and `M_DS_symm_art` scored 9,635,012.88. Lower BIC wins. The [runner-up minus winner](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_libtype.cpp#L745-L777) gives a **12.26** margin. The inferred preparation was **ds**. If the preparation is known, give `profile` and `split` the same `--library-type`.
 
-The comparison uses four observations. We fit 5′ T and 3′ A decays, a 3′ A spike at zero and a 3′ T decay. The T channels use $b_T$ and the A channels $b_A$. With start $s=1$, last offset 10 and the initial 5′ decay rate, put $x_j=e^{-\lambda(j-s)}$. For each decay we need at least three offsets with $n_j\ge100$. The spike fits offset zero alone with the same coverage floor. For the symmetric DS fit we pool the first two decays, keeping a separate background for each and requiring support on both sides.
+[Channel fits](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_helpers.hpp#L177-L317) compare 5′ T, 3′ A and 3′ T decays plus a 3′ A spike at zero. Start at $s=1$, end at 10 and use $x_j=e^{-\lambda(j-s)}$ with the initial 5′ rate. A decay needs three offsets with $n_j\ge100$, the spike only offset zero. The symmetric DS fit pools 5′ T and 3′ A with separate backgrounds and support on both sides.
 
 $$
 A_s=\left[\frac{\sum n_j x_j(f_j-b)}{\sum n_j x_j^2}\right]_0^{1-\max(b)-0.001},
 \qquad p_j=[b+A_s x_j]_{0.001}^{0.999}.
 $$
 
-Here $\max(b)$ is the larger background for the shared fit. For $k_j=n_jf_j$ and $N=\sum n_j$ the binomial log likelihood and the two scores are
+Use the larger background for the shared cap. For $k_j=n_jf_j$ and $N=\sum n_j$, positive $\Delta$ favours signal.
 
 $$
 \ell(p)=\sum_j\{k_j\log p_j+(n_j-k_j)\log(1-p_j)\},
@@ -139,9 +131,9 @@ $$
 B_0=-2\ell(b),\qquad B_1=-2\ell(p)+\log N,\qquad \Delta=B_0-B_1.
 $$
 
-Positive $\Delta$ favours the decay. A flagged or inverted end allows the 5′ T or 3′ A fit to search starts through 3, including the minimum allowed start if later, and rates 2, 5 and 10 in addition to the initial rate. The 5′ G/A artifact screen can move that minimum inwards. We keep the largest $\Delta$ and count skipped prefix positions as background. The 3′ T comparison stays at start 1. The joint search omits the extra rates when the spike amplitude reaches 0.10 and its $\Delta$ exceeds the 5′ T value.
+For flagged or inverted ends the [offset search](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_helpers.hpp#L322-L397) tries starts through 3 (or the later minimum) and extra rates 2, 5 and 10. Skipped positions contribute background. The [channel rules](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_libtype.cpp#L233-L292) keep 3′ T at start 1 and omit extra joint rates for a spike of at least 0.10 with stronger evidence than 5′ T.
 
-We add scores across channels, using background wherever a term is absent. A shared fit replaces both separate terms. The following names help us read the output.
+[Candidate scores](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_libtype.cpp#L358-L415) sum the listed fits and background scores for omitted terms.
 
 | Candidate | Terms above background |
 |---|---|
@@ -153,31 +145,30 @@ We add scores across channels, using background wherever a term is absent. A sha
 | `M_SS_orig` | 5′ and 3′ T decays |
 | `M_SS_asym` | 5′ T decay and spike |
 
-The symmetric DS candidate needs $\Delta_{A3}>\log 2$ and positive 5′ evidence to win the call. Its version with a spike requires the spike amplitude to be no larger than the 5′ T amplitude or a flagged 3′ first base. `M_SS_orig` requires positive 3′ T evidence. A spike of at least 0.10 counts on the SS side and admits `M_SS_asym` unless channel B is quantifiable with amplitude above 0.10. The full SS and asymmetric DS fits also appear in diagnostics. A raw winner can therefore differ from the eligible winner.
+[Selection](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_libtype.cpp#L457-L511) requires $\Delta_{A3}>\log 2$ and positive 5′ evidence for `M_DS_symm`. Its spike variant requires a spike no larger than the 5′ amplitude or a flagged 3′ first base. `M_SS_orig` needs positive 3′ T evidence. A spike of at least 0.10 counts toward SS and admits `M_SS_asym` unless quantifiable channel B exceeds 0.10. `M_SS_full` and `M_DS_asym_art` are diagnostic only.
 
-Lower scores win. The margin is second minus first. For the seven candidate slots, excluded candidates get a very large score. The relative weights are
+[Model weights](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_libtype.cpp#L689-L739) pool by class, with excluded candidates assigned a large score.
 
 $$
 v_m=\exp\{\max(-80,(B_{\min}-B_m)/2)\},\qquad w_m=\frac{v_m}{\sum_r v_r}.
 $$
 
-A gap of 2 gives the second model about 0.37 times the weight of the first. The `p_*` fields pool weights by class. The spike can change class. A bias winner, missing fits, conflicting end patterns, depleted purines or a winning weight below 0.60 without a rescue can leave the call unknown. Protocol tags, symmetry and stop-context checks can also change the call. Inspect `library_bic_override_reason`. These weights describe competing models of the reads. We cannot use them as the probability that a particular protocol was used.
+A positive winning class weight below [0.60](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/include/taph/sample_damage_profile.hpp#L650-L654) without rescue leaves the call unknown. [Ambiguity checks and overrides](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_libtype.cpp#L865-L1000) can change the final call or leave it unknown. Inspect `library_bic_override_reason`.
 
-When we know the preparation we give `profile` and `split` the same `--library-type ss` or `--library-type ds`. An empty bulk fit retains an explicit declaration in the exported model. Otherwise an unresolved preparation stays unresolved.
+<a id="how-much-of-the-excess-can-we-attribute-to-damage"></a>
+### Conversion and joint validation
 
-### How much of the excess can we attribute to damage?
-
-Let's go back to our 0.12 excess. Only the C part of the background can convert to T. If conversion alone accounts for the excess we would need $0.12/(1-0.48)\simeq0.231$ of those C bases to change. In general the raw rate is
+The [raw conversion rate](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_context.cpp#L401-L418) scales excess by the susceptible fraction. In the example, $0.12/(1-0.48)\simeq0.231$.
 
 $$
 d_j=\max\left(0,\frac{f_j-b}{1-b}\right).
 $$
 
-For 5′ T and 3′ A, the implementation sets this to zero when $1-b\le0.1$. The SS 3′ calculation uses the interior T ratio with the 0.001 addition, requires a positive denominator and bounds the result to $[0,1]$. The end estimate normally uses offset zero. With a first-base artifact, inversion or a masked first position in the overhang fit we use the largest rate at 1–5.
+5′ T and 3′ A give zero for $1-b\le0.1$. [SS 3′ T and peak selection](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_dmax.cpp#L13-L53) use a positive denominator and clip SS rates to $[0,1]$. Each end uses offset zero unless flagged, inverted or masked in the overhang fit, then the maximum at 1–5.
 
-The validation fit asks how much of the 5′ shift we could explain by composition alone. It uses three 5′ counts at each offset. We count T among C and T, A among G and A as a control, and TAA, TAG and TGA among those triplets and their CAA, CAG and CGA precursors. We omit a flagged offset zero. Both base channels need at least ten populated positions, at least 100 observations per populated position and at least 1,000 interior C or T observations for the T channel. The triplet channel drops out with 100 or fewer interior opportunities.
+The [joint fit](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/include/taph/joint_damage_model.hpp#L87-L161) separates conversion from a shared composition shift. At 5′ it counts T among C/T, control A among G/A and stops TAA/TAG/TGA among stops and CAA/CAG/CGA precursors. [Input counts](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_init.cpp#L233-L297) omit a flagged offset zero. Each base channel needs ten populated offsets with at least 100 observations per populated offset. Interior minima are 1,000 C/T and, to include stops, over 100 triplet opportunities.
 
-Let $r_j=e^{-\lambda j}$, let $a$ be a shared composition shift and let $\delta$ be the conversion amplitude. From the corresponding interior rates form $h_{Xj}=b_X+a r_j$, clipped to $[0.01,0.99]$ for bases and $[0.001,0.999]$ for stops. The fitted probabilities are
+For $r_j=e^{-\lambda j}$, composition shift $a$ and conversion amplitude $\delta$, clip $h_{Xj}=b_X+a r_j$ to $[0.01,0.99]$ for bases and $[0.001,0.999]$ for stops.
 
 $$
 p_{Tj}=h_{Tj}+(1-h_{Tj})\delta r_j,\qquad
@@ -185,18 +176,21 @@ p_{Aj}=h_{Aj},\qquad
 p_{Sj}=[h_{Sj}+(1-h_{Sj})\delta r_j]_{0.001}^{0.999}.
 $$
 
-We sum the binomial log likelihoods across channels and positions. The grid uses ten rates from 0.05 to 0.50 in steps of 0.05 and 101 amplitudes from 0 to 0.60 in steps of 0.006. At each pair a 30-step golden-section search fits $a$ between −0.3 and 0.3. For $N$ total trials, compare the maximum with the best fit at $\delta=0$.
+The [likelihood search](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/include/taph/joint_damage_model.hpp#L171-L287) sums binomial log likelihoods over channels and positions. It tries $\lambda=0.05,0.10,\ldots,0.50$ and $\delta=0,0.006,\ldots,0.60$, optimizing $a$ on $[-0.3,0.3]$ by 30 golden-section steps. For $N$ trials,
 
 $$
 \Delta_J=2(\ell_{\rm full}-\ell_{\delta=0})-\log N,\qquad
 P_J=\frac{1}{1+\exp(-[\Delta_J/2]_{-80}^{80})}.
 $$
 
-A valid fit validates damage if $P_J>0.95$, $\Delta_J>10$ or the corresponding Bayes factor is infinite. Weak support ($P_J<0.05$ or $\Delta_J<-10$) with $a>0.02$ can flag an artifact and zero the amplitudes. A validated fit normally uses a valid GC-stratified weighted estimate or the joint $\delta$. With one inverted end it can use the other end alone. A valid but unvalidated fit with $P_J>0.5$ also prefers the GC or joint estimate. At lower support SS can retain the larger end and DS can lose the signal. Without a valid fit the fallback takes the mean, or with high asymmetry the larger end for SS and smaller for other calls. High asymmetry requires $d_5+d_3>0.04$ and $2|d_5-d_3|/(d_5+d_3)>0.5$. Check the source of the combined amplitude before treating it as an average.
+[Validation](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_init.cpp#L311-L335) requires a valid fit and $P_J>0.95$, $\Delta_J>10$ or an infinite Bayes factor. Weak support ($P_J<0.05$ or $\Delta_J<-10$) with $a>0.02$ can flag an artifact.
 
-### Does the result depend on fragment length?
+The [combined amplitude](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_dmax.cpp#L356-L475) normally uses the GC-weighted estimate if valid, otherwise joint $\delta$, for $P_J>0.5$. One inverted end can leave the other end alone. Weak support may retain the larger SS end or suppress DS signal. Without a valid fit, use the mean unless $d_5+d_3>0.04$ and $2|d_5-d_3|/(d_5+d_3)>0.5$. Then SS takes the larger end and other calls the smaller.
 
-For the length trend we need at least 50 damage-channel opportunities at every one of the 15 positions on both ends and 500 interior opportunities in a bin. Let $l$ index retained bins in order of increasing length, $e$ the end and $c=0,1$ the damage and control channels. The model fits a background for the bin, a positional effect and a possible first-base shift.
+<a id="does-the-result-depend-on-fragment-length"></a>
+### Fragment length
+
+[Supported bins](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/include/taph/bulk_damage_model.hpp#L97-L103) need 50 damage opportunities at each of 15 positions on both ends and 500 interior opportunities. The [length model](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/include/taph/bulk_damage_model.hpp#L361-L389) uses increasing length bin $l$, end $e$, and damage ($c=0$) or control ($c=1$) channel. Before probability clipping,
 
 $$
 h_{lejc}=\operatorname{logit}^{-1}
@@ -204,19 +198,17 @@ h_{lejc}=\operatorname{logit}^{-1}
 p_{lejc}=h_{lejc}+\mathbf{1}_{c=0}(1-h_{lejc})\delta_l r_j.
 $$
 
-For $j\ge1$, $r_j=e^{-\lambda j}$ with $\lambda$ between 0.05 and 0.60 per base. At zero the weight is 1 for SS with the first-base overhang enabled and 0 otherwise. The fit pools adjacent bins that violate $0.60\ge\delta_1\ge\cdots\ge\delta_{\rm last}=0$. This last constraint fixes the reference. If the longest supported fragments also carry damage, the contrast with shorter fragments can underestimate absolute damage.
+For $j\ge1$, $r_j=e^{-\lambda j}$ with $\lambda$ in $[0.05,0.60]$. At zero the weight is 1 only for SS with first-base overhang enabled. [Pooling adjacent bins](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/bulk_damage_model.cpp#L295-L358) enforces $0.60\ge\delta_1\ge\cdots\ge\delta_{\rm last}=0$. Damage in the longest bin can reduce the apparent contrast.
 
 ### Mask computation
 
-Read the `mask` column as a proposal. At least one end with $n_j\ge100$ must exceed its background by **more** than `--mask-threshold`. At the default 0.05, excesses 0.12, 0.03 and 0.08 give `1 0 1` if only 5′ contributes.
-
-The TSV uses the 3′ A channel for a DS or unknown call. For SS it uses $u_T/(u_T+u_C+10^{-9})$. [Automatic grouping](Damage-Aware-Deduplication.md#from-terminal-frequencies-to-a-mask) excludes an unknown 3′ channel or an unsupported SS background and checks activation separately.
+The [TSV mask](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/library_interpretation_scores.cpp#L362-L389) marks an offset if either end has $n_j\ge100$ and excess strictly above `--mask-threshold`. At 3′ it uses A for DS or unknown and T with background $u_T/(u_T+u_C+10^{-9})$ for SS. [Automatic grouping](Damage-Aware-Deduplication.md#from-terminal-frequencies-to-a-mask) excludes unknown 3′ evidence and checks activation separately.
 
 ## Output
 
 ### TSV output (`--tsv`)
 
-`pos` pairs the two ends at the same offset. `freq5` and `freq3` go with `cov5` and `cov3`. `freq5_gt` measures T among G and T with its own `cov5_gt`. To keep only covered 5′ observations we can use
+In the [TSV](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/library_profile.cpp#L1158-L1180), `pos` pairs the ends. `freq5`, `freq3` and `freq5_gt` (T among G/T) use `cov5`, `cov3` and `cov5_gt`. Filter on 5′ coverage with
 
 ```bash
 awk 'NR == 1 || $8 >= 100' profile.tsv
@@ -228,11 +220,11 @@ awk 'NR == 1 || $8 >= 100' profile.tsv
 jq '.characterization.damage_context' profile.json
 ```
 
-In schema 11, start with `dominant_process`. Compare `interpretation` with `evidence`, including the first-base and fit-offset fields above. The seven scores cover terminal deamination, CpG context, dipyrimidines, oxidative context, purine enrichment at fragment ends (`purine_endpoint_context_score`), fragmentation and library artifacts. They range from zero to one and can be `null`. Several can be high together.
+Read [`dominant_process` and `evidence`](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/profile_json.cpp#L3177-L3227) together. The seven context scores range from zero to one or `null`. Several can be high together.
 
 ### Damage-type channels (JSON only)
 
-In `characterization.damage_types` the eight channels share observations. Channel A sets `detected` if either end amplitude exceeds 0.02. Read `joint_model_validated` separately. For D the SS contrast must have absolute magnitude above 0.01.
+[`characterization.damage_types`](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/profile_json.cpp#L3767-L3969) reports overlapping observations. A is detected if either amplitude exceeds 0.02. Check `joint_model_validated` separately. D requires SS and absolute contrast above 0.01.
 
 | Channel | JSON name | Observation | Fields to inspect |
 |---|---|---|---|
@@ -247,13 +239,11 @@ In `characterization.damage_types` the eight channels share observations. Channe
 
 ## Ancient fraction estimation (JSON only)
 
-Could the same curve come from a few heavily damaged molecules or many lightly damaged ones? Suppose a fraction $\pi$ has a mean excess $A$ and the remaining reads have zero excess. Then
+**Mixture example.** If a fraction $\pi$ has mean excess $A$ and other fragments have zero excess, the same library mean permits different fractions.
 
 $$
 E_{\rm library}=\pi A,\qquad 0.03=0.30\times0.10=0.60\times0.05.
 $$
-
-We need another observation. Let's ask whether the two ends of the **same** fragment carry an excess together.
 
 ### JSON fields
 
@@ -263,13 +253,13 @@ jq '.characterization.verdict.damaged_fraction,
     .channels.mixture_model' profile.json
 ```
 
-Start with the state. `DETECTED` and `TRACE` give a point estimate. For `ABSTAIN` or `BELOW_FLOOR` leave the fraction unquantified. In particular we cannot subtract this number from one to estimate contamination. An ancient molecule can have no susceptible bases near its ends.
+In the mammoth preview `damaged_fraction` is `ABSTAIN` despite the DS call. [Report a point estimate](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/profile_json.cpp#L819-L858) for `DETECTED` or `TRACE` only. `ABSTAIN` and `BELOW_FLOOR` leave the fraction unquantified. Its complement cannot estimate contamination.
 
 ### Estimating the fraction from co-occurrence
 
-For the merged-read calculation take lengths 30–512, with bin boundaries at 40, 55, 75, 100 and 140 bases. In libtaph `151c0564` we pool the 5′ T counts and the 3′ product counts over offsets 0–4. The finalizer uses A at 3′ for DS and replaces both the terminal and control counts with their T equivalents for SS. The control draws ten distinct indices from the whole fragment by a deterministic shuffle. Count T in the first five and the appropriate 3′ product in the next five. This control can include terminal bases. It differs from the middle-third background above.
+[Paired counts and controls](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_update.cpp#L204-L297) use merged reads of 30–512 bp with [bin boundaries](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/include/taph/sample_damage_profile.hpp#L436-L443) at 40, 55, 75, 100 and 140. Count 5′ T and 3′ A (T for SS) at offsets 0–4. A deterministic shuffle draws ten distinct indices anywhere on the same read, including the ends. Count T in the first five and the 3′ product in the next five.
 
-For each bin with at least 200 observations in each set, let $X,Y$ be the two counts. For terminal ($T$) and shuffled ($I$) observations separately calculate
+For bins with at least 200 of each, compute [covariance and variance](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/read_ancient_llr.cpp#L281-L395) separately for terminal ($T$) and shuffled ($I$) count pairs $(X,Y)$.
 
 $$
 g_i=(X_i-\bar X)(Y_i-\bar Y),\quad C=\overline g,\quad
@@ -286,7 +276,9 @@ C_T-\max(0,C_I) & \text{otherwise}.
 \end{cases}
 $$
 
-Keep finite contrasts with positive variance. For the slope we further require both mean excesses positive, $x\ge10^{-4}$, $y>0$ and, outside SS, $C_T>0$. In a two-component mixture with independent residuals, the product of the mean shifts scales as $\pi^2$ and the extra covariance as $\pi(1-\pi)$. Fitting through zero with inverse variance weights gives
+Keep finite contrasts with $v>0$. The [slope fit](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/read_ancient_llr.cpp#L395-L459) also requires positive end excesses, $x\ge10^{-4}$, $y>0$ and, outside SS, $C_T>0$.
+
+**Derivation.** With independent residuals in a two-component mixture, $x$ scales as $\pi^2$ and extra covariance as $\pi(1-\pi)$. Inverse-variance regression through zero gives
 
 $$
 S=\sum_l x_l^2/v_l,\quad \alpha=\frac{\sum_l x_ly_l/v_l}{S},\quad
@@ -294,11 +286,12 @@ S=\sum_l x_l^2/v_l,\quad \alpha=\frac{\sum_l x_ly_l/v_l}{S},\quad
 \operatorname{SE}(\hat\pi)=\frac{1}{(1+\alpha)^2\sqrt S}.
 $$
 
-We need an admitted bin, positive $S$, positive weighted end excesses and positive slope. The evidence check $\sum y_l/\sqrt{\sum v_l}\ge3$ uses **all** usable bins before selecting positive contrasts. The interval is $\hat\pi\pm1.96\operatorname{SE}$ clipped to $[0,1]$. A lower bound above 0.005 gives `DETECTED`. Otherwise an upper bound reaching 0.005 gives `TRACE`. Below that we get `BELOW_FLOOR`. A flagged 5′ overcall in SS can suppress the result. Inspect `estimate`, `ci_lo` and `ci_hi` together. Shared ancestry, population structure and estimation of $x$ can all affect this approximate interval.
+Require an admitted bin, positive $S$, weighted end excesses and slope. The test $\sum y_l/\sqrt{\sum v_l}\ge3$ uses **all** usable bins. Clip $\hat\pi\pm1.96\operatorname{SE}$ to $[0,1]$. A lower bound above 0.005 gives `DETECTED`, otherwise an upper bound reaching 0.005 gives `TRACE`. Lower intervals give `BELOW_FLOOR`. A [flagged SS 5′ overcall](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/read_ancient_llr.cpp#L598-L603) can suppress reporting. The interval ignores uncertainty in $x$.
 
-### Which fraction are we looking at?
+<a id="which-fraction-are-we-looking-at"></a>
+### Component fraction
 
-The component fit in `channels.mixture_model` needs at least 10,000 hard assignments and summed soft weight at least 10. Check `valid`. Within `damaged`, `n_reads` counts positive scores, `rate_5prime` gives 15 observed fractions and `lambda_5prime` is a fitted decay rate per base. Let $D$ be the bulk 5′ amplitude, $F$ the component's `d_max_5prime_fit` and $N_+$ the number with positive scores among $N$ reads.
+[`channels.mixture_model`](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/ancient_fraction.cpp#L9-L48) needs 10,000 hard assignments and soft weight at least 10. Check `valid`. With bulk 5′ amplitude $D$, component `d_max_5prime_fit` $F$ and $N_+$ positive scores among $N$ reads, the [component estimate](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/ancient_fraction.cpp#L266-L299) is
 
 $$
 \pi_{\rm component}=
@@ -308,15 +301,13 @@ N_+/N & \text{otherwise}.
 \end{cases}
 $$
 
-The writer stores this as `fraction`. It divides each bulk end amplitude by the positive fraction and clips to $[0,1]$ for `d_max_5prime` and `d_max_3prime`. Below 0.10 a positive fraction amplifies noise enough that `identity_amplified` suppresses those derived values. A failed `d_max_3prime_fit` can be `null`. Compare with `non_damaged` and keep the [split prior](Split.md#model-files) separate.
+The [writer](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/profile_json.cpp#L2759-L2785) reports `fraction` and bulk end amplitudes divided by that fraction, clipped to $[0,1]$. For $0<\pi_{\rm component}<0.10$, `identity_amplified` suppresses these derived amplitudes. The [split prior](Split.md#model-files) is separate.
 
 ## Oxidative damage channels (F, G, H)
 
-If F and G are elevated while H is weak, let's compare the contexts with the extraction controls. F is compatible with complementary-strand 8-oxoG. G and H describe enrichment. None of the three identifies when a substitution arose.
+These channels exclude SS. [Window counts](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_oxidation.cpp#L261-L319) need at least 200 stops plus precursors over offsets 0–14 and over 50 observations per comparison window. Terminal offsets are 0–4, starting at 1 for a flagged first base. With fewer than 50 distant interior observations, offsets 5–14 supply the pooled comparison.
 
-Look at `applicable` and `detected` in `characterization.damage_types`. These channels are inapplicable to SS. We need at least 200 stop plus precursor observations over offsets 0–14 and more than 50 each in the terminal and comparison windows. The terminal window is 0–4, starting at 1 for a flagged first base. With fewer than 50 distant interior observations the pooled comparison uses offsets 5–14.
-
-For a raw rate divide stops by stops plus precursors. For the test use the actual numerators $k$ and denominators $n$ from `--count-table-json`, including the shadow counts where specified. Write $t$ for terminal and $i$ for interior.
+For terminal $t$ and interior $i$, use the `--count-table-json` numerators $k$ and denominators $n$, including applicable shadow counts. The [pooled score](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_detail.hpp#L20-L35) is
 
 $$
 p=\frac{k_t+k_i}{n_t+n_i},\quad
@@ -324,7 +315,7 @@ V=p(1-p)(1/n_t+1/n_i),\quad
 z=\frac{k_t/n_t-k_i/n_i}{\sqrt V}.
 $$
 
-The pooled score is unavailable with either denominator below 10 or $V<10^{-12}$. Reported scores are capped at ±12. We also check the direction of the Mantel–Haenszel contrast. Within each context let $a,b$ count terminal stops and alternatives and $c,d$ their interior counterparts. For $N=a+b+c+d\ge8$, put $R=ad/N$, $S=bc/N$, $P=(a+d)/N$ and $Q=(b+c)/N$. Summing across contexts gives
+Either denominator below 10 or $V<10^{-12}$ leaves the score unavailable. Reported scores cap at ±12. For the [Mantel–Haenszel check](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_oxidation.cpp#L325-L364), let $a,b$ count terminal stops and alternatives and $c,d$ their interior counterparts. Within contexts with $N=a+b+c+d\ge8$, set $R=ad/N$, $S=bc/N$, $P=(a+d)/N$, $Q=(b+c)/N$.
 
 $$
 V_M=\frac{\sum PR}{2(\sum R)^2}+
@@ -333,27 +324,25 @@ V_M=\frac{\sum PR}{2(\sum R)^2}+
 z_M=\frac{\log(\sum R/\sum S)}{\sqrt{V_M}}.
 $$
 
-Both sums must be positive and $V_M>10^{-15}$. Detection requires a valid measurement, $z>3$ and a finite stratified score with the same sign (zero counts on the positive side). The scores in `diagnostics.complement_asymmetry` are descriptive.
+Both $\sum R,\sum S$ must be positive and $V_M>10^{-15}$. [Detection](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/profile_json.cpp#L3767-L3792) requires a valid measurement, $z>3$ and finite $z_M$ with matching sign (zero counts as positive).
 
 ### Channel H detection note
 
-For H we repeat the calculation using only offsets 2–4. Both `channel_h_z` and `channel_h_z_p2plus` must exceed 3. With 4.1 and 2.8 we would leave H undetected and examine the first two positions.
+H also [repeats the test at offsets 2–4](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_oxidation.cpp#L452-L481). Both `channel_h_z` and `channel_h_z_p2plus` must exceed 3.
 
 ### Interpreting F/G/H in context
 
-Compare the terminal and interior counts within each context before pooling libraries. For the library call read `characterization.verdict.oxidation`. This uses the paired G→T minus C→A contrast and reports `is_ancient_specific` as false. We cannot date an oxidation event from these counts.
+Compare contexts with extraction controls. F is compatible with complementary-strand 8-oxoG. G and H describe enrichment. None dates a substitution.
 
 ## Context-resolved damage blocks (JSON only)
 
 ### `deam_context_spectrum` — 16-channel trinucleotide C→T spectrum
 
-Let's hold the two flanking bases fixed. In `channels.deam_context_spectrum.channels` we have 16 C-centred contexts from ACA to TCT. Use that order for `ct_5prime_excess`, `ct_3prime_excess` and `ga_3prime_rc_excess`. Each entry subtracts the interior rate from the terminal rate. Reverse complementation puts the 3′ G→A measurements in the same order.
-
-For `primary_arm`, SS takes `ct_3prime` and DS takes `ct_5prime_ga_3prime_mean`, the mean of the 5′ C→T and reverse-complemented 3′ G→A excesses. For context $c$ with primary excess $E_c$, `sum_positive_excess` is $S=\sum_c\max(0,E_c)$. When $S>0$ the normalized contribution is $\max(0,E_c)/S$. Compare ACG, CCG, GCG and TCG with the other twelve contexts to look for CpG enrichment. Inferring methylation requires independent evidence about the source and preparation.
+The [16 C-centred contexts](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/profile_json.cpp#L2638-L2728) run from ACA to TCT. Each excess subtracts the interior rate from the terminal rate. SS uses 3′ C→T, DS the mean of 5′ C→T and reverse-complemented 3′ G→A. For primary excess $E_c$, `sum_positive_excess` is $S=\sum_c\max(0,E_c)$. If $S>0$, the normalized contribution is $\max(0,E_c)/S$.
 
 ### Comparing deamination strata
 
-In `diagnostics.strata_summary.bins` we can compare `deamination_ct`, `oxidation_gt` and `oxidation_ca`. To keep the 5′ measurement out of the grouping step, we group on the larger of the two 3′ excesses, G→A and C→T.
+[Strata](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_update.cpp#L372-L403) use the larger 3′ G→A or C→T excess. Compare 5′ measurements across these bins in `diagnostics.strata_summary.bins`.
 
 | Bin | 3′ excess |
 |---|---|
@@ -363,27 +352,21 @@ In `diagnostics.strata_summary.bins` we can compare `deamination_ct`, `oxidation
 | 3 | Above 0.20 through 0.40 |
 | 4 | Above 0.40 |
 
-A read in bin 0 can still carry 5′ damage. Report the bin numbers when comparing samples.
-
 ### Trinucleotide rates
 
-In `diagnostics.trinuc_damage_rates` compare `ct_5prime` with `gt_5prime`. Read the terminal and interior denominators alongside each excess. A change of one count in a rare context can move the rate considerably.
+Check both denominators in [`diagnostics.trinuc_damage_rates`](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/profile_json.cpp#L2400-L2451) before comparing `ct_5prime` with `gt_5prime`.
 
 ### `damage_channel_stats` — per-channel terminal/interior summary
 
-`diagnostics.damage_channel_stats` covers all 12 substitution directions at each end. For G→T the field `coupled_balance` asks whether we lost as much G as we gained T.
+For G→T, [`coupled_balance`](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/profile_json.cpp#L2204-L2245) compares G loss with T gain. Both changes must be positive and both regions observed.
 
 $$
 B=\frac{f_{G,\rm interior}-f_{G,\rm terminal}}
         {f_{T,\rm terminal}-f_{T,\rm interior}}.
 $$
 
-A drop of 0.04 and rise of 0.02 give 2. Both changes must be positive and both regions observed. Even a balance of one cannot tell us whether oxidation occurred during preparation.
-
 ### `tetranuc_damage_rates` — 4-mer C→T and G→T context rates
 
-Compare ACGT with AGGT in `diagnostics.tetranuc_damage_rates`. The second base is C for `ct_5prime` and G for `gt_5prime`. Look at `terminal_n` and `interior_n` before comparing `terminal_rate`, `interior_rate` and `excess`. A missing denominator gives a rate of `-1`.
-
-Now compare `ct_5prime_by_deam` and `gt_5prime_by_deam` across the five bins. A rising G→T excess suggests an association with 3′ damage. Uniform oxidation across bins could give a flat profile. Neither a trend nor enrichment next to another G tells us the cause.
+In [`diagnostics.tetranuc_damage_rates`](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/profile_json.cpp#L2455-L2526) the second base is C for `ct_5prime` or G for `gt_5prime`. Missing denominators give `-1`. Compare `ct_5prime_by_deam` and `gt_5prime_by_deam` across the five strata to assess association with 3′ damage.
 
 [Split by damage evidence](Split.md) · [Choose a masking policy](Damage-Aware-Deduplication.md) · [Return to the tutorial](Shotgun-and-capture.md#check-the-profile)

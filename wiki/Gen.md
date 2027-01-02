@@ -1,80 +1,72 @@
 # fqdup gen
 
-We have 10,000 simulated fragments of 60 bases. We set the 5′ C→T
-probability to 0.18. Should we expect to see an 18% change at the
-first base when we [profile the library](Damage.md)?
+Simulate 10,000 independent 60-base reads and [profile](Damage.md) the
+result. The default 5′ C→T amplitude is 18%. Across both read classes,
+about 12.7% of initial C bases should change to T.
 
 ```bash
 fqdup gen -o sim.fq.gz -n 10000 --seed 17
 fqdup profile -i sim.fq.gz -o simulated
 ```
 
-Before opening `simulated/profile.html`, let's count the two kinds of
-reads we put in the file.
+Count the [class labels](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/gen.cpp#L273-L280) in the FASTQ headers.
 
 ```bash
 gzip -dc sim.fq.gz | awk -F: 'NR % 4 == 1 {n[$3]++}
   END {print "damaged", n["damaged"]+0, "undamaged", n["undamaged"]+0}'
 ```
 
-With seed 17 we counted 6,986 reads labelled `damaged` and 3,014 labelled `undamaged`.
-The last field in `@SYN:0:damaged` tells us which model generated read
-zero. A read in this group can finish without a single change. A read
-labelled `undamaged` can still have a background substitution. If we
-want to evaluate a classifier, we need to decide whether we are asking
-about class membership or the presence of a substitution. The headers
-let us check the first question. They contain no ancestral sequence.
+The seed 17 example gave 6,986 `damaged` and 3,014 `undamaged` reads.
+`@SYN:0:damaged` identifies the model for read zero. A `damaged` read
+can escape all changes. Either class can have background substitutions.
+The FASTQ omits the ancestral sequence.
 
 ## Generating a read
 
-For each read we draw $Z$ once, with $P(Z=1)=f$ (`--f-damaged`).
-We call this class ancient. For $n>0$ independently generated reads
-the number $K$ with the `damaged` label and the standard deviation of
-their fraction are
+The [class draw](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/gen.cpp#L228-L235) sets $Z=1$ (ancient) with probability
+$f$ (`--f-damaged`) once per read. For $n>0$ independent reads,
+the resulting count $K$ and sampling variation follow
 
 $$
 K\sim\mathrm{Binomial}(n,f),\qquad
 \mathrm{SD}(K/n)=\sqrt{\frac{f(1-f)}{n}}.
 $$
 
-With the defaults we expect 7,000 of our 10,000 reads in this class,
-with a standard deviation of about 46 reads. All positions within one
-read share its class.
+At the default $f=0.70$, the expected count in 10,000 reads is 7,000
+with a standard deviation of about 46 reads.
 
 ### Start with the sequence
 
-Write $g$ for `--gc`. We draw $L$ independent bases with
+With $g$ set by `--gc`, the [base probabilities](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/gen.cpp#L193-L198) for
+$L$ [independent draws](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/gen.cpp#L238-L244) are
 
 $$
 P(A)=P(T)=\frac{1-g}{2},\qquad P(C)=P(G)=\frac{g}{2}.
 $$
 
-The GC count before substitutions follows $\mathrm{Binomial}(L,g)$.
-At $g=0.45$ and $L=60$ we expect 27 G or C bases per read. We can
-change that composition in the following steps. The channel letters
-refer to the [profile JSON](Damage.md#damage-type-channels-json-only).
+The initial GC count therefore follows $\mathrm{Binomial}(L,g)$,
+with mean 27 at $g=0.45$ and $L=60$. Channel letters below follow
+the [profile JSON](Damage.md#damage-type-channels-json-only).
 
 ### Enrich the first base in purines
 
-At index zero only, an ancient C or T is replaced with probability
-$p$ (`--depur`, channel E). Given replacement, we draw A with probability
-$P(A)/(P(A)+P(G))=1-g$ and G with probability $g$. Half the starting
-bases are pyrimidines in expectation. Immediately after this step,
+At position zero, [channel E](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/gen.cpp#L247-L250) replaces an ancient C or T
+with probability $p$ (`--depur`). The [replacement](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/gen.cpp#L193-L201) is A
+with probability $P(A)/(P(A)+P(G))=1-g$ and G with probability $g$.
+Since half the initial bases are pyrimidines in expectation, this gives
 
 $$
 P(A\ \text{or}\ G\mid Z=1,i=0)=\frac{1+p}{2},\qquad
 P(C\mid Z=1,i=0)=\frac{g}{2}(1-p).
 $$
 
-A newly drawn G can still change. This models enrichment at the first
-sequenced base. We have no flanking reference sequence in this experiment.
+A replacement G remains eligible for subsequent substitutions.
 
 ### Work inwards from both ends
 
-Number positions $i=0,\ldots,L-1$ in the printed sequence. Their
-distances from the two ends are $i$ and $L-1-i$ bases. For channel A,
-write $a$ for a terminal amplitude and $\lambda$ for its decay rate
-per base. The conditional probabilities on an ancient read are
+For ancient reads, [channel A](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/gen.cpp#L253-L266) uses position
+$i=0,\ldots,L-1$, terminal amplitude $a$ and decay rate $\lambda$ per
+base. The three conditional probabilities are
 
 $$
 \begin{aligned}
@@ -84,21 +76,17 @@ c_3(i)&=\mathbf{1}_{\mathrm{ss}}\,a_{3,CT}\exp(-\lambda_{3,CT}(L-1-i)).
 \end{aligned}
 $$
 
-The indicator is one for `ss` and zero for `ds`, even if we supply
-a positive 3′ C→T amplitude for `ds`. Both library types have the
-3′ G→A draw. A curve falls to half its amplitude after
-$\log(2)/\lambda$ bases, about 1.98 bases at the default rate.
+Only `ss` enables 3′ C→T, regardless of amplitude. Both library types
+allow 3′ G→A. The derived half-distance is $\log(2)/\lambda$ bases,
+about 1.98 at the default rate.
 
 ### Follow one C and one G
 
-From here, C and G mean the bases **after** purine enrichment. Let
-$b_C$ and $b_G$ be the two background rates and $o$ the `--oxog`
-probability. At each position we try the background change first.
-We move to the next position as soon as any change succeeds.
-
-For C, we try C→T from the 5′ end and then, on single-stranded
-libraries, from the 3′ end. For G, we try G→A from the 3′ end and
-finally G→T (channel D). For class $z\in\{0,1\}$ this gives
+After enrichment, [substitution trials](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/gen.cpp#L257-L269) stop at the first
+success. Background rates $b_C,b_G$ apply first. An ancient C then
+gets the 5′ and eligible 3′ trials. An ancient G gets the 3′ trial
+before G→T (channel D, $o$ set by `--oxog`). Multiplying the probabilities
+of surviving earlier trials gives, for class $z\in\{0,1\}$,
 
 $$
 \begin{aligned}
@@ -108,50 +96,43 @@ P(T\mid G,i,z)&=(1-b_G)(1-zg_3(i))\,zo.
 \end{aligned}
 $$
 
-The remaining probability leaves the base unchanged. A and T have
-no further draws. For example, with $b_G=0$, $g_3(i)=0.2$ and $o=0.01$,
-the G→T probability for an ancient G is $0.8\times0.01=0.008$.
-Only the G bases that escaped both earlier draws can change to T.
+For example, with $b_G=0$, $g_3(i)=0.2$ and $o=0.01$, an ancient G
+changes to T with probability $0.8\times0.01=0.008$.
 
-### What should we see in our sample?
+<a name="what-should-we-see-in-our-sample"></a>
+### Expected changes in the example
 
-Our first command uses `ds` and no purine enrichment. At the first
-position the class proportion among C bases is therefore $f$. Across
-the mixture, the probability of changing an initial C is
+With the [defaults](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/gen.cpp#L62-L78) (`ds`, no enrichment), the ancient
+fraction among initial C bases is $f$. Averaging over both classes gives
 
 $$
 P(T\mid C,i=0)=b_C+(1-b_C)fa_5
 =0.001+0.999\times0.70\times0.18=0.126874.
 $$
 
-We expect about $10000\times0.45/2=2250$ initial C bases and about
-285 changes among them. Even if we knew all 2,250 starting bases,
-the sampling standard deviation of that fraction would be about
-$\sqrt{0.126874(1-0.126874)/2250}=0.0070$. Counting terminal T bases
-in the FASTQ also counts bases that were T to begin with. The profile
-estimates a signal from the observed sequences. We cannot read off
-the number of conversions from that plot.
+Expect $10000\times0.45/2=2250$ initial C bases and about 285 changes.
+Given 2,250 such bases, the fraction's sampling standard deviation is
+$\sqrt{0.126874(1-0.126874)/2250}=0.0070$. Terminal T counts include
+ancestral T bases, so the profile cannot directly count conversions.
 
-If we turn on `--depur`, the ancient fraction among surviving initial
-C bases becomes $f(1-p)/(1-fp)$ when $g>0$ and $fp<1$. This is one
-reason to vary one process at a time. Let's keep the same composition
-and background and remove the ancient component.
+With enrichment, the ancient fraction among remaining initial C bases
+becomes $f(1-p)/(1-fp)$ for $g>0$ and $fp<1$.
+
+For a background control, remove the ancient component.
 
 ```bash
 fqdup gen -o background.fq.gz -n 10000 --seed 17 --f-damaged 0
 fqdup profile -i background.fq.gz -o background
 ```
 
-Compare the first few positions and the interior in the two reports.
-If we see an apparent terminal excess in the background control too,
-we should check sampling variation and the estimator before using
-the simulated peak to choose a cutoff. Changing the model can change
-how many random draws a read consumes. The same seed across these
-two runs does not pair the ancestral sequences read by read.
+Compare the ends and interior in both reports. A terminal excess in the
+control warrants checking sampling variation and the estimator. Changing
+the model changes how many random draws a read can use, so a shared seed
+doesn't guarantee matching ancestral sequences.
 
 ## CLI flags
 
-| Flag | What we set | Default |
+| Flag | Meaning | Default |
 |---|---|---|
 | `-o, --output FILE` | FASTQ destination | Required |
 | `-n, --reads N` | Number of reads | 1000000 |
@@ -173,24 +154,22 @@ two runs does not pair the ancestral sequences read by read.
 | `--q-score N` | Constant Phred label from 0 to 93 | 40 |
 | `-h, --help` | Print usage | |
 
-Use unsigned decimal integers for the count and seed. Write `1000000`,
-as `1e6` fails integer parsing. Supply finite numbers. Probabilities
-must lie in $[0,1]$. A negative 3′ amplitude or decay selects its
-automatic default. After resolving defaults, all decay rates must be
-positive, including rates for inactive channels.
+
+Use unsigned decimal integers for count and seed (`1000000`, not `1e6`)
+and finite numbers for all rates. [Validation and defaults](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/gen.cpp#L155-L190)
+require probabilities in $[0,1]$. Negative 3′ amplitudes or decay rates
+select automatic defaults. All resolved decay rates must be positive,
+even for inactive channels.
 
 ## Input / output
 
-We need no input file. Choose a fresh name. A `.gz` suffix selects
-gzip level 6. Other file names give plain four-line FASTQ, starting
-at index zero. Each quality character has ASCII value $33+Q$.
-Changing `--q-score` changes the label only. The generator draws no
-sequencing errors from it.
+No input file is required. Choose a fresh name. The [writer](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/gen.cpp#L203-L216)
+uses gzip level 6 for [gzip paths](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/include/fqdup/fastq_writer.hpp#L44-L54) such as `sim.fq.gz` and
+plain FASTQ otherwise. Each quality character has ASCII value $33+Q$.
+`--q-score` sets only the label. The model generates no quality-based
+sequencing errors, paired overlaps or shared PCR ancestors.
 
-Standard output summarizes the requested mixture and some damage
-parameters. Save the command and build with the results so we can
-repeat the draw. There are no paired overlaps, shared PCR ancestors
-or capture enrichment here. To evaluate those effects we need a
-different control.
+Standard output summarizes selected parameters. Save the command and
+build to repeat the example.
 
 [Inspect a damage profile](Damage.md) · [Command reference](Usage.md)

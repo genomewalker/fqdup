@@ -1,7 +1,7 @@
 **[fqdup](Home.md)**
 
 * [Installation](Installation.md)
-* [Shotgun and capture tutorial](Shotgun-and-capture.md)
+* [Shotgun tutorial](Shotgun-and-capture.md)
 * [Commands](Usage.md)
 
 **Prepare the reads**

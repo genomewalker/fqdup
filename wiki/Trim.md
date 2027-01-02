@@ -1,15 +1,6 @@
 # fqdup trim
 
-We have a file of merged fragments and keep seeing the same six
-bases at the 3′ end. How much sequence would we lose if we removed
-them? And would we also remove part of the damage signal?
-
-We will start with `merged.fq.gz` and keep the original file for
-comparison. For raw single reads go to [single-end trimming](#raw-single-end-reads).
-For raw pairs, use [merge](Merge.md) first so we can use the overlap
-to locate the insert. If we saved `evidence.bin`, use the matching
-`merged.fq` unchanged with `derep --evidence`. Trimming breaks the
-correspondence between bases and support scores.
+Use `fqdup trim` to remove residual adapter stubs from merged shotgun reads. For raw reads, use [single-end trimming](#raw-single-end-reads) or [merge paired reads](Merge.md). **Keep the original merged file for `derep --evidence`.** Trimming shifts bases relative to the support scores in `evidence.bin`.
 
 ## Residual stubs in merged reads
 
@@ -18,16 +9,9 @@ fqdup trim -i merged.fq.gz -o cleaned.fq.gz 2> trim.log
 cat trim.log
 ```
 
-Look for the detected words, the two clipped counts and the number
-of reads written. A read clipped at both ends enters both counts.
-A read clipped and then discarded still contributes to the clipping
-counts. Both percentages use all input reads as the denominator.
-Even when the log says no stubs were detected, the length filters
-still run. The dropped count also includes reads over a requested
-maximum.
+Check the detected words and [clipping percentages](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim.cpp#L412-L418). Each end counts clipped reads once, including discarded reads, and divides by all input reads. A read can count at both ends.
 
-Let's compare the length distributions before we [sort](Sort.md).
-The first column is the length in bases and the second is the count.
+[Length limits](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim.cpp#L196-L200) still apply when the log reports no stubs. The dropped count includes overlong reads. For example, removing six bases from a 20-base read leaves 14, below the default minimum of 15. Compare lengths and [terminal composition](Damage.md) before [sorting](Sort.md).
 
 ```bash
 for file in merged.fq.gz cleaned.fq.gz
@@ -37,119 +21,77 @@ do
 done
 ```
 
-A read of 20 bases with one six-base stub leaves 14 bases. With the
-default minimum of 15, the whole record disappears. If the short
-fragments matter to the analysis, inspect their loss alongside the
-[terminal composition](Damage.md) before adopting the cut.
+<a id="which-reads-contribute-to-detection"></a>
+### Detection sample
 
-### Which reads contribute to detection?
-
-We scan the first million records by default, buffering them so we
-can clip them too. For a read of length $L\ge30$ we take three words
-of length six. With zero-based offsets their starting positions are
+The [scan](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim.cpp#L288-L310) buffers the first million records by default. Reads shorter than 30 bases use a slot and can be clipped later. For length $L\ge30$, the [six-base windows](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim.cpp#L75-L82) start at zero-based offsets
 
 $$
 j_5=0,\qquad j_m=\lfloor L/2\rfloor-3,\qquad j_3=L-6.
 $$
 
-For 31 bases the middle word covers bases 13 through 18 in one-based
-coordinates. For each end $e$ we keep a set $S_e$ of reads with a
-usable A/C/G/T word at both that end and the midpoint. An ambiguous
-midpoint excludes the read from both comparisons. An ambiguous 3′
-word can leave the 5′ comparison intact. Shorter reads still count
-towards the scan limit and can be clipped later.
+For $L=31$ the middle window spans bases 13–18 in one-based coordinates. [Encoding](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/library_interpretation_hex.cpp#L16-L39) accepts A/C/G/T in either case. For end $e$, $S_e$ contains reads with valid words at both that end and the midpoint. An ambiguous midpoint excludes both comparisons.
 
-Write $w_{r,e}$ and $w_{r,m}$ for the two words in read $r$.
-For each of the $4^6=4096$ words $w$ we count
+For each of $4^6=4096$ words $w$, the [paired counts](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim.cpp#L32-L40) compare the terminal word $w_{r,e}$ with the middle word $w_{r,m}$ across the same reads.
 
 $$
 T_e(w)=\sum_{r\in S_e}\mathbf{1}\{w_{r,e}=w\},\qquad
 I_e(w)=\sum_{r\in S_e}\mathbf{1}\{w_{r,m}=w\}.
 $$
 
-Both frequencies have denominator $|S_e|$. For one end, dropping
-the subscript, the conditions for a candidate are exactly
+The [screen and ranking](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim.cpp#L42-L59) use raw counts for each end, without pseudocounts.
 
 $$
 I\ge20,\qquad T>8I.
 $$
 
-With 20 midpoint hits, 160 terminal hits fail and 161 pass. With
-19 midpoint hits we miss even a genuine adapter seen thousands of
-times at the end. Among passing words we rank $w_1$ ahead of $w_2$
-when $T_1 I_2>T_2 I_1$. Equal products favour the smaller encoded
-word. There is no pseudocount. Adding one could change the winner
-and therefore the decision at both ends.
+With 20 midpoint hits, 160 terminal hits fail and 161 pass. With 19 midpoint hits, no terminal count suffices. Word 1 outranks word 2 if $T_1 I_2>T_2 I_1$. Ties favour the smaller encoded word.
 
-### How often would sampling noise pass the screen?
+<a id="how-often-would-sampling-noise-pass-the-screen"></a>
+### Theoretical bound on sampling noise
 
-Suppose reads are independent and the terminal and midpoint positions
-are exchangeable within a read under the null. For one word, discard
-comparisons where both positions match it or neither does. Of the $d$
-discordant comparisons, let $X$ count terminal wins. Then
+This derivation assumes independent reads and exchangeable terminal and middle positions within each read. For one word, let $d$ count reads where exactly one position matches and $X$ count terminal matches among them.
 
 $$
 X\mid d\sim\mathrm{Binomial}(d,1/2),\qquad T-I=2X-d.
 $$
 
-For $d>0$ and a fixed $u>0$, Hoeffding's inequality gives
+For $d>0$ and fixed $u>0$, Hoeffding's inequality gives
 
 $$
 P(T-I\ge u\mid d)\le\exp\left(-\frac{u^2}{2d}\right).
 $$
 
-A passing word requires $d>0$. Since $d\le T+I$ and $T>8I$, we have
+Passing requires $d>0$. Since $d\le T+I$ and $T>8I$,
 
 $$
 \frac{(T-I)^2}{2d}\ge\frac{(T-I)^2}{2(T+I)} >\frac{49I}{18}\ge\frac{490}{9}.
 $$
 
-For each fixed $d$ a pass therefore requires a difference greater
-than $\sqrt{2d(490/9)}$. The bound holds after averaging over $d$.
-Summing across both ends and all words gives
+For each $d$, take $u=\sqrt{2d(490/9)}$. Averaging over $d$ and summing over both ends and all words gives
 
 $$
 P(\text{any pass})\le2\cdot4^6\exp(-490/9)<2\times10^{-20}.
 $$
 
-PCR copies can violate independence. Fragmentation and damage can
-make the two positions differ systematically. We cannot use this
-calculation to estimate how often we clip genuine sequence in our
-library.
+PCR copies, fragmentation and damage can violate these assumptions. The bound gives no estimate of real sequence loss. `trim` uses only the count screen.
 
-### Which words get clipped?
+<a id="which-words-get-clipped"></a>
+### Stub selection and clipping
 
-Deamination can enrich T at the 5′ end and A at the 3′ end. The
-order of the checks matters here.
+The [selection rules](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim.cpp#L60-L71) guard against terminal T and A enrichment from deamination.
 
-1. If no 5′ word qualifies, or if the top 5′ word starts with T,
-   we call **no stubs at either end**. An isolated 3′ enrichment
-   therefore cannot trigger automatic clipping.
-2. Otherwise we take the first five qualifying 5′ words that do
-   not start with T, or all such words if fewer qualify.
-3. We then take up to five qualifying 3′ words, skipping those
-   ending in A.
+1. If no 5′ word qualifies or the top one starts with T, [skip both ends](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim.cpp#L309-L310).
+2. Keep up to five ranked 5′ words that do not start with T.
+3. Keep up to five ranked 3′ words that do not end in A.
 
-We apply the list to the buffered records and the rest of the file
-in input order. We remove one exact 5′ match if at least six bases
-are present. We next check the 3′ end if at least 12 bases remain.
-Each cut removes six quality characters too. Automatic clipping stops
-after one word at each end. We measured enrichment at the original
-terminus only.
-
-Suppose we know from the preparation that `AGATCG` occurs in tandem
-at the 3′ end. We can supply the word ourselves.
+[Clipping](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim.cpp#L160-L195) matches literally, including case. Automatic words are uppercase. Remove one matching 5′ word if at least six bases remain, then one matching 3′ word if at least 12 remain. Each cut removes six qualities too.
 
 ```bash
 fqdup trim -i merged.fq.gz -o manual.fq.gz --stub3 AGATCG
 ```
 
-Either manual option disables detection at **both** ends. Manual
-`--stub5` still cuts once. Manual `--stub3` repeats while the current
-length is at least 12 and the last six bases match literally. For a
-26-base read ending in two copies, automatic clipping of that word
-leaves 20 bases. The manual command leaves 14 and drops the read.
-The 3′ clipped count increases by one in either case.
+Either [manual option](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim.cpp#L279-L287) disables detection at both ends. `--stub5` cuts once. [Manual 3′ clipping](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim.cpp#L358-L363) repeats while at least 12 bases remain and the suffix matches. For example, automatic clipping of `AGATCG` from a 26-base read with two terminal copies leaves 20 bases. The command above leaves 14 and drops the read.
 
 ### Options for merged reads
 
@@ -163,15 +105,11 @@ The 3′ clipped count increases by one in either case.
 | `--max-length N` | Maximum retained bases, default 0 disables the upper bound |
 | `-h, --help` | Print usage |
 
-Both limits are inclusive and apply after clipping. Empty sequences
-are skipped. If we give just one manual word, the other end is left
-alone.
+Both limits are inclusive after clipping. The [writer](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim.cpp#L342-L352) skips empty reads.
 
 ## Raw single-end reads
 
-Here we have the original reads and want to remove low-quality ends
-but keep internal bases. Let's keep at least 30 bases and save the
-counts for this sample.
+Trim low-quality ends from raw shotgun reads and keep fragments of at least 30 bases.
 
 ```bash
 fqdup trim --single-end -i raw.fq.gz -o raw.cleaned.fq.gz \
@@ -180,40 +118,17 @@ fqdup trim --single-end -i raw.fq.gz -o raw.cleaned.fq.gz \
 cat raw.trim.tsv
 ```
 
-Use a regular, unchanged plain or gzipped FASTQ file. This mode checks
-the input for NUL bytes before processing and rejects standard input,
-FQT/FQC traced reads and overlapping input, output or report paths.
-Use printable `@` headers and `+` separators, IUPAC DNA letters and
-one printable Phred+33 symbol per base. Ambiguous DNA letters can
-remain in the read but never match an adapter.
+Use distinct paths and an unchanged regular FASTQ file, plain or gzip. This mode rejects standard input, NUL bytes and FQT/FQC traces. [Records](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim_single.cpp#L95-L108) need printable `@` headers and `+` separators, IUPAC DNA letters and one printable Phred+33 symbol per base. Ambiguous bases never match adapters.
 
 ### Work through a read
 
-We keep a half-open interval $[a,b)$ of the original sequence $s$
-and the same interval of its qualities. We start with $[0,L)$.
+Keep the same half-open interval $[a,b)$ of sequence $s$ and qualities, initially $[0,L)$. Adapter matches are exact and case-insensitive, with minimum overlap $m$.
 
-1. **Fixed clips.** For requested counts $h_5,h_3$ we set
-   $a=\min(h_5,L)$, then $b=L-\min(h_3,L-a)$. This order prevents
-   the two cuts from counting the same bases twice.
-2. **5′ adapter.** For adapter $A$ and minimum overlap $m$, try
-   $m\le k\le\min(|A|,b-a)$. Take the largest $k$ for which
-   $s[a:a+k]=A[|A|-k:|A|]$ and advance $a$ by $k$. With no match
-   we leave $a$ alone.
-3. **3′ adapter.** For adapter $B$ visit $i=a,\ldots,b-1$ in order.
-   Set $k_i=\min(|B|,b-i)$. At the first $i$ with $k_i\ge m$ and
-   $s[i:i+k_i]=B[0:k_i]$, set $b=i$ and stop. A full internal match
-   removes everything after it too. A partial match has to reach
-   the end. Both adapter searches ignore case and permit no errors.
-4. **Quality.** With `ends`, let $Q_i=\mathrm{ASCII}(q_i)-33$ and
-   $J=\{i:a\le i<b,\ Q_i\ge Q_{\min}\}$. Keep $[\min J,\max J+1)$
-   if $J$ is nonempty. Otherwise the read becomes empty. With
-   `none` we skip this step.
-5. **Length.** For the final length $\ell=b-a$ keep a read only if
-   $\ell>0$, $\ell\ge L_{\min}$ and either $L_{\max}=0$ or
-   $\ell\le L_{\max}$.
-
-For example, try these exact adapter sequences on a file where we
-expect both adapters.
+1. [Fixed clips](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim_single.cpp#L109-L117) of $h_5,h_3$ bases set $a=\min(h_5,L)$, then $b=L-\min(h_3,L-a)$.
+2. For [5′ adapter](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim_single.cpp#L118-L130) $A$, advance $a$ by the largest $m\le k\le\min(|A|,b-a)$ with $s[a:a+k]=A[|A|-k:|A|]$, if any.
+3. For [3′ adapter](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim_single.cpp#L131-L147) $B$, scan $i=a,\ldots,b-1$ with $k_i=\min(|B|,b-i)$. Set $b=i$ at the first $k_i\ge m$ with $s[i:i+k_i]=B[0:k_i]$. A full internal match removes everything after it too. Partial matches must reach the end.
+4. With [quality trimming](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim_single.cpp#L148-L157) set to `ends`, let $Q_i=\mathrm{ASCII}(q_i)-33$ and $J=\{i:a\le i<b,\ Q_i\ge Q_{\min}\}$. Keep $[\min J,\max J+1)$ or an empty read if $J$ is empty.
+5. The [length filter](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim_single.cpp#L158-L172) keeps $\ell=b-a$ if $\ell>0$, $\ell\ge L_{\min}$ and either $L_{\max}=0$ or $\ell\le L_{\max}$.
 
 ```bash
 fqdup trim --single-end -i raw.fq.gz -o adapters.fq.gz \
@@ -221,10 +136,7 @@ fqdup trim --single-end -i raw.fq.gz -o adapters.fq.gz \
   --min-length 4 --quality-trim ends --min-phred 10
 ```
 
-On `CCGGTACGTAAGA` we lose `CCGG` from the left and `AGA` from the
-right, leaving `TACGTA`. Suppose its scores are 9, 10, 4, 30, 10, 8.
-We retain `ACGT`. Both Q10 bases survive, as does the internal Q4.
-This four-base read passes the example minimum exactly.
+**Worked example.** Clipping `CCGG` and `AGA` from `CCGGTACGTAAGA` leaves `TACGTA`. With scores 9, 10, 4, 30, 10, 8, the result is `ACGT`. Both Q10 ends and the internal Q4 survive. Four bases meet the example minimum.
 
 ### Options for raw reads
 
@@ -245,9 +157,7 @@ This four-base read passes the example minimum exactly.
 
 ### Account for the lost bases
 
-In `raw_single_end_v1` the read categories are mutually exclusive.
-Let $H_5,H_3,A_5,A_3,Q$ be the base counts removed by fixed clips,
-adapter clips and quality trimming. The report checks both totals.
+The `raw_single_end_v1` report [checks both totals](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim_single.cpp#L188-L194). $H_5,H_3,A_5,A_3,Q$ count bases removed by fixed clips, adapter clips and quality trimming.
 
 $$
 \begin{aligned}
@@ -258,9 +168,6 @@ B_{\mathrm{retained}}+B_{\mathrm{discarded}}.
 \end{aligned}
 $$
 
-`discarded_bases` counts what was left in rejected reads after all
-cuts. If most losses are in that field, inspect `short_reads` and
-`long_reads` before changing the quality threshold. The separate
-`*_reads` counts for clipping stages can overlap.
+`discarded_bases` counts the bases left in rejected reads after trimming. Check `short_reads` and `long_reads` for length losses. Clipping stages can count the same read.
 
 [Check end composition](Damage.md) · [Choose a deduplication route](Derep.md#choose-an-input)

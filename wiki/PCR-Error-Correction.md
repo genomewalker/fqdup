@@ -1,8 +1,8 @@
 # PCR error correction (Phase 3)
 
-We have 32 reads of 60 bases. In 31 of them we have an A at position 25 and in the remaining read we have a T. The other 59 bases are identical. If we keep just the most abundant sequence, what happens to the T?
+For merged shotgun reads, `fqdup derep` can join a rare sequence to a more abundant one. A high-quality difference can keep them separate even when the score favours joining.
 
-Let's make the small FASTQ used in the [correction controls](https://github.com/genomewalker/fqdup/blob/867b6be7e8ebcbf5027c9f01bfcf8b35efac65b4/tests/derep_correction.sh). We will change the quality of that T and leave everything else alone. In Phred+33, `+` is Q10 and `I` is Q40.
+**Worked example.** In this [correction control](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/tests/derep_correction.sh#L35-L46), 31 reads have A at base 25 and one has T. The other 59 bases agree. Only the T changes quality between files, from Q10 (`+`) to Q40 (`I`).
 
 ```bash
 awk 'BEGIN {
@@ -22,97 +22,93 @@ do
 done
 ```
 
-Read the two columns as length and number of copies. With Q10 we get one family of 32. With Q40 we get two families of 31 and 1. We had the same abundance ratio in both files. Let's work out where the decision changed.
+The columns show length and copies. Expect one family of 32 at Q10 and separate families of 31 and 1 at Q40. The [quality veto](#singleton-high-quality-clamp) accounts for the difference.
 
 [Run derep](Derep.md) · [Candidate search](#finding-parents-without-losing-eligible-matches) · [Decision score](#decision-score) · [Other family models](Family-models.md)
 
 ## Standard family model
 
-By default `derep` groups identical reads and their reverse complements, then looks for errors between groups. Here we used `--no-revcomp` to work in the direction in which we wrote the reads. It restricts grouping and correction. With `--no-error-correct` we stop after grouping. If we supply original mate evidence we use a [different family model](Family-models.md#what-the-original-mates-can-establish).
+By default, `derep` groups identical reads and reverse complements before correction. `--no-revcomp` restricts both steps to the input orientation. `--no-error-correct` stops after grouping. For original mate evidence, see [family models](Family-models.md#what-the-original-mates-can-establish).
 
-Call the more abundant group the parent and the proposed addition the child. Let $P$ and $C$ be their initial counts, including any [prior counts](Derep.md#reuse-existing-counts). The ordinary search requires $P>C$. Two groups with two reads each remain separate even if every disputed call has low quality. We keep the original representative of the surviving group and add the counts. We never convert the T to an A in the input FASTQ.
+Let $P$ and $C$ be the initial parent and child counts, including [prior counts](Derep.md#reuse-existing-counts). An [ordinary comparison](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L659-L677) requires $P>C$ and equal full lengths. Joining [adds counts](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L828-L843) and keeps the root representative.
 
-A retained read can be too short for correction. The input minimum defaults to 16 bases. Ordinary correction needs at least 20 bases **after** excluding the terminal zones. The two stored sequences must have the same full length and contain only A, C, G and T. An N even outside the compared interior excludes the sequence.
+The [input minimum](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep.cpp#L1519-L1525) defaults to 16 bases. Correction requires at least 20 interior bases. An [ambiguous base](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/arena.hpp#L410-L421) anywhere in either stored sequence excludes it.
 
 ## Damage-zone handling
 
-With `--damage report`, the default, we can inspect damage without using it for grouping. With `--damage collapse` we use the [terminal mask](Damage-Aware-Deduplication.md). Pass 1 uses every marked distance. For correction we count only the consecutive marked bases starting at each end. Call these counts $k_5$ and $k_3$ and the read length $L$. In zero-based coordinates our interior is
+`--damage report` (default) leaves grouping unchanged. With `--damage collapse`, Pass 1 uses every marked distance in the [terminal mask](Damage-Aware-Deduplication.md). Correction takes only the [initial run](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/damage_keys.hpp#L76-L82) at each end, $k_5$ then $k_3$, without overlap. For length $L$, the [zero-based interior](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L137-L155) and its length are
 
 $$
 [k_5,L-k_3),\qquad \ell=\max(0,L-k_5-k_3).
 $$
 
-If distances 1, 2 and 5 from the ends are marked, we start at base 3 and still compare base 5. With masking off, $\ell=L$.
+For example, marks at bases 1, 2 and 5 from either end leave base 5 in the comparison. With masking off, $\ell=L$.
 
-There is a subtlety when we go back to the output read. Within a masked group the first sequence and its qualities enter the correction search. A later copy can become the output representative if it scores strictly higher for terminal damage. For marked zero-based distances $M$ within the read, that score is
+The [first copy](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep.cpp#L615-L655) supplies the stored sequence and qualities for correction. A later copy can replace the output representative only with a strictly higher [damage score](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep.cpp#L377-L386). For marked zero-based distances $M$ within the read, this score is
 
 $$
 \min\left(255,\sum_{i\in M}
 \left(\mathbf{1}[x_i=\mathrm{T}]+\mathbf{1}[x_{L-1-i}=\mathrm{A}]\right)\right).
 $$
 
-The output record can therefore show more damage than a typical member of its group. We would estimate the original profile before selecting representatives.
+Selection can enrich terminal damage. Estimate the original profile before grouping.
 
 ## Finding parents without losing eligible matches
 
-Count the substitutions in the aligned interiors as $H$. A single substitution can enter the search for any $C<P$. Two can enter only if $C\le2$. Each difference must be A↔T or C↔G. The ordinary search protects C↔T, G↔A, G↔T and C↔A everywhere in the interior, including the first base after a masked end. `--protect-transversions` protects the remaining two pairs too. [Multi-site damage](#multi-site-damage) and [pure gaps](#what-if-the-lengths-differ) have separate rules.
+Let $H$ count interior substitutions. The [search](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L677-L717) allows $H=1$ for any $C<P$ and $H=2$ only for $C\le2$. Each difference must be A↔T or C↔G. The [substitution filter](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/packed_ops.hpp#L38-L42) protects C↔T, G↔A, G↔T and C↔A throughout the interior. `--protect-transversions` protects the remaining two pairs too. [Multi-site damage](#multi-site-damage) and [pure gaps](#unequal-lengths) have separate rules.
 
 ### Default search
 
-With `--errcor-bucket-cap 0` we group eligible sequences by interior length. If the smallest count for this length is $m$, every child has $C\ge m$. No group at that minimum can be a parent. We can leave it out of the parent index and still query it as a child.
+With `--errcor-bucket-cap 0`, the [minimum count](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L217-L236) at each interior length excludes groups at that count from the [parent index](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L326-L339). They remain eligible children.
 
-Encode A, C, G and T as 00, 01, 10 and 11. For the two bits of a base $b$ compute
+Encode A, C, G and T as 00, 01, 10 and 11. For each base $b$, the [projection](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/projection.hpp#L11-L19) hashes the pattern of bits
 
 $$
 w(b)=b_0\oplus b_1.
 $$
 
-A and T give zero, C and G give one. Both permitted substitutions flip both bits. The XOR stays the same. We can hash the entire pattern of zeros and ones and look up the child once in each allowed orientation.
-
-For a list of more than 16 IDs (64 bytes of IDs), we also keep the low bit of each base and XOR together positions 64 apart. Up to bit ordering, bit $r$ of this word is
+Both allowed substitutions flip both bits, preserving the projection. A and T give zero, C and G one. For lists longer than 16 IDs, [folding](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/projection.hpp#L26-L35) combines low bits 64 positions apart. Up to bit ordering,
 
 $$
 F_r(x)=\bigoplus_{i\bmod 64=r} b_0(x_i),\qquad 0\le r<64.
 $$
 
-A substitution changes at most one bit. Consequently
+**Derived bound.** Each substitution changes at most one folded bit, so
 
 $$
 \operatorname{popcount}(F(x)\oplus F(y))\le d_H(x,y).
 $$
 
-Above two we can discard the hit. Two differences 64 bases apart can cancel, so we still compare the packed sequences. For each distinct parent ID we take the first eligible comparison in this order, one difference forward, one reversed, two forward, two reversed. We skip the reverse complements with `--no-revcomp`.
+The [filter](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L614-L629) rejects counts above two. Changes 64 bases apart can cancel, so the search still checks the packed sequences. For each parent, it takes the first eligible match in order of one difference forward, one reversed, two forward, two reversed. `--no-revcomp` skips reversed matches.
 
 ### Explicitly capped search
 
-A positive `--errcor-bucket-cap` changes the index. We include the minimum-count groups too and split the interior at $\lfloor i\ell/4\rfloor$ for $i=0,\ldots,4$. We index all six pairs of blocks. Two substitutions leave at least two blocks intact. Their key retrieves the parent unless the cap removes it. We keep the first IDs up to the cap after sorting by key. There is no abundance ranking within a key.
+A positive `--errcor-bucket-cap` includes minimum-count groups and [splits the interior](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/encoding.hpp#L34-L39) at $\lfloor i\ell/4\rfloor$ for $i=0,\ldots,4$. The index stores [all six block pairs](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L365-L384). Two substitutions leave at least two blocks intact. The [cap](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L397-L427) keeps the first IDs per sorted key without ranking by abundance, so it can exclude eligible parents.
 
-With `--errcor-bucket-cap-lowcomplexity` only oversized lists whose first indexed member passes the low-complexity test are shortened. Count the distinct overlapping 4-mers $u$ in its interior. With `--errcor-bucket-cap-complexity-frac` set to $f$ (default 0.5), the condition is $u<f(\ell-3)$. This tests one member for the whole list. A cap can change the final families.
+`--errcor-bucket-cap-lowcomplexity` limits capping to oversized lists whose first indexed member passes the [complexity test](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L278-L290). Its distinct overlapping 4-mer count $u$ must satisfy $u<f(\ell-3)$, where `--errcor-bucket-cap-complexity-frac` sets $f$ (default 0.5).
 
 ### Two mismatches
-
-Here are four blocks of five bases each.
 
 ```text
 Parent   ACGAA CGAAC GAATG CTAGC
 Child    ACGAA CGTAC GAATG CTTGC
 ```
 
-At zero-based positions 7 and 17 we have A in the parent and T in the child. The projection is identical throughout. Blocks 0 and 2 also give an exact key in the capped search. With a singleton child and more than one parent copy we can now ask whether both T calls are plausible errors.
+**Example.** A→T at zero-based positions 7 and 17 preserves the projection. Blocks 0 and 2 also match exactly in the capped search.
 
 ### Complexity
 
-For $n$ indexed parents of one interior length we sort $n$ keys and store $n$ IDs in the default search. If a list needs the extra comparison we allocate one 64-bit word per posting for that length. The capped search builds six sets of keys and makes six probes per orientation. If most sequences share a key the total number of comparisons can still grow as $n^2$. The H2 damage veto counter counts only orientations actually examined. Differences excluded by the index never reach it.
+For $n$ indexed parents of one interior length, the default search sorts $n$ keys and stores $n$ IDs. [Refinement](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L438-L448) can add one 64-bit word per posting for that length. The capped search probes six keys per orientation. With $n$ queries sharing a key, comparisons can grow as $n^2$. The H2 damage veto counter covers only orientations examined.
 
 ## Decision score
 
-Let's go back to our T at position 25. We need two different counts of recurrence. First we ask how often this **kind** of change appears among candidate parents across the library. Then we ask how many copies carry **this T at this position** among the candidate children of this particular parent.
+The empirical rule measures recurrence twice. Library-wide bins weight each substitution class. Support for a particular alternate base among one parent's candidate children can veto a join.
 
 ### Recurrence across the library
 
-We group eligible stored sequences into bundles by a hash of the length and the first and last $k=\min(12,\lfloor L/2\rfloor)$ bases for the lengths we compare. Bundle occupancy counts distinct groups, before absorption. A bundle approximates shared endpoints. Unrelated molecules can have the same ends.
+The [endpoint key](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/include/fqdup/bundle_key.hpp#L23-L32) hashes the length and first and last $k=\min(12,\lfloor L/2\rfloor)$ bases of each eligible stored sequence. [Bundle occupancy](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L45-L74) counts distinct groups before correction. Unrelated molecules can share endpoints.
 
-For each eligible candidate link, before deciding whether to accept it, we put each mismatch into a bin using the following three properties.
+Each candidate mismatch enters a [bin](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/include/fqdup/errcor_empirical.hpp#L45-L93) before scoring.
 
 | Property | Classes for the ordinary search |
 |---|---|
@@ -120,71 +116,73 @@ For each eligible candidate link, before deciding whether to accept it, we put e
 | Distance to the nearer end in the full parent, starting at zero | 0–2, 3–5, 6–10, 11 or more bases |
 | Occupancy of the parent bundle | 1, 2–3, 4–7, 8–15, 16–63, 64 or more groups |
 
-Let $D$ count the distinct **parent** bundles among all candidate links and $b_j$ the number represented in the bin for mismatch $j$. Repeated observations in one bundle count once in that bin. If we model presence in a bundle as a Bernoulli observation with a Jeffreys prior, the posterior is
+Let $D$ count [distinct parent bundles](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L906-L918) across candidate links and $b_j$ those [represented in bin](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/include/fqdup/errcor_empirical.hpp#L246-L256) $j$. Repeated observations in one bundle count once per bin. The candidate contributes to its own bin.
+
+**Statistical interpretation.** Treating presence in a bundle as Bernoulli with a Jeffreys prior gives the posterior
 
 $$
 \operatorname{Beta}\left(b_j+\tfrac12,D-b_j+\tfrac12\right).
 $$
 
-We take its mean $r_j$ and scale it to get the weight $p_j$ used in the score.
+The [recurrence calculation](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/include/fqdup/errcor_empirical.hpp#L130-L139) scales the mean $r_j$ to a score weight $p_j$.
 
 $$
 r_j=\frac{b_j+1/2}{D+1},\qquad p_j=\frac{r_j}{101}.
 $$
 
-With no observations the mean is one half. Our link contributes to its own bin. Candidate selection, shared endpoints and pooling across sites limit what we can infer from this frequency. We cannot read off the population frequency of the T.
+With no observations the mean is one half. This frequency describes candidate bundles and cannot establish the population frequency of a variant.
 
 ### Putting quality and abundance together
 
-For an interior offset $i$ we use full parent position $k_5+i$ for the bin. We look up the quality at $k_5+i$ in the stored child or $k_5+\ell-1-i$ in that child for a reverse-complement match. We clamp the Phred quality $Q_j$ to the range 1 through 60 and set
+Interior offset $i$ gives [full position](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L876-L887) $k_5+i$. Read the [child quality](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/packed_ops.hpp#L214-L216) there for a forward match or at $k_5+\ell-1-i$ for a reverse match. The [Phred conversion](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/include/fqdup/lr_score.hpp#L9-L13) gives
 
 $$
 e_j=10^{-\min(60,\max(1,Q_j))/10}.
 $$
 
-Sharing the error among three possible substitutions gives $e_j/3$ for a particular call. Add one to each count to smooth the abundance ratio. For $H$ differences the heuristic score in natural-log units is
+The [site score](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/include/fqdup/errcor_empirical.hpp#L226-L239) assigns $e_j/3$ to a particular substitution. The [abundance term](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/include/fqdup/errcor_empirical.hpp#L204-L209) enters once per link, along with the [dispersion adjustment](#joint-dispersion-adjustment) $J$.
 
 $$
 S=3+\sum_{j=1}^{H}\ln\left(\frac{e_j}{3p_j}\right)
 +\ln\left(\frac{P+1}{C+1}\right)+J.
 $$
 
-We require $S>0$ and both [veto checks](#singleton-high-quality-clamp) to pass. Here $J$ is the [dispersion adjustment](#joint-dispersion-adjustment). The intercept of 3 multiplies the odds scale by about 20.1. The intercept and the factor $1/101$ are operating choices. The score has no calibrated interpretation as the probability of a PCR error.
+A join requires $S>0$ and both veto checks to pass. The intercept of 3 and scaling by $1/101$ are scoring choices. The score in natural-log units gives no calibrated error probability.
 
-In each of our FASTQ files there is one candidate parent bundle. It contributes once to the A↔T bin. Thus $D=b_1=1$, $p_1=0.75/101$, $J=0$ and $(31+1)/(1+1)=16$. For Q10 we get
+**Worked example.** In both files above, $D=b_1=1$, $p_1=0.75/101$, $J=0$ and $(31+1)/(1+1)=16$. At Q10,
 
 $$
 S=3+\ln\left(\frac{0.1}{3(0.75/101)}\right)+\ln16\approx7.27.
 $$
 
-At Q40 the score is still positive, about 0.37. The change in the output comes from the quality veto.
+At Q40, $S\approx0.37$ still passes. The veto below keeps the singleton.
 
-With **two** differences we have two qualities and only one abundance ratio. In the [four-library comparison](https://github.com/genomewalker/fqdup/blob/867b6be7e8ebcbf5027c9f01bfcf8b35efac65b4/docs/Scientific-decisions.md#counting-family-abundance-once), take $P=3$, $C=1$, two Q24 calls, $p_j\approx0.0099$ and $J=0$. We get
+**Two-site example.** For $P=3$, $C=1$, two Q24 calls, $p_j\approx0.0099$ and $J=0$,
 
 $$
 3+2\ln\left(\frac{10^{-2.4}}{3\times0.0099}\right)+\ln2\approx-0.33.
 $$
 
-Adding the count term again would give about $+0.37$ and reverse the decision. In the control sets the rule joined all 100 one-site examples and none of the 100 two-site examples. Removing the recurrence scaling while holding the intercept fixed lost 13 true pairs across the four simulated libraries. These controls tell us which side of the boundary those examples fall on. They cannot establish an optimal threshold for another library.
+Counting abundance twice would give about $+0.37$. In the [four-library comparison](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/docs/Scientific-decisions.md#L368-L386), the default rule joined all 100 one-site controls and none of the 100 two-site controls. Removing recurrence scaling at fixed intercept lost 13 true pairs.
 
 ### Singleton high-quality clamp
 
-For parent $y$, position $i$ and alternate base $a$, sum the initial counts of all its candidate children carrying that change, including the child we are testing.
+For parent $y$, interior position $i$ and alternate base $a$, [sum initial child counts](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L1170-L1196) in the matched orientation.
 
 $$
 w_{ia}=\sum_{x\ \mathrm{candidate\ of}\ y} C_x\,\mathbf{1}[x_i=a,\ y_i\ne a].
 $$
 
-Use the child's matched orientation. A two-site child contributes its full count at both sites. Candidates still count if their own score or quality will later keep them separate. We reject an ordinary link if **either** condition holds at **any** mismatch.
+Include the tested child and candidates that later fail. A two-site child contributes its full count at both positions. The [one-site](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L1290-L1301) and [two-site](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L1233-L1261) rules reject a link if any mismatch meets either condition.
 
-- The child's quality reaches Q25. This applies even to the first interior base and even with 40 parent copies.
-- $w_{ia}\ge\max(2,m)$, where $m$ is `--errcor-snp-min-count` (default 1, minimum 0).
+* The child call reaches Q25.
+* $w_{ia}\ge\max(2,m)$, where `--errcor-snp-min-count` sets $m$ (default 1, minimum 0).
 
-Our T has $w_{ia}=1$. Q10 passes and Q40 fails. A child with two copies can enter the two-site search but its own support already reaches the default veto. Only singletons can be absorbed by the ordinary empirical rule at the defaults. If a second candidate carries the same T, even our Q10 singleton stays separate.
+In the example, $w_{ia}=1$. Q10 passes and Q40 fails. Another candidate with the same T would protect both. At the defaults, a child with two copies supplies enough support to veto its own join.
 
 ### Joint dispersion adjustment
 
-For this parent let $W=\sum_{i,a}w_{ia}$ and, when $W>0$, $r=\max_{i,a}w_{ia}/W$. We are measuring concentration of support, irrespective of how far apart the changes are. Let $\tau$ be `--errcor-snp-threshold`, between 0 and 1, default 0.20. With fewer than four original parent copies or $W=0$ set $J=0$. Otherwise apply the first matching case.
+For each parent, let $W=\sum_{i,a}w_{ia}$ and $r=\max_{i,a}w_{ia}/W$ when $W>0$. Set $\tau$ with `--errcor-snp-threshold` (0–1, default 0.20). The [adjustment](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L1070-L1084) is zero for fewer than four initial parent copies or $W=0$. Otherwise use the first matching case.
 
 $$
 J=\begin{cases}
@@ -195,25 +193,26 @@ J=\begin{cases}
 \end{cases}
 $$
 
-At the default, three equally supported changes give $r=1/3$ and no adjustment. A largest share of 0.15 subtracts 0.75. Ten equal changes give $r=0.10$ and add 0.3. The log counts parents with positive and negative adjustments.
+At the default, three equally supported changes give $r=1/3$ and no adjustment. A largest share of 0.15 subtracts 0.75. Ten equal changes add 0.3.
 
-### Which parent gets the child?
+<a id="which-parent-gets-the-child"></a>
+### Parent selection
 
-We process parents in descending order of **initial** copy count. A failed proposal leaves the child available for a lower count. If a proposed parent already joined another group, we use that root's initial count and bundle occupancy in $S$. We still use the immediate parent's original count and candidate signatures for dispersion and the vetoes. New copies acquired during correction do not increase the abundance term.
+Parents compete in [descending initial count](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L849-L856). If a parent has already joined a root, use the [root's initial count](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L1150-L1165) and bundle occupancy in $S$. Dispersion and vetoes use the immediate parent's initial count and candidates. Acquired copies never increase the abundance term.
 
-For all passing proposals at the same initial parent count we compare the likelihood of the child's calls under each parent relative to the child's own sequence. A match cancels. A mismatch with error probability at least 0.75 contributes one.
+For passing parents at the same initial count, compare the [relative likelihood](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L1092-L1101) of the child's calls. Matching bases cancel. A mismatch with $e_j\ge0.75$ contributes one.
 
 $$
 R_y=\prod_{j=1}^{H}\min\left(1,\frac{e_j}{3(1-e_j)}\right).
 $$
 
-A unique maximum wins. An exact tie at the maximum keeps the child separate for the rest of the ordinary search, even if a less abundant parent would pass. We follow the winning parent's links to the root and transfer the child's accumulated count there. The representative stays with the root.
+A [unique maximum](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L1105-L1133) transfers the child's count to the winner's root. An exact tie keeps the child separate for the rest of the ordinary search. If no proposal passes, a lower-count parent can still win.
 
-In the `weighted` [control](https://github.com/genomewalker/fqdup/blob/867b6be7e8ebcbf5027c9f01bfcf8b35efac65b4/tests/derep_correction.sh) both parents have four copies. One differs at Q24, giving $R\approx0.00133$. The other differs at two Q5 sites, giving $R\approx0.15416^2=0.02376$. Both pass and the second gets the singleton. The counts become four and five. With one Q10 change against each of two equally abundant parents we have a tie and get one, four and four.
+In the [weighted control](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/tests/derep_correction.sh#L158-L185), both parents have four copies. One Q24 difference gives $R\approx0.00133$. Two Q5 differences give $R\approx0.15416^2=0.02376$. The second parent wins, yielding counts four and five. One Q10 change against each parent gives a tie and counts one, four and four.
 
 ### Legacy count rule
 
-`--errcor-empirical` is the default. With `--errcor-legacy-veto` the same ordinary candidate screen and competition apply. In place of the score and its vetoes we reject a link if any signature has at least one copy and
+`--errcor-legacy-veto` replaces the default `--errcor-empirical` score and vetoes while retaining candidate search and parent competition. Reject a [one-site](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L1280-L1286) or [two-site](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L1222-L1228) link if any signature has at least one copy and
 
 $$
 w_{ia}\ge P_{\rm local}\tau
@@ -223,42 +222,43 @@ f & P_{\rm local}<c,\\
 \end{cases}
 $$
 
-Here $P_{\rm local}$ is the immediate parent's initial count. With `--errcor-snp-cutoff 10` and `--errcor-snp-factor 1.75` the fraction is 0.35 below ten copies and 0.20 from ten onwards. The minimum signature count is fixed at one in this rule. Qualities can still settle competition between passing parents. The separate damage and gap searches require the empirical rule.
+$P_{\rm local}$ is the immediate parent's initial count. With `--errcor-snp-cutoff` $c=10$, `--errcor-snp-factor` $f=1.75$ and $\tau=0.20$, the fraction is 0.35 below ten copies and 0.20 thereafter. Quality can still settle competition. Multi-site damage and gap searches require empirical scoring.
 
 ### Multi-site damage
 
-With an active collapse profile, after ordinary correction we can look for several compatible changes together. This search is called B3 in the log. `--b3-disable` skips it. The H2 counter for scores within one nat of zero is diagnostic only.
+After ordinary correction, B3 tests several compatible changes together under an active collapse profile. `--b3-disable` skips it. The [H2 counters](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L1241-L1243) for $-1<S<1$ are diagnostic only.
 
-Take the upper median of the stored group lengths, one length per group. For that length let $q_i$ be the [profile probability](Damage-Aware-Deduplication.md) at full position $i$ and $t$ be `--b3-deam-threshold` (0.01). In the interior define
+The [library screen](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L1336-L1366) uses the upper median stored length, one per group. Let $q_i$ be the [larger end-specific damage probability](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/include/taph/damage_profile.hpp#L113-L125) at full position $i$ and $t$ the `--b3-deam-threshold` (0.01). Over interior positions define
 
 $$
 E=\{i:q_i>t\},\qquad A=\sum_{i\in E}q_i.
 $$
 
-We run the search only if $|E|\ge3$ (`--b3-min-n-elig`) and $A\ge0.1$ (`--b3-min-mass`). For individual sequences the comparison includes equality, $q_i\ge t$.
+Require $|E|\ge3$ (`--b3-min-n-elig`) and $A\ge0.1$ (`--b3-min-mass`). Individual positions qualify at $q_i\ge t$, including equality.
 
-For surviving eligible groups with at least 20 interior bases we need the same endpoint bundle and the same normalized interior key. At eligible positions in a double-stranded library we map T to C for $i<\lfloor L/2\rfloor$ and A to G elsewhere. In single-stranded mode we make both mappings on either side. We compare the stored orientations and verify each original difference in either direction against the corresponding pair and probability.
+Surviving groups need at least 20 interior bases and matching [endpoint and normalized interior keys](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L1402-L1420). For double-stranded libraries, [normalization](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/b3_deam_merge.hpp#L82-L104) maps T→C before $\lfloor L/2\rfloor$ and A→G elsewhere at qualifying sites. Single-stranded mode applies both mappings on either side. Each [original difference](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/b3_deam_merge.hpp#L49-L73) must fit the corresponding pair in either direction in stored orientation.
 
-We also count distinct surviving endpoint bundles carrying each base at each eligible **absolute** position. If the child's base at any difference occurs in at least two bundles we veto the join. This lookup omits length and local sequence, so unrelated fragments can contribute.
+The [cross-bundle count](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L1377-L1399) uses absolute position and base, pooling lengths and contexts. A child's alternate base in at least two surviving bundles [vetoes the join](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L1473-L1485).
 
-Within a bucket we consider parents in descending accumulated count after ordinary correction. We take $P$ at the start of that parent's turn and compare with each still available child's count $C$. We need $P>C$, $P\ge5C$ (`--b3-count-ratio`) and $3\le H\le5$ (`--b3-max-hamming` can range from 3 to 8). Comparing child fractions $f_0=0.1$ and $f_1=0.5$ gives a binomial log likelihood ratio with an extra $\ln(f_0/f_1)$ for every difference after the first. We require
+Within a bucket, [compare accumulated counts](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L1425-L1469) in descending order. Fix $P$ at the start of each parent's turn. Require equal lengths, $P>C$, $P\ge5C$ (`--b3-count-ratio`) and $3\le H\le5$ (`--b3-max-hamming` allows 3–8).
+
+The [binomial log likelihood ratio](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/packed_ops.hpp#L48-L55) compares child fractions $f_0=0.1$ and $f_1=0.5$. The [extra-site penalty](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/b3_deam_merge.hpp#L125-L131) subtracts $\ln5$ per difference after the first. The [first passing comparison](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L1487-L1496) wins without quality competition.
 
 $$
 P\ln\frac{1-f_0}{1-f_1}+(C+H-1)\ln\frac{f_0}{f_1}>\ln10.
 $$
 
-Each additional change subtracts $\ln5$. We absorb on the first successful comparison. There is no quality competition here.
+**[Three-site control](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/tests/derep_correction.sh#L128-L147).** With `--damage collapse --damage-dmax 0.065 --damage-lambda 0.10 --library-type ds --no-revcomp`, CCC→TTT at offsets 12–14 gives $31\ln1.8-3\ln5\approx13.39$ for 31 parent copies and one child. This exceeds $\ln10$. Moving the changes to offsets 3–5 breaks the 12-base endpoint match and leaves two families.
 
-In the [three-site control](https://github.com/genomewalker/fqdup/blob/867b6be7e8ebcbf5027c9f01bfcf8b35efac65b4/tests/derep_correction.sh) we have 31 parent copies and one child. With `--damage collapse --damage-dmax 0.065 --damage-lambda 0.10 --library-type ds --no-revcomp`, changing CCC to TTT at offsets 12–14 gives $31\ln1.8-3\ln5\approx13.39$, above $\ln10$. The reads form one family. Move the changes to offsets 3–5 and we retain two families. Those bases lie inside the first 12 used for the endpoint key. We never get to the count test.
+<a id="what-if-the-lengths-differ"></a>
+## Unequal lengths
 
-## What if the lengths differ?
+Both optional searches compare full stored sequences with at least 20 interior bases, using [endpoint keys without length](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/include/fqdup/bundle_key.hpp#L38-L45). The parent needs a larger initial count. Neither option supports [`--cluster-format`](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep.cpp#L1906-L1907).
 
-Both optional searches require eligible interiors of at least 20 bases and use the full stored sequences. We group by the endpoint key without the length term and require a strictly larger initial count for the parent. Neither option works with `--cluster-format`. With both enabled the adjacent-length search runs first.
+* [`--errcor-adj-len`](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L1559-L1618) runs first. For lengths differing by one, skip the first extra base in the longer sequence and require matching suffixes. A final extra base qualifies. In bundles above 16 groups, at least one member must rank in the top 16 by initial count, breaking ties by smaller ID. In length and ID order, attach each available child to the [first passing parent's root](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L1621-L1657).
+* [`--errcor-rescue-indels`](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L1695-L1708) compares survivors with initial bundle occupancy from two up to but excluding `--rescue-bundle-hot` (50). Allow length differences and edit distances up to two. [Reject](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L1865-L1879) zero edits, substitutions, mixed insertions and deletions, and incomplete edit scripts.
 
-- `--errcor-adj-len` considers lengths differing by one. In bundles larger than 16 groups at least one member of the pair must be among the top 16 by initial count, breaking ties by smaller ID. We scan in length and ID order, skip the first extra base in the longer sequence and require the remaining suffixes to agree. An extra final base also qualifies. We attach a still available child to the first passing parent's root.
-- `--errcor-rescue-indels` searches surviving groups at length difference at most two. We require initial endpoint occupancy at least two and below `--rescue-bundle-hot` (50). A banded edit comparison allows at most two edits. We discard zero edits, substitutions, mixed insertions and deletions, and incomplete edit scripts.
-
-For parent and child prefixes of lengths $i,j$, start with $D_{i0}=i,D_{0j}=j$ and compute within $|i-j|\le2$, treating entries outside as infinite,
+For parent and child prefixes of lengths $i,j$, the [banded edit distance](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/banded_ed.hpp#L39-L100) starts at $D_{i0}=i,D_{0j}=j$. Within $|i-j|\le2$, treating outside cells as infinite,
 
 $$
 D_{ij}=\min\left\{
@@ -267,23 +267,23 @@ D_{i-1,j}+1,D_{i,j-1}+1
 \right\}.
 $$
 
-Traceback prefers diagonal, deletion, then insertion on equal cost. For both searches let $I,D$ count extra child bases and missing child bases respectively. Set $M=1$ if any extra base lies in a terminal zone of the sequence containing it, otherwise zero. We require
+[Traceback](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/banded_ed.hpp#L121-L139) favours diagonal, deletion, then insertion on ties. In both searches, $I,D$ count extra and missing child bases. Set $M=1$ if any extra base falls in a terminal zone of the sequence containing it, otherwise zero. The [gap score](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/include/fqdup/errcor_empirical.hpp#L213-L220) requires
 
 $$
 S_{\rm gap}=3-\alpha_I I-\alpha_D D+\beta M>0.
 $$
 
-`--rescue-alpha-ins` and `--rescue-alpha-del` default to 2 each. `--rescue-mask-bonus` defaults to 1 and applies once. There is no substitution quality or abundance term in this score. An unmasked single insertion gives $3-2=1$. Two give $3-4=-1$ and even the bonus only brings us to zero. At the defaults a two-base gap cannot pass. Rescue chooses the highest positive score, then the smaller parent ID, applying decisions by child ID and following parent links.
+`--rescue-alpha-ins` and `--rescue-alpha-del` default to 2 each. `--rescue-mask-bonus` defaults to 1 and applies once. An unmasked single insertion gives $3-2=1$. Two give $3-4=-1$, at most zero with the bonus. Rescue takes the [highest positive score](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L1892-L1916), breaking ties by smaller parent ID, then [applies decisions](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L2027-L2042) by child ID and follows parent links.
 
 ### When rescue uses a sketch
 
-Count ordered pairs of distinct survivors in the bundle within two bases of each other's length. With 32,000 pairs or fewer we compare the sequences directly. With the default occupancy cutoff we have at most $49\times48=2352$. Raising the cutoff can activate a restricted search above 32,000 pairs.
+[Count ordered pairs](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L1720-L1745) of distinct survivors within two bases of each other's length. At or below the [32,000-pair threshold](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L1783-L1784), compare directly. The default occupancy limit implies at most $49\times48=2352$ pairs.
 
-For a read shorter than 75 bases we use 11-mers, otherwise 13-mers. Within each we hash canonical 7-mers and keep the enclosing word when the first minimum is at offset 2 or 3 respectively. Retain the smallest 8 or 16 canonical word hashes respectively, breaking ties by position. Discard posting lists reaching `--rescue-hash-hot` (4,096). Require at least 2 or 3 hits respectively unless we set `--rescue-min-hits`. Rank eligible parents by decreasing hits then increasing ID and compare up to `--rescue-topk` (32). These limits can exclude an otherwise acceptable gap.
+Above that threshold, [select open syncmers](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/include/fqdup/syncmer.hpp#L51-L81). Below 75 bases use 11-mers, otherwise 13-mers. Keep words whose first minimum canonical 7-mer hash occurs at offset 2 or 3 respectively. Retain the [smallest 8 or 16 canonical hashes](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/include/fqdup/syncmer.hpp#L88-L116), breaking ties by position. Discard [posting lists](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/syncmer_index.hpp#L347-L364) reaching `--rescue-hash-hot` (4,096). Require [two or three hits](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phase3_error_correct.inc#L1955-L1976) respectively unless `--rescue-min-hits` overrides this. [Rank parents](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/syncmer_index.hpp#L140-L159) by decreasing hits then increasing ID and compare up to `--rescue-topk` (32). These limits can miss eligible gaps.
 
 ## PCR error model
 
-We have made every ordinary grouping decision without specifying how many cycles we ran. If we know the amplification conditions we can record the expected substitutions per base in the log.
+Amplification settings give a logged substitution rate. The ordinary decision score above uses no cycle count.
 
 ```bash
 fqdup derep -i low.fq -o cycles.fq --damage off --no-revcomp \
@@ -292,21 +292,21 @@ fqdup derep -i low.fq -o cycles.fq --damage off --no-revcomp \
 
 ### Error rate formula
 
-For $n$ cycles and efficiency $0\le E\le1$, expected growth is $(1+E)^n$. Express this as doublings and multiply by the positive polymerase error rate $\phi$ in substitutions per base per doubling.
+For $n$ cycles at efficiency $0\le E\le1$, expected growth is $(1+E)^n$. The [rate calculation](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep.cpp#L1943-L1951) multiplies effective doublings by the positive polymerase rate $\phi$ in substitutions per base per doubling.
 
 $$
 D_{\rm eff}=n\log_2(1+E),\qquad \epsilon_{\rm total}=\phi D_{\rm eff}.
 $$
 
-At the default efficiency of one and the default Q5 rate, 16 cycles give $16\times5.3\times10^{-7}=8.48\times10^{-6}$ substitutions per base.
+**Example.** At default efficiency one and the default Q5 rate, 16 cycles give $16\times5.3\times10^{-7}=8.48\times10^{-6}$ substitutions per base.
 
-With `--pcr-cycles 0` (the default), or if the calculated rate is zero, the standard path can estimate doublings from duplication. For retained record count $R$ and Pass 1 group count $G$ with $R>G>0$ it uses
+With `--pcr-cycles 0` (default) or a zero calculated rate, the standard path [estimates doublings](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep.cpp#L270-L283) from retained records $R$ and Pass 1 groups $G$ when $R>G>0$.
 
 $$
 \widehat D_{\rm eff}=\log_2(R/G).
 $$
 
-Our 32 records give two initial groups and four estimated doublings in both files. With 25 million records and 5.6 million groups we get about 2.16. After extension grouping each retained representative contributes one record to $R$ even if it carries many copies. The ratio measures residual duplication. We cannot reconstruct the original amplification depth from it.
+Both example files give $\log_2(32/2)=4$. With 25 million records and 5.6 million groups the estimate is about 2.16. After extension grouping each retained representative contributes one record regardless of copy count. The ratio measures residual duplication.
 
 ### Polymerase error rates (Potapov & Ong 2017)
 
@@ -323,10 +323,6 @@ These are assay averages from [Table 3](https://pmc.ncbi.nlm.nih.gov/articles/PM
 
 In mock thermocycling without polymerase, Potapov and Ong measured about 2.3 × 10⁻⁵ mutations per base over 16 cycles, or 1.4 × 10⁻⁶ per base per cycle. C→T accounted for 97% of the mutations. A terminal C→T alone cannot tell us when deamination occurred.
 
-For our original T at base 25 we can explain exactly why we kept the Q40 record. We still need the [original mates](Family-models.md#what-the-original-mates-can-establish) or independent fragments to investigate the change. A high-quality read can faithfully reproduce an error that arose during amplification.
-
 ## References
 
 Potapov V, Ong JL (2017). [Examining sources of error in PCR by single-molecule sequencing](https://doi.org/10.1371/journal.pone.0169774). *PLoS ONE* 12(1), e0169774. See Table 3, Figure 4 and Supplementary Table S4.
-
-[Phase 3](https://github.com/genomewalker/fqdup/blob/867b6be7e8ebcbf5027c9f01bfcf8b35efac65b4/src/derep_detail/phase3_error_correct.inc) · [Empirical score](https://github.com/genomewalker/fqdup/blob/867b6be7e8ebcbf5027c9f01bfcf8b35efac65b4/include/fqdup/errcor_empirical.hpp) · [Multi-site damage](https://github.com/genomewalker/fqdup/blob/867b6be7e8ebcbf5027c9f01bfcf8b35efac65b4/src/derep_detail/b3_deam_merge.hpp) · [Gap comparison](https://github.com/genomewalker/fqdup/blob/867b6be7e8ebcbf5027c9f01bfcf8b35efac65b4/src/derep_detail/banded_ed.hpp)

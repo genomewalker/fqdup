@@ -1,6 +1,6 @@
 # Installing fqdup on Linux
 
-If fqdup is already installed, start with these three commands on the machine where you intend to run it.
+Check the installation on the machine that will run fqdup.
 
 ```bash
 fqdup --version
@@ -8,7 +8,7 @@ fqdup merge --version
 fqdup merge --check
 ```
 
-Why two versions? The main program reports the fqdup revision and the revision of [libtaph](https://github.com/genomewalker/libtaph), which supplies the damage models. The paired-end merger has its own executables. For fqdup 3.0.0 used in the [tutorial](Shotgun-and-capture.md) we have libtaph `151c056` and `balanced-ends 0dcc24c3782147a0`.
+The [tutorial](Shotgun-and-capture.md) uses fqdup 3.0.0, [libtaph](https://github.com/genomewalker/libtaph) `151c056` and `balanced-ends 0dcc24c3782147a0`.
 
 ## Requirements
 
