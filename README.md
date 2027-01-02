@@ -2,7 +2,7 @@
 
 fqdup merges paired reads, estimates DNA damage and groups likely PCR duplicates in ancient DNA libraries. It works directly on FASTQ files without a reference genome.
 
-[Installation](#installation) · [Shotgun tutorial](wiki/Shotgun-and-capture.md) · [Merge](wiki/Merge.md) · [Deduplication](wiki/Derep.md) · [Wiki](https://github.com/genomewalker/fqdup/wiki)
+[Installation](#installation) · [Shotgun tutorial](https://github.com/genomewalker/fqdup/wiki/Shotgun-and-capture) · [Merge](https://github.com/genomewalker/fqdup/wiki/Merge) · [Deduplication](https://github.com/genomewalker/fqdup/wiki/Derep) · [Wiki](https://github.com/genomewalker/fqdup/wiki)
 
 ## Merge a paired library
 
@@ -25,11 +25,11 @@ Keep the merged reads in their original order. If you only need the merged FASTQ
 
 ## How it works
 
-* [Merge](wiki/Merge-algorithm.md) tests overlaps before quality trimming. It clips adapters and calls a [consensus](wiki/Consensus.md) for each accepted pair. Unmerged mates undergo separate trimming and a joint check of the surviving ends.
-* [Profile](wiki/Damage.md) estimates damage at fragment ends. Run it before grouping to inspect the original library.
-* [Derep](wiki/Derep.md) selects one representative per family. With mate evidence it can check whether both mates support a rare base. See [family models](wiki/Family-models.md) for capture libraries.
+* [Merge](https://github.com/genomewalker/fqdup/wiki/Merge-algorithm) tests overlaps before quality trimming. It clips adapters and calls a [consensus](https://github.com/genomewalker/fqdup/wiki/Consensus) for each accepted pair. Unmerged mates undergo separate trimming and a joint check of the surviving ends.
+* [Profile](https://github.com/genomewalker/fqdup/wiki/Damage) estimates damage at fragment ends. Run it before grouping to inspect the original library.
+* [Derep](https://github.com/genomewalker/fqdup/wiki/Derep) selects one representative per family. With mate evidence it can check whether both mates support a rare base. See [family models](https://github.com/genomewalker/fqdup/wiki/Family-models) for capture libraries.
 
-`alleles.tsv` lists final proposals that conflict with both mates, including rejected edits. Use [`--preserve-alleles`](wiki/Merge-algorithm.md#when-both-mates-support-the-original-base) to protect private calls supported by both mates.
+`alleles.tsv` lists final proposals that conflict with both mates, including rejected edits. Use [`--preserve-alleles`](https://github.com/genomewalker/fqdup/wiki/Merge-algorithm#when-both-mates-support-the-original-base) to protect private calls supported by both mates.
 
 ## Starting with merged reads alone
 
@@ -81,7 +81,7 @@ fqdup merge --check
 
 CMake fetches the revision in [`LIBTAPH_PIN`](LIBTAPH_PIN) and verifies
 the packaged merger before extraction. Keep the installed `bin/` directory
-together. The [installation guide](wiki/Installation.md) covers local
+together. The [installation guide](https://github.com/genomewalker/fqdup/wiki/Installation) covers local
 libtaph checkouts, other Linux distributions, conda and optional libraries.
 Building with `-DFQDUP_BALANCED_ENDS=OFF` selects a different merger with
 a different command line.
@@ -90,7 +90,7 @@ a different command line.
 
 ## Options
 
-[Command guide](wiki/Usage.md) · [Output formats](#output-formats)
+[Command guide](https://github.com/genomewalker/fqdup/wiki/Usage) · [Output formats](#output-formats)
 
 <details>
 <summary>fqdup merge</summary>
@@ -122,11 +122,11 @@ stay synchronized. `orphan.fq` contains surviving single mates.
 `alleles.tsv` lists each proposed change that conflicts with both mates in
 the final copy correction. To recover the original calls and qualities,
 keep the table together with the unmodified `merged.fq`. See
-[Recover disputed calls](wiki/Merge.md#recover-disputed-calls).
+[Recover disputed calls](https://github.com/genomewalker/fqdup/wiki/Merge#recover-disputed-calls).
 
 Run `fqdup merge --version` to record the merger build or
 `fqdup merge --help-advanced` for its assumptions. The
-[merge guide](wiki/Merge.md) covers adapter sequences, scratch space,
+[merge guide](https://github.com/genomewalker/fqdup/wiki/Merge) covers adapter sequences, scratch space,
 record counts and troubleshooting.
 
 </details>
@@ -145,7 +145,7 @@ fqdup profile -i reads.fq.gz --library-type ds --joint-split -o preview
 fqdup split   -i reads.fq.gz --library-type ds --joint-split -o separated
 ```
 
-[Joint split and optional recovery](JOINT_SPLIT.md) require an explicit
+[Joint split and optional recovery](https://github.com/genomewalker/fqdup/wiki/Split#joint-evidence) require an explicit
 `ds` or `ss` preparation. Omit `--joint-split` for standard scoring.
 Only use `--witness-fastq` with a separate file from the same library.
 Recovered queries have their own stream. Witness reads never become output.
@@ -223,7 +223,7 @@ per-position deamination frequencies, and the positions that exceed the mask thr
 Use the output to decide whether `--damage collapse` is warranted, verify the library-type
 call, or supply parameters directly to `fqdup extend` / `fqdup derep`.
 
-For [DART](https://github.com/genomewalker/dart), run `fqdup profile` on the merged reads before deduplication. Save the binary profile with `--damage-summary library.tdmg` and pass it to `dart predict --library-profile library.tdmg` for reads from the same library. See the [worked example](wiki/Shotgun-and-capture.md#damage-aware-read-translation-with-dart).
+For [DART](https://github.com/genomewalker/dart), run `fqdup profile` on the merged reads before deduplication. Save the binary profile with `--damage-summary library.tdmg` and pass it to `dart predict --library-profile library.tdmg` for reads from the same library. See the [worked example](https://github.com/genomewalker/fqdup/wiki/Shotgun-and-capture#damage-aware-read-translation-with-dart).
 
 The v3 profile includes `pi_damaged_point`, the estimated fraction of damaged molecules. A value of `-1.0` means the length-stratified mixture fit could not resolve that fraction. DART uses a resolved estimate as an empirical prior. Counting the same terminal signal again as independent evidence would double-count it.
 
@@ -240,7 +240,7 @@ A flat profile can leave the library type `unknown`. For damage masking, `derep`
 
 
 Use `trim` on merged reads when the preparation and the terminal sequence
-suggest residual adapter. Check the [paired end and interior counts](wiki/Trim.md)
+suggest residual adapter. Check the [paired end and interior counts](https://github.com/genomewalker/fqdup/wiki/Trim)
 before clipping. If you will use `derep --evidence`, keep the merged FASTQ
 unchanged so that each record still matches the evidence file.
 
@@ -391,7 +391,7 @@ fqdup sort -i INPUT -o OUTPUT --max-memory SIZE [options]
 ```
 
 Temporary chunks use plain FASTQ. A `.gz` suffix compresses the final output.
-See [Sort](wiki/Sort.md) for memory use and the order of tied records.
+See [Sort](https://github.com/genomewalker/fqdup/wiki/Sort) for memory use and the order of tied records.
 
 </details>
 
@@ -424,13 +424,13 @@ in automatic mode, the uncompressed extensions. Only plain mode accepts
 `--prior-fqcl`.
 
 For plain merged reads, `--evidence` selects
-[guarded deduplication](wiki/Derep.md#protecting-rare-changes-with-the-original-reads)
+[guarded deduplication](https://github.com/genomewalker/fqdup/wiki/Derep#protecting-rare-changes-with-the-original-reads)
 in merge output order. Alternatively, supply sorted `--mate1` and `--mate2`
 with sorted full-length, ungapped inserts. Both mates can confirm a base on a
 fragment. They cannot distinguish an inherited PCR error from a true allele.
 
 Without mate evidence, the default family model is `standard`. The experimental
-[family models](wiki/Derep.md#other-family-models) require a single library
+[family models](https://github.com/genomewalker/fqdup/wiki/Derep#other-family-models) require a single library
 without extensions or prior counts.
 
 ```
@@ -476,7 +476,7 @@ deduplication does not support damage masking.
 
 The automatic damage profile is enabled if an end amplitude or the combined
 amplitude exceeds 0.02, or if the damage fit passes its validation check.
-Masking depends on the [observed excess at each position](wiki/Damage-Aware-Deduplication.md).
+Masking depends on the [observed excess at each position](https://github.com/genomewalker/fqdup/wiki/Damage-Aware-Deduplication).
 A fitted tail alone cannot justify masking an unobserved position.
 
 #### Damaged/undamaged split output (optional)
@@ -491,7 +491,7 @@ fqdup derep -i sorted.fq.gz --min-length 30 --damage collapse \
 
 You can omit `-o` when both outputs are named. `derep` uses the libtaph
 sample score. The
-[effective threshold](wiki/Derep.md#split-score) can differ from
+[effective threshold](https://github.com/genomewalker/fqdup/wiki/Derep#split-score) can differ from
 `--split-threshold` when the library supplies an estimate of damage
 prevalence. To retain an explicit unresolved category, use `fqdup split`
 with an output directory after deduplication.
@@ -518,7 +518,7 @@ with an output directory after deduplication.
   --pcr-error-rate  FLOAT Substitutions per base per doubling (default: 5.3e-7)
 ```
 
-The [recurrence score](wiki/PCR-Error-Correction.md#decision-score)
+The [recurrence score](https://github.com/genomewalker/fqdup/wiki/PCR-Error-Correction#decision-score)
 uses each disputed base quality and counts parent and child abundance
 once. A score of zero keeps groups separate. A positive score still has
 to pass the quality and recurrence checks. The score has no calibrated
@@ -541,7 +541,7 @@ fqdup split -i dedup.fq.gz -o separated
 
 Check `separated/report.json` and keep all three outputs. In particular,
 include `unresolved.fq.gz` in the denominator when reporting the fraction
-selected from the input. See [the split tutorial](wiki/Split.md) for
+selected from the input. See [the split tutorial](https://github.com/genomewalker/fqdup/wiki/Split) for
 selection rules and examples. Naming output files individually selects
 the legacy classifier, which can disagree with the preview. Run
 `fqdup split --help-advanced` for those options.
@@ -621,7 +621,7 @@ fqdup gen -o OUTPUT [options]
 
 With PCR correction enabled, use `--cluster-format` to save cluster counts.
 A subsequent plain run can reuse those counts with `--prior-fqcl`. Each
-representative must match a fingerprint in the [cluster file](wiki/cluster-format.md).
+representative must match a fingerprint in the [cluster file](https://github.com/genomewalker/fqdup/wiki/cluster-format).
 Preserve the order to keep tie-breaking reproducible.
 
 ```bash
@@ -648,7 +648,7 @@ original representatives. To inspect the final genealogy, use
 
 ## Methods
 
-[Algorithms](wiki/Algorithm.md) · [Worked examples](docs/Scientific-decisions.md) · [Damage masking](wiki/Damage-Aware-Deduplication.md) · [PCR error correction](wiki/PCR-Error-Correction.md)
+[Algorithms](https://github.com/genomewalker/fqdup/wiki/Algorithm) · [Merge algorithm](https://github.com/genomewalker/fqdup/wiki/Merge-algorithm) · [Consensus example](https://github.com/genomewalker/fqdup/wiki/Consensus) · [Family models](https://github.com/genomewalker/fqdup/wiki/Family-models) · [Damage masking](https://github.com/genomewalker/fqdup/wiki/Damage-Aware-Deduplication) · [PCR error correction](https://github.com/genomewalker/fqdup/wiki/PCR-Error-Correction)
 
 ## Citation
 
