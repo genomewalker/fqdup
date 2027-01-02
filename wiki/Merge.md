@@ -1,5 +1,7 @@
 # fqdup merge
 
+[Merge algorithm](Merge-algorithm.md) · [Mate consensus](Consensus.md) · [Benchmarks](Merge-benchmarks.md)
+
 Run once per paired-end library. Keep lanes from the same preparation together and the mates in the same order.
 
 ## Run one library
@@ -201,7 +203,7 @@ fqdup derep -i sorted.fq.gz -o dedup.fq.gz
 
 The [writer](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/evidence.cpp#L130-L166) matches final fragments to the original
 mates, reusing decompressed inputs. Ambiguous repeated R1 headers stop
-the run. For $L<n_1+n_2$, [site](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/mate_evidence.hpp#L56-L74) $0\le j<L$
+the run. For $L\lt n_1+n_2$, [site](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/mate_evidence.hpp#L56-L74) $0\le j\lt L$
 uses R1 index $j$ and complemented R2 index $L-1-j$ where present.
 For raw Phred scores 0–93, the [error table](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/phred.hpp#L7-L12)
 and [support scores](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/mate_evidence.hpp#L26-L51) assume symmetric errors.
@@ -252,5 +254,3 @@ tmpfs files in the job memory budget even when process RSS is low.
 | Repeated R1 header prevents evidence assignment | Disambiguate names consistently on both mates before rerunning |
 | Invalid or truncated record | Check gzip integrity, final newline, alphabet and quality length |
 | Scratch or publication fails | Check free space and write permissions on both filesystems. Check exit status before using results |
-
-[Merge derivations](Merge-algorithm.md) · [Consensus](Consensus.md) · [Compare programs](Merge-benchmarks.md)

@@ -84,7 +84,7 @@ $a=\min(m,L)$ and $k_3=\min(m,L-a)$, so the excluded ends never overlap.
 
 A strand flip [toggles the parent's orientation](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep.cpp#L1006-L1014) for the
 child. For packed codes $s_i$ and orientation bit $r$ relative to the
-root, the [comparison](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep.cpp#L867-L884) at $a\le i<b$ uses
+root, the [comparison](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep.cpp#L867-L884) at $a\le i\lt b$ uses
 
 $$
 B(s,r,i)=
@@ -119,12 +119,12 @@ Keep the original file to inspect the four groups.
 
 For a family of retained rows $R$, let $q_j$ be the [row weight](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep.cpp#L597-L617),
 one or the imported count. Let $G$ contain its groups before PCR
-correction. The [stored counts](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep.cpp#L989-L1023) satisfy
+correction. The [stored counts](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep.cpp#L989-L1023) are $N_{\mathrm{members}}$ (`n_members`) and $N_{\mathrm{groups}}$ (`n_after_damage`).
 
 $$
-\text{n_members}=\sum_{j\in R}q_j=\sum_v w(v),
+N_{\mathrm{members}}=\sum_{j\in R}q_j=\sum_v w(v),
 \qquad
-\text{n_after_damage}=|G|.
+N_{\mathrm{groups}}=|G|.
 $$
 
 The example changes from $(35,4)$ to $(35,1)$ on replay.
@@ -132,11 +132,11 @@ The example changes from $(35,4)$ to $(35,1)$ on replay.
 `derep`, counting member strings including the representative gives
 the same group count.
 
-The [representative ID](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep.cpp#L392-L409) hashes the exact FASTQ header $H$
+The [representative ID](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep.cpp#L392-L409) uses `XXH3_128` ($H_{128}$) on the exact FASTQ header $H$
 including `@` and description, sequence $S$ and quality string $Q$.
 
 $$
-h=\operatorname{XXH3\_128}(H\Vert\mathrm{LF}\Vert S\Vert\mathrm{LF}\Vert Q).
+h=H_{128}(H\Vert\mathrm{LF}\Vert S\Vert\mathrm{LF}\Vert Q).
 $$
 
 $\Vert$ concatenates bytes. LF is byte 10. The hash omits the plus
@@ -182,7 +182,7 @@ in increasing internal root ID order.
 
 For a file of $F$ bytes, the last 16 bytes give cluster count $N$,
 CRC and trailing magic. From the [footer layout](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/cluster_format.cpp#L483-L510), the
-offset entry for cluster $j$ starts at $F-16-8N+8j$ for $0\le j<N$.
+offset entry for cluster $j$ starts at $F-16-8N+8j$ for $0\le j\lt N$.
 Seek to its value to read the frame length, which includes the type byte.
 [CRC-32](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/cluster_format.cpp#L284-L298) covers only the $8N$ offset bytes, with reflected
 polynomial `0xEDB88320` and initial and final XOR values `0xFFFFFFFF`.
@@ -206,7 +206,7 @@ Use a separate checksum for the whole file.
 6. u32 member string count, then a u32 byte length and the bytes of
    each string without a terminator.
 
-For packed bytes $P$ and $0\le i<L$, the [decoder](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/cluster_format.cpp#L461-L467) uses
+For packed bytes $P$ and $0\le i\lt L$, the [decoder](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/cluster_format.cpp#L461-L467) uses
 
 $$
 s_i=\left\lfloor

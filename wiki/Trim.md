@@ -35,17 +35,17 @@ For $L=31$ the middle window spans bases 13–18 in one-based coordinates. [Enco
 For each of $4^6=4096$ words $w$, the [paired counts](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim.cpp#L32-L40) compare the terminal word $w_{r,e}$ with the middle word $w_{r,m}$ across the same reads.
 
 $$
-T_e(w)=\sum_{r\in S_e}\mathbf{1}\{w_{r,e}=w\},\qquad
-I_e(w)=\sum_{r\in S_e}\mathbf{1}\{w_{r,m}=w\}.
+T_e(w)=\sum_{r\in S_e}\mathbf{1}\lbrace w_{r,e}=w\rbrace,\qquad
+I_e(w)=\sum_{r\in S_e}\mathbf{1}\lbrace w_{r,m}=w\rbrace.
 $$
 
 The [screen and ranking](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim.cpp#L42-L59) use raw counts for each end, without pseudocounts.
 
 $$
-I\ge20,\qquad T>8I.
+I\ge20,\qquad T\gt8I.
 $$
 
-With 20 midpoint hits, 160 terminal hits fail and 161 pass. With 19 midpoint hits, no terminal count suffices. Word 1 outranks word 2 if $T_1 I_2>T_2 I_1$. Ties favour the smaller encoded word.
+With 20 midpoint hits, 160 terminal hits fail and 161 pass. With 19 midpoint hits, no terminal count suffices. Word 1 outranks word 2 if $T_1 I_2\gt T_2 I_1$. Ties favour the smaller encoded word.
 
 <a id="how-often-would-sampling-noise-pass-the-screen"></a>
 ### Theoretical bound on sampling noise
@@ -56,22 +56,22 @@ $$
 X\mid d\sim\mathrm{Binomial}(d,1/2),\qquad T-I=2X-d.
 $$
 
-For $d>0$ and fixed $u>0$, Hoeffding's inequality gives
+For $d\gt0$ and fixed $u\gt0$, Hoeffding's inequality gives
 
 $$
 P(T-I\ge u\mid d)\le\exp\left(-\frac{u^2}{2d}\right).
 $$
 
-Passing requires $d>0$. Since $d\le T+I$ and $T>8I$,
+Passing requires $d\gt0$. Since $d\le T+I$ and $T\gt8I$,
 
 $$
-\frac{(T-I)^2}{2d}\ge\frac{(T-I)^2}{2(T+I)} >\frac{49I}{18}\ge\frac{490}{9}.
+\frac{(T-I)^2}{2d}\ge\frac{(T-I)^2}{2(T+I)} \gt\frac{49I}{18}\ge\frac{490}{9}.
 $$
 
 For each $d$, take $u=\sqrt{2d(490/9)}$. Averaging over $d$ and summing over both ends and all words gives
 
 $$
-P(\text{any pass})\le2\cdot4^6\exp(-490/9)<2\times10^{-20}.
+P(\text{any pass})\le2\cdot4^6\exp(-490/9)\lt2\times10^{-20}.
 $$
 
 PCR copies, fragmentation and damage can violate these assumptions. The bound gives no estimate of real sequence loss. `trim` uses only the count screen.
@@ -127,8 +127,8 @@ Keep the same half-open interval $[a,b)$ of sequence $s$ and qualities, initiall
 1. [Fixed clips](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim_single.cpp#L109-L117) of $h_5,h_3$ bases set $a=\min(h_5,L)$, then $b=L-\min(h_3,L-a)$.
 2. For [5′ adapter](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim_single.cpp#L118-L130) $A$, advance $a$ by the largest $m\le k\le\min(|A|,b-a)$ with $s[a:a+k]=A[|A|-k:|A|]$, if any.
 3. For [3′ adapter](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim_single.cpp#L131-L147) $B$, scan $i=a,\ldots,b-1$ with $k_i=\min(|B|,b-i)$. Set $b=i$ at the first $k_i\ge m$ with $s[i:i+k_i]=B[0:k_i]$. A full internal match removes everything after it too. Partial matches must reach the end.
-4. With [quality trimming](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim_single.cpp#L148-L157) set to `ends`, let $Q_i=\mathrm{ASCII}(q_i)-33$ and $J=\{i:a\le i<b,\ Q_i\ge Q_{\min}\}$. Keep $[\min J,\max J+1)$ or an empty read if $J$ is empty.
-5. The [length filter](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim_single.cpp#L158-L172) keeps $\ell=b-a$ if $\ell>0$, $\ell\ge L_{\min}$ and either $L_{\max}=0$ or $\ell\le L_{\max}$.
+4. With [quality trimming](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim_single.cpp#L148-L157) set to `ends`, let $Q_i=\mathrm{ASCII}(q_i)-33$ and $J=\lbrace i:a\le i\lt b,\ Q_i\ge Q_{\min}\rbrace$. Keep $[\min J,\max J+1)$ or an empty read if $J$ is empty.
+5. The [length filter](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/trim_single.cpp#L158-L172) keeps $\ell=b-a$ if $\ell\gt0$, $\ell\ge L_{\min}$ and either $L_{\max}=0$ or $\ell\le L_{\max}$.
 
 ```bash
 fqdup trim --single-end -i raw.fq.gz -o adapters.fq.gz \

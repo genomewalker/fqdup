@@ -13,7 +13,7 @@ $$
 Their intersection gives the overlap before quality trimming.
 
 $$
-o(L)=\max\{0,\min(a,L)+\min(b,L)-L\}.
+o(L)=\max\lbrace0,\min(a,L)+\min(b,L)-L\rbrace.
 $$
 
 | Insert (bp) | Shared bases | Read-through per mate (bp) |
@@ -62,7 +62,7 @@ For example, `AACGT` could lead to `ACGTA` or `ACGTC`. If both continuations qua
 For reads sharing an extension key $G$, [extension grouping](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extension_groups.cpp#L80-L111) selects the first longest original and counts all members. With input positions $i$ and original lengths $\ell_i$,
 
 $$
-i^*=\min\{i\in G:\ell_i=\max_{j\in G}\ell_j\},\qquad w_G=|G|.
+i^*=\min\lbrace i\in G:\ell_i=\max_{j\in G}\ell_j\rbrace,\qquad w_G=|G|.
 $$
 
 Originals of 48, 52 and 50 bp give the 52 bp read a weight of three. Inferred flanks stay out of the representative FASTQ.
@@ -78,7 +78,7 @@ The standard search groups A with T and C with G. Two reads can match in this re
 With reverse complements enabled and masking off, the [canonical key](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/damage_keys.hpp#L117-L138) uses the smaller of two 128-bit XXH3 fingerprints. For reverse complement $r$ and hash $H$,
 
 $$
-K(s)=\min\{H(s),H(r(s))\}.
+K(s)=\min\lbrace H(s),H(r(s))\rbrace.
 $$
 
 For A, C, G and T, $r(r(s))=s$, so both orientations share a key. With `--no-revcomp` the key is $H(s)$. Even identical sequences can come from independent molecules.

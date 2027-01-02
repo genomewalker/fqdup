@@ -89,10 +89,10 @@ without line endings, including the full `+` line, plus two build-dependent size
 
 $$
 w(r)=|h_r|+|s_r|+|p_r|+|q_r|
-+\mathrm{sizeof}(\mathrm{ChunkRecord})+\mathrm{sizeof}(\mathrm{size\_t}).
++\mathrm{sizeof}(\mathrm{ChunkRecord})+b_{\mathrm{index}}.
 $$
 
-A chunk holds records while $\sum_r w(r)\le B$. The first record that
+Here $b_{\mathrm{index}}$ is `sizeof(size_t)`. A chunk holds records while $\sum_r w(r)\le B$. The first record that
 would exceed $B$ [starts the next chunk](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/sort.cpp#L247-L255). If one record exceeds
 $B$, increase `--max-memory` or reduce `-p`.
 
@@ -106,7 +106,7 @@ For one run and plain file output, it tries a hard link first.
 
 **Theoretical bounds.** For $C$ nonempty runs of sizes $n_j$ and
 $n=\sum_j n_j$, sorting takes $O(\sum_j n_j\log n_j)$ key comparisons.
-Merging $C>1$ runs takes $O(n\log C)$ comparisons and keeps $O(C)$ run
+Merging $C\gt1$ runs takes $O(n\log C)$ comparisons and keeps $O(C)$ run
 heads. File buffers, the heap, the writer and allocation overhead can
 push memory use above the chunk budget.
 

@@ -29,7 +29,7 @@ Compare family and singleton counts. With the same reads retained, total copies 
 In `collapse`, [activation](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/damage_profile_estimate.cpp#L254-L259) depends on [joint validation](Damage.md#conversion-and-joint-validation) $V$, the end amplitudes $d_5,d_3$ and the combined amplitude $d_c$.
 
 $$
-V \quad\text{or}\quad \max(d_5,d_3,d_c)>0.02.
+V \quad\text{or}\quad \max(d_5,d_3,d_c)\gt0.02.
 $$
 
 The [empirical mask](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/include/fqdup/empirical_damage_mask.hpp#L13-L44) tests [observed fractions](Damage.md#reading-a-terminal-curve) $f_{ej}$ against background $b_e$ at each offset $j$ from end $e$.
@@ -41,11 +41,11 @@ The [empirical mask](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39
 | 3′, single-stranded (SS) | C and T | T | Interior T divided by interior T plus C |
 | 3′, unknown | None | — | Excluded |
 
-$U_{ej}$ requires an available channel, finite coverage $n_{ej}$ and both fractions in $[0,1]$. SS also needs a finite, positive interior T+C frequency. With `--mask-threshold` $0<t<1$ (default 0.05), offsets 0–14 follow
+$U_{ej}$ requires an available channel, finite coverage $n_{ej}$ and both fractions in $[0,1]$. SS also needs a finite, positive interior T+C frequency. With `--mask-threshold` $0\lt t\lt1$ (default 0.05), offsets 0–14 follow
 
 $$
-M_j=\mathbf{1}\left\{\exists e\in\{5,3\}\colon
- U_{ej},\quad n_{ej}\ge100,\quad f_{ej}-b_e>t\right\}.
+M_j=\mathbf{1}\left\lbrace\exists e\in\lbrace5,3\rbrace\colon
+ U_{ej},\quad n_{ej}\ge100,\quad f_{ej}-b_e\gt t\right\rbrace.
 $$
 
 **Both ends use the same mask.** A 5′ excess alone can mask a DS 3′ G/A pair. Unknown preparation uses only 5′ evidence. Gaps stay clear, as do offsets 15–31.
@@ -62,7 +62,7 @@ $$
 **Sampling bound.** For $n$ independent Bernoulli observations with probability $p$,
 
 $$
-\operatorname{SE}(\hat p)=\sqrt{\frac{p(1-p)}{n}}\le\frac{1}{2\sqrt n}.
+\mathrm{SE}(\hat p)=\sqrt{\frac{p(1-p)}{n}}\le\frac{1}{2\sqrt n}.
 $$
 
 At $n=100$ the bound equals the default cutoff, 0.05. The mask performs no significance test. Estimated backgrounds, duplicate copies and adapter sequence can affect it.
@@ -103,7 +103,7 @@ fqdup derep -i paired/merged.fq -o manual.fq.gz -c manual.tsv.gz \
 `--damage-lambda` sets both positive rates (default 0.5 per base). Use `--damage-lambda5` or `--damage-lambda3` for one end. The [manual mask](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/include/taph/damage_profile.hpp#L104-L110) tests offsets 0–31 without coverage, the 0.02 activation cutoff or `--damage-bg`.
 
 $$
-M_j=\mathbf{1}\left\{\max\left(d_5 e^{-\lambda_5 j},d_3 e^{-\lambda_3 j}\right)>t\right\}.
+M_j=\mathbf{1}\left\lbrace\max\left(d_5 e^{-\lambda_5 j},d_3 e^{-\lambda_3 j}\right)\gt t\right\rbrace.
 $$
 
 In this example $\lambda_5=\log(2)/2$ gives 0.06 at offset 2 and about 0.042 at offset 3. Offsets 0–2 are marked at both ends.

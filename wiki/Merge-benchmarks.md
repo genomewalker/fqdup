@@ -46,7 +46,7 @@ $E$ counts exact fragments, $S$ correct-length fragments with one or
 more substitutions, and $L$ wrong lengths. $U$ counts missed targets
 even if both mates survive. $F$ counts false joins. Thus
 $|T|=E+S+L+U$ and $|J|=E+S+L+F$.
-[Rank](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/tables.rb#L49-L54) is $1+\sum_q[E_q>E_p]$ for profile $p$. Ties share rank.
+[Rank](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/holdout-m/tables.rb#L49-L54) is $1+\sum_q[E_q\gt E_p]$ for profile $p$. Ties share rank.
 
 | Profile | Rank | Exact | Missed | False | Length errors | Substitutions |
 |---|---:|---:|---:|---:|---:|---:|
@@ -87,9 +87,9 @@ outputs. The [scorer](https://github.com/genomewalker/fqdup/blob/8a46438aff7d056
 
 $$
 \begin{aligned}
-C&=\sum_{i,p}[c_{ip}>0][w_{ip}=0],&
-W&=\sum_{i,p}[c_{ip}=0][w_{ip}>0],\\
-M&=\sum_{i,p}[c_{ip}>0][w_{ip}>0],&
+C&=\sum_{i,p}[c_{ip}\gt0][w_{ip}=0],&
+W&=\sum_{i,p}[c_{ip}=0][w_{ip}\gt0],\\
+M&=\sum_{i,p}[c_{ip}\gt0][w_{ip}\gt0],&
 O&=\sum_{i,p}[c_{ip}=0][w_{ip}=0].
 \end{aligned}
 $$
@@ -100,7 +100,7 @@ by covered positions. The [per-library scorer](https://github.com/genomewalker/f
 
 $$
 D=C+W+M,\qquad \mathrm{wrong\text{-}only\ ppm}=10^6\frac{W}{D}
-\quad (D>0).
+\quad (D\gt0).
 $$
 
 **Example.** The candidate covered $35{,}163{,}290+20{,}035+28=35{,}183{,}353$
@@ -289,7 +289,7 @@ process-tree RSS in MiB. The [aggregation](https://github.com/genomewalker/fqdup
 [rounding](https://github.com/genomewalker/fqdup/blob/8a46438aff7d05661bf9e7898436040dc3aa99c8/benchmarks/merge/retest/report.rb#L20-L26) give
 
 $$
-t_p=\sum_{l=1}^4\operatorname{median}_{r=1,2,3} t_{plr},
+t_p=\sum_{l=1}^4\mathrm{median}_{r=1,2,3} t_{plr},
 \qquad R_p=\left\lceil\max_{l,r} R_{plr}\right\rceil.
 $$
 

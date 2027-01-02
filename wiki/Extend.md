@@ -77,14 +77,14 @@ At distance $j$ from either end, starting at zero, the [empirical mask](https://
 Let $n_{cj}$ count opportunities and $f_{cj}$ be the observed fraction. Baseline $b_c$ comes from the fit except at single-stranded 3′ ends, where it is $T_{\rm bg}/(T_{\rm bg}+C_{\rm bg})$ for a positive denominator. Missing or invalid bins give no support. The default $\theta$ is 0.05.
 
 $$
-M_j=\mathbf{1}\{\text{some channel }c\text{ has } n_{cj}\ge100,\quad
-0\le f_{cj},b_c\le1,\quad f_{cj}-b_c>\theta\}.
+M_j=\mathbf{1}\lbrace\text{some channel }c\text{ has } n_{cj}\ge100,\quad
+0\le f_{cj},b_c\le1,\quad f_{cj}-b_c\gt\theta\rbrace.
 $$
 
 Each [active end](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L580-L591) uses the initial run of this shared mask.
 
 $$
-a=\min\bigl(\{j:0\le j<32,\ M_j=0\}\cup\{32\}\bigr).
+a=\min\bigl(\lbrace j:0\le j\lt32,\ M_j=0\rbrace\cup\lbrace32\rbrace\bigr).
 $$
 
 An end requires an enabled fit and finite positive amplitude. A neutral 3′ end always gets zero. For example, marks at 0 and 2 alone exclude just one base.
@@ -100,10 +100,10 @@ $$
 
 At $k=17$, a 30-base read gives 14 words. Excluding two bases on the left and three on the right leaves nine words and eight pairs.
 
-For a word $w$ starting at $p$, the [graph builder](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L873-L934) requires $[p,p+k)\subseteq I$, A/C/G/T in either case and $Q_i=\operatorname{ASCII}(q_i)-33\ge Q_{\min}$ (default 20). A flanking base at $p-1$ or $p+k$ must also pass these checks to contribute an edge. Each word needs [at least three distinct dinucleotides](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L127-L135).
+For a word $w$ starting at $p$, the [graph builder](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L873-L934) requires $[p,p+k)\subseteq I$, A/C/G/T in either case and $Q_i=\mathrm{ASCII}(q_i)-33\ge Q_{\min}$ (default 20). A flanking base at $p-1$ or $p+k$ must also pass these checks to contribute an edge. Each word needs [at least three distinct dinucleotides](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L127-L135).
 
 $$
-\left|\{w_iw_{i+1}:0\le i<k-1\}\right|\ge3.
+\left|\lbrace w_iw_{i+1}:0\le i\lt k-1\rbrace\right|\ge3.
 $$
 
 For example, `ATATA` has only AT and TA. The [encoding](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L79-L125) assigns A, C, G and T codes $x_i=0,1,2,3$. Both strands share the [canonical key](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L935-L948).
@@ -119,7 +119,7 @@ A right neighbour contributes its base in the observed direction. A left neighbo
 
 $$
 C(u,b)=\min(255,N(u,b)),\qquad
-B(u)=\{b:C(u,b)\ge t\},\qquad t=\text{minimum count}.
+B(u)=\lbrace b:C(u,b)\ge t\rbrace,\qquad t=\text{minimum count}.
 $$
 
 ### Walk only unambiguous edges
@@ -139,12 +139,12 @@ $$
 
 $$
 \deg^+(u)=|B(u)|=1,\qquad
-\deg^-(v)=|B(\operatorname{rc}(v))|=1.
+\deg^-(v)=|B(\mathrm{rc}(v))|=1.
 $$
 
 Missing words or ambiguous edges stop the walk. For example, even if `AACGT` leads only to `ACGTA`, a second supported predecessor `TACGT` blocks the step.
 
-At step $h=0,1,\ldots$, let $m$ be the [fitted exclusion](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L745-L748) for this end. For $h<s-m$, the [retrace check](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L662-L666) requires agreement with the base at $p+k+h$ on the right or the complement at $p-1-h$ on the left. Unknown bases fail. For $s-m\le h<s$ the path may disagree. Only $h\ge s$ adds sequence.
+At step $h=0,1,\ldots$, let $m$ be the [fitted exclusion](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L745-L748) for this end. For $h\lt s-m$, the [retrace check](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L662-L666) requires agreement with the base at $p+k+h$ on the right or the complement at $p-1-h$ on the left. Unknown bases fail. For $s-m\le h\lt s$ the path may disagree. Only $h\ge s$ adds sequence.
 
 In the [junction test](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/tests/extend_decisions.sh#L29-L47), two copies of `AACGTAC` predict A after `AACGT`. The observed G in `AACGTG` blocks the unmasked walk before it can append C.
 
@@ -154,12 +154,12 @@ $$
 H=\min(s+E,E+511),\qquad 0\le w\le H,\qquad \ell=\max(0,w-s).
 $$
 
-One slot stays free. Attempts with $s>511$ increment [`walk_budget_truncated`](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L1329-L1338) in `fqdup-extend.log`. Each side keeps the first anchor yielding $\ell>0$. The [left flank](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L1193-L1206) returns to read orientation by reverse complementation.
+One slot stays free. Attempts with $s\gt511$ increment [`walk_budget_truncated`](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L1329-L1338) in `fqdup-extend.log`. Each side keeps the first anchor yielding $\ell\gt0$. The [left flank](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L1193-L1206) returns to read orientation by reverse complementation.
 
 <a id="when-can-we-cross-a-fork"></a>
 ### Crossing a fork
 
-The [fork rule](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L636-L658) applies only during fitted retracing, $0\le h<s$ and $s-h\le m$. Exactly two bases must reach $t$.
+The [fork rule](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/extend.cpp#L636-L658) applies only during fitted retracing, $0\le h\lt s$ and $s-h\le m$. Exactly two bases must reach $t$.
 
 | End of the original read | Intact and damaged calls in the read | Intact and damaged calls in the walk |
 |---|---|---|

@@ -58,11 +58,11 @@ $$
 
 For unpaired sites compare 0–3 with 7–11. In each band $f=(T+0.5)/(C+T+1)$ and $v=f(1-f)/(C+T+1)$. The gradient $G=(f_E-f_I)/\sqrt{v_E+v_I}$ is zero if either band is empty.
 
-* Require 500 eligible reads, 120 opportunities, 12 hits and three hits per end. The hit fraction must reach $b+0.015$, with $b<0.04$ and $Z\ge5$.
-* Require $S>0$ and either $G\ge3$ or $S\ge4$.
-* If $n_I<0.1n_E$, require a pooled two-proportion score of at least 4 comparing 0–1 with 3–5. Keep the original slope and gradient rule only if $n_I>0$.
+* Require 500 eligible reads, 120 opportunities, 12 hits and three hits per end. The hit fraction must reach $b+0.015$, with $b\lt0.04$ and $Z\ge5$.
+* Require $S\gt0$ and either $G\ge3$ or $S\ge4$.
+* If $n_I\lt0.1n_E$, require a pooled two-proportion score of at least 4 comparing 0–1 with 3–5. Keep the original slope and gradient rule only if $n_I\gt0$.
 
-**Mammoth preview.** In `ct_recovery`, 17,567 hits in 823,853 opportunities give 2.13%, below $0.01752+0.015=3.25\%$. The extended fit was inactive (`applied: false`). Read the [six-position fit](#when-the-extended-fit-fails) for this run.
+**Mammoth preview.** In `ct_recovery`, 17,567 hits in 823,853 opportunities give 2.13%, below the 3.25% threshold ($0.01752+0.015=0.03252$). The extended fit was inactive (`applied: false`). Read the [six-position fit](#when-the-extended-fit-fails) for this run.
 
 ### Fitting the conversion curve
 
@@ -76,8 +76,8 @@ $$
 Maximize $2AD-A^2H-\tfrac12\log^2(\tau/3.5)$, where $[x]_a^b$ clips to $[a,b]$. For marginal rate $a_j=A u_j$, set $d_i=(1-b)a_i$, $\mu_i=b+d_i$. The [mixture fit](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/include/taph/ct_recovery.hpp#L253-L266) pairs witness-C sites on the same read with hit indicators $Y_i$.
 
 $$
-U=\sum_{i<j}(Y_i-\mu_i)(Y_j-\mu_j),\quad
-V=\sum_{i<j}d_id_j.
+U=\sum_{i\lt j}(Y_i-\mu_i)(Y_j-\mu_j),\quad
+V=\sum_{i\lt j}d_id_j.
 $$
 
 Positive covariance raises the susceptible component’s rate $h_j$. Its weight $F$ differs from the [profile fraction](Damage.md#ancient-fraction-estimation-json-only).
@@ -95,7 +95,7 @@ The [read score](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c
 $$
 \begin{aligned}
 J&=[m-s-0.55a+2.7d+1.6r]_{-8}^{6},\\
-\epsilon_j&=\left[\max(0,b-0.002)+0.0002+0.006\,4^J+0.0005d^2
+\epsilon_j&=\left[\max(0,b-0.002)+0.0002+0.006\thinspace 4^J+0.0005d^2
 +0.46\left(10^{-Q/10}+10^{-Q_w/10}/o\right)\right]_{10^{-6}}^{0.5}.
 \end{aligned}
 $$
@@ -131,7 +131,7 @@ $$
 
 $$
 p_k=\frac{c+(40+20k)f_0u/(1+f_0u)}{n+40+20k},\qquad
-f=\left[\frac{\operatorname{odds}([p_k]_{0.06}^{0.94})}{u}\right]_{0.2}^{5}.
+f=\left[\frac{\mathrm{odds}([p_k]_{0.06}^{0.94})}{u}\right]_{0.2}^{5}.
 $$
 
 With no paired sites, recompute $P_{\rm any}$ using $1+ofh_j$ per T and capping $h_j$ at 0.95. The [cutoff](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/ct_context.inc#L192-L218) bins new scores at $j=\lfloor K P_{\rm any}\rfloor$, $K=65536$. Sum $2K-j$ over original scores at least 0.65. Admit whole bins of new scores at least 0.65 from highest down. If the next bin exceeds this sum, raise the cutoff to $(j+1)/K$.
@@ -147,7 +147,7 @@ s=\frac{0.65n_C+0.35n_T}{n_A+n_G+100},\qquad
 E=(B+0.5)s,\qquad V=E(1+s).
 $$
 
-For $n_C>0$, set $b=[E/n_C]_{10^{-6}}^{0.49}$. The [end score](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/include/taph/read_evidence.hpp#L239-L316) sums $w_j(y_j-E_j)$ with $w_j=e^{-j/3.5}$ and divides by $\sqrt{0.25+\sum w_j^2V_j}$. Pool ends with 0.5 replacing 0.25. For bands 0–2 and 3–5 with ten opportunities each, let $Y$ sum $y-E$, $W$ sum $V+\max(0,y-E)$ and $r$ be the outer to inner opportunity ratio.
+For $n_C\gt0$, set $b=[E/n_C]_{10^{-6}}^{0.49}$. The [end score](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/include/taph/read_evidence.hpp#L239-L316) sums $w_j(y_j-E_j)$ with $w_j=e^{-j/3.5}$ and divides by $\sqrt{0.25+\sum w_j^2V_j}$. Pool ends with 0.5 replacing 0.25. For bands 0–2 and 3–5 with ten opportunities each, let $Y$ sum $y-E$, $W$ sum $V+\max(0,y-E)$ and $r$ be the outer to inner opportunity ratio.
 
 $$
 S=\frac{Y_E-rY_I}{\sqrt{0.25+W_E+r^2W_I}}.
@@ -160,7 +160,7 @@ An end needs a positive fit, 500 eligible reads, 150 opportunities, eight hits a
 * Joint score at least 5, both end scores at least 2 and summed shape at least 3.5.
 * Alternatively, joint score at least 7, both end scores at least 3.5, both shapes positive and [unpaired gradient](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/include/taph/read_evidence.hpp#L216-L238) at least 3.5. The same bands need 100 unpaired C/T calls each per end.
 
-For [pair sums](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/include/taph/read_evidence.hpp#L325-L357) $U,V$ use site-specific noise. Sum $W=\sum_{i<j}\mu_i(1-\mu_i)\mu_j(1-\mu_j)$. With 100 or more pairs and $V>0$, set $x=\max(0,(U-2\sqrt{W+1})/(V+1))$, else $x=0$. Then $F=\max(0.02,\max_j a_j/0.95,1/(1+x))$.
+For [pair sums](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/include/taph/read_evidence.hpp#L325-L357) $U,V$ use site-specific noise. Sum $W=\sum_{i\lt j}\mu_i(1-\mu_i)\mu_j(1-\mu_j)$. With 100 or more pairs and $V\gt0$, set $x=\max(0,(U-2\sqrt{W+1})/(V+1))$, else $x=0$. Then $F=\max(0.02,\max_j a_j/0.95,1/(1+x))$.
 
 In the [likelihood product](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/include/taph/read_evidence.hpp#L422-L491) $L=\prod_j L_j$, a witnessed T contributes $1+h_j(1/b_j-1)$, a witnessed intact C contributes $1-h_j$ and other sites contribute one.
 
@@ -188,11 +188,11 @@ l_j=\log\left(0.25+0.75
 \frac{|\mathcal C|e^{-j/3}}{\sum_{k\in\mathcal C} e^{-k/3}}\right).
 $$
 
-Each end needs $\sum l_j-\max(0,\max l_j)>3$. Let $O,I$ count isolated hits at 0–5 and 6–11, $n=O+I$ and $m$ count a competing substitution. Apply the [end contrasts](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/ss_witness.inc#L9-L98) and [selection rules](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/ss_witness.inc#L153-L235) in order.
+Each end needs $\sum l_j-\max(0,\max l_j)\gt3$. Let $O,I$ count isolated hits at 0–5 and 6–11, $n=O+I$ and $m$ count a competing substitution. Apply the [end contrasts](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/ss_witness.inc#L9-L98) and [selection rules](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/ss_witness.inc#L153-L235) in order.
 
-* **Usual.** Both ends need decay and $O-I>4\sqrt n$. Require $n-m>5\sqrt{n+m}$ for every alternative, or on both ends beat the reverse substitution at that cutoff and outnumber all other mismatches combined. Require at least five checked positions and either multiple hits or a first hit at $j<4$ ($j<2$ if other isolated mismatches predominate).
-* **Sparse.** Require decay, 40 isolated hits total, 12 per end and $n-1>m+2\sqrt{n-1+m}$ for every alternative on each end. Check all 12 positions. Require first hit at $j<3$ ($j<1$ in noisy data), or several hits starting at $j<4$.
-* **Pooled.** Remove one outer hit per end. Require outer excess and substitution comparisons at multipliers 3 and 3 per end, 4 and 5 pooled. Check all 12 positions and require several hits starting at $j<4$.
+* **Usual.** Both ends need decay and $O-I\gt4\sqrt n$. Require $n-m\gt5\sqrt{n+m}$ for every alternative, or on both ends beat the reverse substitution at that cutoff and outnumber all other mismatches combined. Require at least five checked positions and either multiple hits or a first hit at $j\lt4$ ($j\lt2$ if other isolated mismatches predominate).
+* **Sparse.** Require decay, 40 isolated hits total, 12 per end and $n-1\gt m+2\sqrt{n-1+m}$ for every alternative on each end. Check all 12 positions. Require first hit at $j\lt3$ ($j\lt1$ in noisy data), or several hits starting at $j\lt4$.
+* **Pooled.** Remove one outer hit per end. Require outer excess and substitution comparisons at multipliers 3 and 3 per end, 4 and 5 pooled. Check all 12 positions and require several hits starting at $j\lt4$.
 
 Other reads remain unresolved.
 
@@ -210,8 +210,8 @@ This [separate mode](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39
 
 $$
 \beta=\max\left(1,\frac{10+\sum t}{10+\sum nd/(3l)}\right),\qquad
-v=\frac{\pi\,0.022^d\,0.978^{l-d}}
-{\pi\,0.022^d\,0.978^{l-d}+(1-\pi)\,0.002^d\,0.998^{l-d}}.
+v=\frac{\pi\thinspace 0.022^d\thinspace 0.978^{l-d}}
+{\pi\thinspace 0.022^d\thinspace 0.978^{l-d}+(1-\pi)\thinspace 0.002^d\thinspace 0.998^{l-d}}.
 $$
 
 The [column error](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/ss_overlap.cpp#L278-L288) $a$ is the sum of base error probabilities divided by three. For alignment risk $\rho$, normalize weights $1/(1+\rho)$ by the larger of one and their site sum. The [scoring noise](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/ss_overlap.cpp#L375-L380) is
@@ -230,8 +230,8 @@ $$
 Likelihood weighting gives end amplitudes and bilateral evidence.
 
 $$
-A_e=\frac{\sum_{A>0}A e^{l_e(A)}}{\sum_{A>0}e^{l_e(A)}},\qquad
-b_e=\log\frac{\sum_{A>0}e^{l_e(A)}}{11e^{l_e(0)}},\qquad
+A_e=\frac{\sum_{A\gt0}A e^{l_e(A)}}{\sum_{A\gt0}e^{l_e(A)}},\qquad
+b_e=\log\frac{\sum_{A\gt0}e^{l_e(A)}}{11e^{l_e(0)}},\qquad
 B=\prod_e\frac{1}{1+\exp(-[b_e]_{-100}^{100})}.
 $$
 
@@ -305,7 +305,7 @@ The [overlap search](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39
 $$
 p=\frac{y_t+y_c}{n_t+n_c},\qquad
 \frac{y_t/n_t-y_c/n_c}{\sqrt{p(1-p)(1/n_t+1/n_c)}}\ge4,\qquad
-0<\bar q_e(0),\qquad \bar q_e(4)\le\bar q_e(0)/2.
+0\lt\bar q_e(0),\qquad \bar q_e(4)\le\bar q_e(0)/2.
 $$
 
 Group controls by whether at least 24 other positions support the match. For $y_g$ hits in $n_g$ trials, use

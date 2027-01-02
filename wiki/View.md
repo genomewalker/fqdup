@@ -81,12 +81,12 @@ Either ranking selects a biased sample for library-wide error estimates.
 <a name="which-changes-are-near-the-ends"></a>
 ### Terminal substitutions
 
-For length $L$ and edge position $0\le p<L$, the [report](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/fqcl_viz.js#L28-L33)
+For length $L$ and edge position $0\le p\lt L$, the [report](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/fqcl_viz.js#L28-L33)
 uses fixed [15-base windows](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/view.cpp#L39-L44). Write $[P]$ for 1 if $P$ holds
 and 0 otherwise.
 
 $$
-I_5(p)=[p<15],\qquad I_3(p)=[L-1-p<15].
+I_5(p)=[p\lt15],\qquad I_3(p)=[L-1-p\lt15].
 $$
 
 The [edge totals](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/fqcl_viz.js#L464-L477) are $\sum_e I_5(p_e)$, $\sum_e I_3(p_e)$
@@ -160,7 +160,7 @@ to 2. Use `--min-bundle-size 1` to include lone roots. Both the minimum
 and requested end length $K$ must be positive integers. `view` defaults
 to $K=16$ and records `end_k` in top-query JSON.
 
-For $L>0$, the [effective end length](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/include/fqdup/bundle_key.hpp#L25-L32) is
+For $L\gt0$, the [effective end length](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/include/fqdup/bundle_key.hpp#L25-L32) is
 $k=\max(1,\min(K,\lfloor L/2\rfloor))$. A 20-base root contributes
 ten bases per end by default. A one-base root uses that base twice.
 The empty sequence has key zero.
@@ -205,7 +205,7 @@ For uppercase sequence $x$ from query $s$, reverse complement $r(x)$
 and XXH3 128-bit hash $H$, the [lookup key](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/view.cpp#L793-L824) is
 
 $$
-F(s)=\left(|x|,\min\{H(x),H(r(x))\}\right).
+F(s)=\left(|x|,\min\lbrace H(x),H(r(x))\rbrace\right).
 $$
 
 Compare high words first, then low words. Reverse complementation maps

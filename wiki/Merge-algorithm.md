@@ -30,7 +30,7 @@ Use zero-based indices below. At fragment index $i$, [R2 index](https://github.c
 
 $$
 L=\max(0,s+n_2),\qquad
-w=\max\{0,\min(n_1,L)-\max(0,s)\}.
+w=\max\lbrace0,\min(n_1,L)-\max(0,s)\rbrace.
 $$
 
 With $s=-25$ and two 75-base reads, $L=w=50$. Each mate includes 25 bases beyond the insert.
@@ -55,25 +55,25 @@ The [ungapped search](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca3
 
 $$
 S=t-u-2d=c-2d,\qquad
-S>0,\quad c\ge11,\quad d\le\lfloor0.08c\rfloor.
+S\gt0,\quad c\ge11,\quad d\le\lfloor0.08c\rfloor.
 $$
 
-Break score ties by larger $t$, then smaller $u$, then search order. Test the winner. Adapter columns can make $c>w$. Two differences in 30 called columns give $S=26$ and pass. Three fail.
+Break score ties by larger $t$, then smaller $u$, then search order. Test the winner. Adapter columns can make $c\gt w$. Two differences in 30 called columns give $S=26$ and pass. Three fail.
 
 ### Reconsider a rejected pair
 
-For $S>0$, $c\ge11$ and $w\ge16$, [save the rejected placement](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/native/alignment.cpp#L427-L451) if
+For $S\gt0$, $c\ge11$ and $w\ge16$, [save the rejected placement](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/native/alignment.cpp#L427-L451) if
 
 $$
 \begin{cases}
 d\le\lfloor0.12c\rfloor & 16\le w\le50,\\
-d-f\le\lfloor0.08c\rfloor & w>50.
+d-f\le\lfloor0.08c\rfloor & w\gt50.
 \end{cases}
 $$
 
 Here $f$ counts mismatches with at least one measured quality below Q20. [Retry that placement](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/native/tail.inc#L542-L546) only if both mates remain separate after rescue.
 
-For an imperfect overlap of at least 11 bases with $L>\max(n_1,n_2)$, a [different exact overlap](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/native/tail.inc#L178-L198) can veto the join. It must also give a long insert, span at least 32 called bases and include 12 paired Q20 matches covering three letters.
+For an imperfect overlap of at least 11 bases with $L\gt\max(n_1,n_2)$, a [different exact overlap](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/native/tail.inc#L178-L198) can veto the join. It must also give a long insert, span at least 32 called bases and include 12 paired Q20 matches covering three letters.
 
 ### Check a disputed long insert
 
@@ -106,7 +106,7 @@ For mates of 24–512 bases with a quality below Q20 and no placement veto, [sea
 The [rescue join](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/native/tail.inc#L346-L389) tests raw mates up to 512 bases. Eight-base adapter pieces at offsets 0, 8 and 16 must give a unique $L\ge11$ with hits on both sides and at least three overall. Without a qualifying boundary, the read words can support an intact long insert with at least 36 shared bases. Called prefixes must cover the insert without gaps. Remaining disagreements cost
 
 $$
-U=\sum_{i:\,a_i\ne b_i}\frac{1}{1+10^{|Q_{1i}-Q_{2i}|/10}},
+U=\sum_{i:\thinspace a_i\ne b_i}\frac{1}{1+10^{|Q_{1i}-Q_{2i}|/10}},
 \qquad U\le0.10.
 $$
 
@@ -190,7 +190,7 @@ h_0=\frac12,\qquad h_k=\frac{1}{2n}\quad(1\le k\le n).
 $$
 
 $$
-S=\sum_{\substack{1\le k\le n\\k\ne10}}B_k,\qquad
+S=\sum_{k=1,\ k\ne10}^{n}B_k,\qquad
 P(H_{10}\mid D)=\frac{B_{10}}{B_{10}+n+S}.
 $$
 
@@ -211,7 +211,7 @@ R1 ends     TCGTAA[ACGTAAACGT]
 RC(R2) starts     [ACGTAAACGT]AAACGA
 ```
 
-$B_{10}\approx1\,027\,806$ exceeds $999\times75=74\,925$. Shift R2 six bases left.
+$B_{10}\approx1\thinspace 027\thinspace 806$ exceeds $999\times75=74\thinspace 925$. Shift R2 six bases left.
 
 ```text
 R1        TCGTAAACGTAAACGT
@@ -222,7 +222,7 @@ RC(R2)    ACGTAAACGTAAACGA
 Two mismatches in 16 bases fail ordinary alignment but still count against width ten.
 
 $$
-B_{16}\approx3.992^{14}\times0.002665^2\approx1\,854,\qquad
+B_{16}\approx3.992^{14}\times0.002665^2\approx1\thinspace 854,\qquad
 \frac{B_{10}}{75+S}\le\frac{B_{10}}{75+B_{16}}\approx533.
 $$
 
@@ -241,7 +241,7 @@ The [lookup](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3
 Each factor is at most four. This theoretical bound explains the four-base minimum.
 
 $$
-B_w\le4^w,\qquad 4^3=64<99.
+B_w\le4^w,\qquad 4^3=64\lt99.
 $$
 
 **Two flanks.** The [separate proposal](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/native/short_join.hpp#L134-L147) requires 40–512-base mates. The [trimmer](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/trim/junction.inc#L96-L108) also tries flanks when extension lookup fails. A [spanning read](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/trim/crossing.inc#L38-L74) must match $20+w+20$ bases at Q10 or better, including the Q20 anchor. Widths 1–10 must identify one width of 3–9. A longer exact overlap or a [rival](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/trim/short_join.hpp#L84-L91) $k\ge11$ with $B_k\ge999n$ vetoes it. This route has no 99-fold minimum.
@@ -273,7 +273,7 @@ For comparison, a uniform-prior posterior under independent errors would give th
 
 $$
 P(b\mid u,v)=\frac{E_1(u\mid b)E_2(v\mid b)}
-{\sum_{a\in\{A,C,G,T\}}E_1(u\mid a)E_2(v\mid a)},\qquad
+{\sum_{a\in\lbrace A,C,G,T\rbrace}E_1(u\mid a)E_2(v\mid a)},\qquad
 Q^*(b)=-10\log_{10}[1-P(b\mid u,v)].
 $$
 
@@ -300,7 +300,7 @@ $$
 **Composition.** For [each sequence](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/guard.cpp#L402-L415), reject non-ACGT letters. Move one count from the smallest nonempty class to the largest unless the sequence is constant. The resulting counts $c_b$ must satisfy
 
 $$
-\sum_{b:c_b>0} c_b\log(c_b/L)\le\log\tau_L.
+\sum_{b:c_b\gt0} c_b\log(c_b/L)\le\log\tau_L.
 $$
 
 **Periodicity.** The [repeat screen](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/guard.cpp#L201-L214) uses original counts $n_b$ and $f_b=(n_b+1/2)/(L+2)$. At each shift $h=1,\ldots,L-1$, start with zero matches $m$ and differences $d$. Score each comparison before incrementing its count.
@@ -323,7 +323,7 @@ $$
 
 The [guard](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/guard.cpp#L152-L179) tests each raw pair with $M=\max(n_1,n_2)$. Read-through on just one side fails.
 
-**Both mates read through.** For $L<\min(n_1,n_2)$, [score up to 12 adapter bases](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/guard.cpp#L112-L116) using [call likelihoods](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/guard.cpp#L78-L85) with $E=1/4$ for `N`.
+**Both mates read through.** For $L\lt\min(n_1,n_2)$, [score up to 12 adapter bases](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/guard.cpp#L112-L116) using [call likelihoods](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/guard.cpp#L78-L85) with $E=1/4$ for `N`.
 
 $$
 T_j(a)=\sum_{i=0}^{\min(12,n_j-L)-1}
@@ -333,10 +333,10 @@ $$
 [Use standard R1 and the better built-in R2 start](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/guard.cpp#L171-L175), even with `--adapter2`. Require
 
 $$
-T_1>0,\qquad T_2>0,\qquad T_1+T_2\ge\log(2\times10^6 M).
+T_1\gt0,\qquad T_2\gt0,\qquad T_1+T_2\ge\log(2\times10^6 M).
 $$
 
-**Neither mate reads through.** For $M\le L<n_1+n_2$, the query must show the two candidate letters at equal quality and carry a valid molecule label. Each donor must support the proposed letter in both mates. An unusable donor vetoes the edit.
+**Neither mate reads through.** For $M\le L\lt n_1+n_2$, the query must show the two candidate letters at equal quality and carry a valid molecule label. Each donor must support the proposed letter in both mates. An unusable donor vetoes the edit.
 
 The [masked overlap score](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/guard.cpp#L119-L144) differs from the short-join ratio. For each call put $u=1-4e/3$ and similarly $v$ for its mate. Multiply over shared called positions, omitting site $i$ only at the proposed width $w=n_1+n_2-L$.
 
@@ -350,17 +350,17 @@ $$
 
 $$
 G_w^{(-i)}\ge 2\times10^6 M
-\left(1+\sum_{\substack{1\le k\le\min(n_1,n_2)\\k\ne w}} G_k\right).
+\left(1+\sum_{k=1,\ k\ne w}^{\min(n_1,n_2)} G_k\right).
 $$
 
-The code first screens with $4^{w-1}\ge2\times10^6M$. A tighter theoretical bound follows from the actual factors, $G_w^{(-i)}\le2^{w-1}$. At $M=75$, $2^{27}<150\,000\,000$. Even perfect calls need at least 29 shared positions including the omitted site.
+The code first screens with $4^{w-1}\ge2\times10^6M$. A tighter theoretical bound follows from the actual factors, $G_w^{(-i)}\le2^{w-1}$. At $M=75$, $2^{27}\lt150\thinspace 000\thinspace 000$. Even perfect calls need at least 29 shared positions including the omitted site.
 
 [Check each donor separately](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/guard.cpp#L87-L109) against the query under the same molecule identifier. For assignment qualities $Q_0,Q_i$ let $\delta_i=\min(1,10^{-Q_0/10}+10^{-Q_i/10})$. With two-mate likelihood $\ell$ below and proposed letter $d$, require
 
 $$
-\delta_i<0.01,\qquad
+\delta_i\lt0.01,\qquad
 (1-\delta_i)\ell_0(d)\ell_i(d)\ge
-0.99\sum_{b\in\{A,C,G,T\}}\ell_0(b)\ell_i(b).
+0.99\sum_{b\in\lbrace A,C,G,T\rbrace}\ell_0(b)\ell_i(b).
 $$
 
 ### How much can one copy change the decision?
@@ -399,8 +399,8 @@ A private allele and an early PCR error can produce identical observations. The 
 **Decision theory.** If the allele is genuine with probability $p$, losing it costs $C_L$ and keeping an error costs $C_E$, an edit lowers expected loss when
 
 $$
-pC_L<(1-p)C_E,\qquad
-p<\frac{C_E}{C_E+C_L}.
+pC_L\lt(1-p)C_E,\qquad
+p\lt\frac{C_E}{C_E+C_L}.
 $$
 
 The copy score does not estimate $p$.
@@ -409,7 +409,7 @@ The copy score does not estimate $p$.
 
 [Keep transitions](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/guard.cpp#L589-L600) (A/G and C/T in either direction). A transversion needs every matching donor to be usable and favour $d$. [Mask the disputed calls and qualities](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/guard.cpp#L300-L338) at indices $j$ and $L-1-j$. Donor insert bases or qualities must vary at two distinct cycle numbers across the mates. Names and tails do not count.
 
-For $y_i=1$, $x_i<1$ in all donors and $z=\max_{i>0}x_i$, the guard requires this sufficient bound for any two donors to pass.
+For $y_i=1$, $x_i\lt1$ in all donors and $z=\max_{i\gt0}x_i$, the guard requires this sufficient bound for any two donors to pass.
 
 $$
 (a y_0+q x_0)a^2\ge99\left[(a x_0+q y_0)(az+q)^2+q^2\right].
@@ -420,13 +420,13 @@ $$
 Within a length, let $c_i$ count rows with [sequence key](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/guard.cpp#L543-L555) $i$, $N=\sum_i c_i$ and $A$ count accepted unlabelled edits. The [guard limits](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/guard.cpp#L368-L390) edits to less than 1% of the effective number of keys.
 
 $$
-100 A\sum_i c_i^2<N^2.
+100 A\sum_i c_i^2\lt N^2.
 $$
 
 At donor depth $2\le d\le128$, count rows with at least $d$ other copies. For a positive number $A_d$ of edits at this depth or deeper require
 
 $$
-O_d=\sum_{i:\,c_i>d}c_i,\qquad 100 A_d<O_d.
+O_d=\sum_{i:\thinspace c_i\gt d}c_i,\qquad 100 A_d\lt O_d.
 $$
 
 Accept whole groups in increasing donor count until either strict bound fails. Counts include screened singletons and can reflect hash collisions.
@@ -448,7 +448,7 @@ $$
 The [membership test](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/guard.cpp#L265-L288) rounds each pair's risk up to a millionth and requires
 
 $$
-\sum_i\left\lceil10^{(60-Q_i)/10}\right\rceil<10\,000.
+\sum_i\left\lceil10^{(60-Q_i)/10}\right\rceil\lt10\thinspace 000.
 $$
 
 Three Q25 assignments total 9,489 and pass. Three Q24 assignments total 11,946 and fail. These bounds depend on calibration after selection.
@@ -465,7 +465,7 @@ The [guard freezes votes](https://github.com/genomewalker/fqdup/blob/41d0f7899c8
 
 The overrides are [mutually exclusive](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/launch#L76-L79). Earlier passes and corrections of mate disagreements still run.
 
-For [native merges](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/native/nominate.inc#L1-L11) with mates up to 255 bases and $M\le L<n_1+n_2$, a draft may differ from two agreeing raw calls. [Mask that site in one mate](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/native/veto.inc#L4-L39) and score every span $l=1,\ldots,H$ with $H=n_1+n_2-1$. Set $r=\max(0,1-4e/3)$ and use zero for masked or missing calls.
+For [native merges](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/native/nominate.inc#L1-L11) with mates up to 255 bases and $M\le L\lt n_1+n_2$, a draft may differ from two agreeing raw calls. [Mask that site in one mate](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/native/veto.inc#L4-L39) and score every span $l=1,\ldots,H$ with $H=n_1+n_2-1$. Set $r=\max(0,1-4e/3)$ and use zero for masked or missing calls.
 
 $$
 W_l=\prod_{i}
@@ -525,7 +525,7 @@ Require a Q20 witness throughout, no retained or high-quality conflict and cumul
 The [terminal suffix test](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/balanced/trim/suffix.inc#L5-L30) needs another Q10 call and stops at missing bases, unsupported qualities or retained or high-quality conflicts. Fitted costs $t_i$ in millionths use quality, support, weak neighbours within four bases, mate, position in sixteenths and whether the letter is T. Keep the longest eligible prefix of $k$ new bases satisfying
 
 $$
-\sum_{i=1}^{k}t_i\le10\,000,\qquad
+\sum_{i=1}^{k}t_i\le10\thinspace 000,\qquad
 \sum_{i=1}^{k}t_i\le500k.
 $$
 

@@ -82,20 +82,20 @@ $$
 
 **Example.** With 60 T, 40 C and $b_T=0.48$, the observed excess is 0.12. A curve with $A=0.12$ and half-distance two predicts 0.54 at offset 2.
 
-Start at $\lambda=0.2$ and $A=\max(0,f_1-b)$ if $n_1\ge100$, else $A=0$. Fewer than five covered offsets among 1–9 returns these values and error 1. For $A>0.01$, regress $y_j=\log(f_j-b)$ at offsets 1–9 with $n_j\ge100$ and excess above 0.005. Bars denote means weighted by $w_j=n_j$.
+Start at $\lambda=0.2$ and $A=\max(0,f_1-b)$ if $n_1\ge100$, else $A=0$. Fewer than five covered offsets among 1–9 returns these values and error 1. For $A\gt0.01$, regress $y_j=\log(f_j-b)$ at offsets 1–9 with $n_j\ge100$ and excess above 0.005. Bars denote means weighted by $w_j=n_j$.
 
 $$
 s=\frac{\sum_j w_j(j-\bar j)(y_j-\bar y)}
         {\sum_j w_j(j-\bar j)^2},\qquad a=\bar y-s\bar j.
 $$
 
-Fit only if the slope denominator times $\sum w_j$ exceeds $10^{-6}$. Set $\lambda=[-s]_{0.05}^{0.5}$. Replace $A$ by $e^a$ only for $0<e^a<1-b$, then clip to $[0,1-b-0.001]$. Covered offsets 1–14 give
+Fit only if the slope denominator times $\sum w_j$ exceeds $10^{-6}$. Set $\lambda=[-s]_{0.05}^{0.5}$. Replace $A$ by $e^a$ only for $0\lt e^a\lt1-b$, then clip to $[0,1-b-0.001]$. Covered offsets 1–14 give
 
 $$
 \mathrm{RMSE}=\sqrt{\frac{\sum_j n_j(f_j-\hat f_j)^2}{\sum_j n_j}}.
 $$
 
-The [first-base check](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_init.cpp#L31-L138) uses unsmoothed excesses $E_j$. It flags $E_0<-0.005$ with $E_1>0.01$, or $E_1>0.02$ with $E_1-E_0>0.03$. A 5′ G excess above 0.07 or a 3′ A fraction among A/G more than 0.05 above offsets 1–4 also flags that end.
+The [first-base check](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_init.cpp#L31-L138) uses unsmoothed excesses $E_j$. It flags $E_0\lt-0.005$ with $E_1\gt0.01$, or $E_1\gt0.02$ with $E_1-E_0\gt0.03$. A 5′ G excess above 0.07 or a 3′ A fraction among A/G more than 0.05 above offsets 1–4 also flags that end.
 
 ### Paired-end mode
 
@@ -124,7 +124,7 @@ $$
 Use the larger background for the shared cap. For $k_j=n_jf_j$ and $N=\sum n_j$, positive $\Delta$ favours signal.
 
 $$
-\ell(p)=\sum_j\{k_j\log p_j+(n_j-k_j)\log(1-p_j)\},
+\ell(p)=\sum_j\lbrace k_j\log p_j+(n_j-k_j)\log(1-p_j)\rbrace,
 $$
 
 $$
@@ -145,12 +145,12 @@ For flagged or inverted ends the [offset search](https://github.com/genomewalker
 | `M_SS_orig` | 5′ and 3′ T decays |
 | `M_SS_asym` | 5′ T decay and spike |
 
-[Selection](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_libtype.cpp#L457-L511) requires $\Delta_{A3}>\log 2$ and positive 5′ evidence for `M_DS_symm`. Its spike variant requires a spike no larger than the 5′ amplitude or a flagged 3′ first base. `M_SS_orig` needs positive 3′ T evidence. A spike of at least 0.10 counts toward SS and admits `M_SS_asym` unless quantifiable channel B exceeds 0.10. `M_SS_full` and `M_DS_asym_art` are diagnostic only.
+[Selection](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_libtype.cpp#L457-L511) requires $\Delta_{A3}\gt\log 2$ and positive 5′ evidence for `M_DS_symm`. Its spike variant requires a spike no larger than the 5′ amplitude or a flagged 3′ first base. `M_SS_orig` needs positive 3′ T evidence. A spike of at least 0.10 counts toward SS and admits `M_SS_asym` unless quantifiable channel B exceeds 0.10. `M_SS_full` and `M_DS_asym_art` are diagnostic only.
 
 [Model weights](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_libtype.cpp#L689-L739) pool by class, with excluded candidates assigned a large score.
 
 $$
-v_m=\exp\{\max(-80,(B_{\min}-B_m)/2)\},\qquad w_m=\frac{v_m}{\sum_r v_r}.
+v_m=\exp\lbrace\max(-80,(B_{\min}-B_m)/2)\rbrace,\qquad w_m=\frac{v_m}{\sum_r v_r}.
 $$
 
 A positive winning class weight below [0.60](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/include/taph/sample_damage_profile.hpp#L650-L654) without rescue leaves the call unknown. [Ambiguity checks and overrides](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_libtype.cpp#L865-L1000) can change the final call or leave it unknown. Inspect `library_bic_override_reason`.
@@ -183,9 +183,9 @@ $$
 P_J=\frac{1}{1+\exp(-[\Delta_J/2]_{-80}^{80})}.
 $$
 
-[Validation](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_init.cpp#L311-L335) requires a valid fit and $P_J>0.95$, $\Delta_J>10$ or an infinite Bayes factor. Weak support ($P_J<0.05$ or $\Delta_J<-10$) with $a>0.02$ can flag an artifact.
+[Validation](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_init.cpp#L311-L335) requires a valid fit and $P_J\gt0.95$, $\Delta_J\gt10$ or an infinite Bayes factor. Weak support ($P_J\lt0.05$ or $\Delta_J\lt-10$) with $a\gt0.02$ can flag an artifact.
 
-The [combined amplitude](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_dmax.cpp#L356-L475) normally uses the GC-weighted estimate if valid, otherwise joint $\delta$, for $P_J>0.5$. One inverted end can leave the other end alone. Weak support may retain the larger SS end or suppress DS signal. Without a valid fit, use the mean unless $d_5+d_3>0.04$ and $2|d_5-d_3|/(d_5+d_3)>0.5$. Then SS takes the larger end and other calls the smaller.
+The [combined amplitude](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_dmax.cpp#L356-L475) normally uses the GC-weighted estimate if valid, otherwise joint $\delta$, for $P_J\gt0.5$. One inverted end can leave the other end alone. Weak support may retain the larger SS end or suppress DS signal. Without a valid fit, use the mean unless $d_5+d_3\gt0.04$ and $2|d_5-d_3|/(d_5+d_3)\gt0.5$. Then SS takes the larger end and other calls the smaller.
 
 <a id="does-the-result-depend-on-fragment-length"></a>
 ### Fragment length
@@ -193,7 +193,7 @@ The [combined amplitude](https://github.com/genomewalker/libtaph/blob/151c0564f3
 [Supported bins](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/include/taph/bulk_damage_model.hpp#L97-L103) need 50 damage opportunities at each of 15 positions on both ends and 500 interior opportunities. The [length model](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/include/taph/bulk_damage_model.hpp#L361-L389) uses increasing length bin $l$, end $e$, and damage ($c=0$) or control ($c=1$) channel. Before probability clipping,
 
 $$
-h_{lejc}=\operatorname{logit}^{-1}
+h_{lejc}=\mathrm{logit}^{-1}
  \left(\beta_{lc}+a_{cej}+\mathbf{1}_{c=0,j=0}s_{le}\right),\qquad
 p_{lejc}=h_{lejc}+\mathbf{1}_{c=0}(1-h_{lejc})\delta_l r_j.
 $$
@@ -276,17 +276,17 @@ C_T-\max(0,C_I) & \text{otherwise}.
 \end{cases}
 $$
 
-Keep finite contrasts with $v>0$. The [slope fit](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/read_ancient_llr.cpp#L395-L459) also requires positive end excesses, $x\ge10^{-4}$, $y>0$ and, outside SS, $C_T>0$.
+Keep finite contrasts with $v\gt0$. The [slope fit](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/read_ancient_llr.cpp#L395-L459) also requires positive end excesses, $x\ge10^{-4}$, $y\gt0$ and, outside SS, $C_T\gt0$.
 
 **Derivation.** With independent residuals in a two-component mixture, $x$ scales as $\pi^2$ and extra covariance as $\pi(1-\pi)$. Inverse-variance regression through zero gives
 
 $$
 S=\sum_l x_l^2/v_l,\quad \alpha=\frac{\sum_l x_ly_l/v_l}{S},\quad
 \hat\pi=\frac{1}{1+\alpha},\quad
-\operatorname{SE}(\hat\pi)=\frac{1}{(1+\alpha)^2\sqrt S}.
+\mathrm{SE}(\hat\pi)=\frac{1}{(1+\alpha)^2\sqrt S}.
 $$
 
-Require an admitted bin, positive $S$, weighted end excesses and slope. The test $\sum y_l/\sqrt{\sum v_l}\ge3$ uses **all** usable bins. Clip $\hat\pi\pm1.96\operatorname{SE}$ to $[0,1]$. A lower bound above 0.005 gives `DETECTED`, otherwise an upper bound reaching 0.005 gives `TRACE`. Lower intervals give `BELOW_FLOOR`. A [flagged SS 5′ overcall](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/read_ancient_llr.cpp#L598-L603) can suppress reporting. The interval ignores uncertainty in $x$.
+Require an admitted bin, positive $S$, weighted end excesses and slope. The test $\sum y_l/\sqrt{\sum v_l}\ge3$ uses **all** usable bins. Clip $\hat\pi\pm1.96\mathrm{SE}$ to $[0,1]$. A lower bound above 0.005 gives `DETECTED`, otherwise an upper bound reaching 0.005 gives `TRACE`. Lower intervals give `BELOW_FLOOR`. A [flagged SS 5′ overcall](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/read_ancient_llr.cpp#L598-L603) can suppress reporting. The interval ignores uncertainty in $x$.
 
 <a id="which-fraction-are-we-looking-at"></a>
 ### Component fraction
@@ -296,12 +296,12 @@ Require an admitted bin, positive $S$, weighted end excesses and slope. The test
 $$
 \pi_{\rm component}=
 \begin{cases}
-[D/F]_{0.01}^{1}& F\text{ finite},\ F>0.02,\ F\ge D,\ D>0.005,\\
+[D/F]_{0.01}^{1}& F\text{ finite},\ F\gt0.02,\ F\ge D,\ D\gt0.005,\\
 N_+/N & \text{otherwise}.
 \end{cases}
 $$
 
-The [writer](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/profile_json.cpp#L2759-L2785) reports `fraction` and bulk end amplitudes divided by that fraction, clipped to $[0,1]$. For $0<\pi_{\rm component}<0.10$, `identity_amplified` suppresses these derived amplitudes. The [split prior](Split.md#model-files) is separate.
+The [writer](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/profile_json.cpp#L2759-L2785) reports `fraction` and bulk end amplitudes divided by that fraction, clipped to $[0,1]$. For $0\lt\pi_{\rm component}\lt0.10$, `identity_amplified` suppresses these derived amplitudes. The [split prior](Split.md#model-files) is separate.
 
 ## Oxidative damage channels (F, G, H)
 
@@ -315,7 +315,7 @@ V=p(1-p)(1/n_t+1/n_i),\quad
 z=\frac{k_t/n_t-k_i/n_i}{\sqrt V}.
 $$
 
-Either denominator below 10 or $V<10^{-12}$ leaves the score unavailable. Reported scores cap at ±12. For the [Mantel–Haenszel check](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_oxidation.cpp#L325-L364), let $a,b$ count terminal stops and alternatives and $c,d$ their interior counterparts. Within contexts with $N=a+b+c+d\ge8$, set $R=ad/N$, $S=bc/N$, $P=(a+d)/N$, $Q=(b+c)/N$.
+Either denominator below 10 or $V\lt10^{-12}$ leaves the score unavailable. Reported scores cap at ±12. For the [Mantel–Haenszel check](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/damage_estimation_finalize_oxidation.cpp#L325-L364), let $a,b$ count terminal stops and alternatives and $c,d$ their interior counterparts. Within contexts with $N=a+b+c+d\ge8$, set $R=ad/N$, $S=bc/N$, $P=(a+d)/N$, $Q=(b+c)/N$.
 
 $$
 V_M=\frac{\sum PR}{2(\sum R)^2}+
@@ -324,7 +324,7 @@ V_M=\frac{\sum PR}{2(\sum R)^2}+
 z_M=\frac{\log(\sum R/\sum S)}{\sqrt{V_M}}.
 $$
 
-Both $\sum R,\sum S$ must be positive and $V_M>10^{-15}$. [Detection](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/profile_json.cpp#L3767-L3792) requires a valid measurement, $z>3$ and finite $z_M$ with matching sign (zero counts as positive).
+Both $\sum R,\sum S$ must be positive and $V_M\gt10^{-15}$. [Detection](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/profile_json.cpp#L3767-L3792) requires a valid measurement, $z\gt3$ and finite $z_M$ with matching sign (zero counts as positive).
 
 ### Channel H detection note
 
@@ -338,7 +338,7 @@ Compare contexts with extraction controls. F is compatible with complementary-st
 
 ### `deam_context_spectrum` — 16-channel trinucleotide C→T spectrum
 
-The [16 C-centred contexts](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/profile_json.cpp#L2638-L2728) run from ACA to TCT. Each excess subtracts the interior rate from the terminal rate. SS uses 3′ C→T, DS the mean of 5′ C→T and reverse-complemented 3′ G→A. For primary excess $E_c$, `sum_positive_excess` is $S=\sum_c\max(0,E_c)$. If $S>0$, the normalized contribution is $\max(0,E_c)/S$.
+The [16 C-centred contexts](https://github.com/genomewalker/libtaph/blob/151c0564f34621c37c35951d426de1ce6ce39fad/src/profile_json.cpp#L2638-L2728) run from ACA to TCT. Each excess subtracts the interior rate from the terminal rate. SS uses 3′ C→T, DS the mean of 5′ C→T and reverse-complemented 3′ G→A. For primary excess $E_c$, `sum_positive_excess` is $S=\sum_c\max(0,E_c)$. If $S\gt0$, the normalized contribution is $\max(0,E_c)/S$.
 
 ### Comparing deamination strata
 

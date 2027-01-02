@@ -24,7 +24,7 @@ The FASTQ omits the ancestral sequence.
 ## Generating a read
 
 The [class draw](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/gen.cpp#L228-L235) sets $Z=1$ (ancient) with probability
-$f$ (`--f-damaged`) once per read. For $n>0$ independent reads,
+$f$ (`--f-damaged`) once per read. For $n\gt0$ independent reads,
 the resulting count $K$ and sampling variation follow
 
 $$
@@ -72,7 +72,7 @@ $$
 \begin{aligned}
 c_5(i)&=a_5\exp(-\lambda_5 i),\\
 g_3(i)&=a_{3,GA}\exp(-\lambda_{3,GA}(L-1-i)),\\
-c_3(i)&=\mathbf{1}_{\mathrm{ss}}\,a_{3,CT}\exp(-\lambda_{3,CT}(L-1-i)).
+c_3(i)&=\mathbf{1}_{\mathrm{ss}}\thinspace a_{3,CT}\exp(-\lambda_{3,CT}(L-1-i)).
 \end{aligned}
 $$
 
@@ -86,13 +86,13 @@ After enrichment, [substitution trials](https://github.com/genomewalker/fqdup/bl
 success. Background rates $b_C,b_G$ apply first. An ancient C then
 gets the 5′ and eligible 3′ trials. An ancient G gets the 3′ trial
 before G→T (channel D, $o$ set by `--oxog`). Multiplying the probabilities
-of surviving earlier trials gives, for class $z\in\{0,1\}$,
+of surviving earlier trials gives, for class $z\in\lbrace0,1\rbrace$,
 
 $$
 \begin{aligned}
 P(T\mid C,i,z)&=1-(1-b_C)(1-zc_5(i))(1-zc_3(i)),\\
 P(A\mid G,i,z)&=1-(1-b_G)(1-zg_3(i)),\\
-P(T\mid G,i,z)&=(1-b_G)(1-zg_3(i))\,zo.
+P(T\mid G,i,z)&=(1-b_G)(1-zg_3(i))\thinspace zo.
 \end{aligned}
 $$
 
@@ -116,7 +116,7 @@ $\sqrt{0.126874(1-0.126874)/2250}=0.0070$. Terminal T counts include
 ancestral T bases, so the profile cannot directly count conversions.
 
 With enrichment, the ancient fraction among remaining initial C bases
-becomes $f(1-p)/(1-fp)$ for $g>0$ and $fp<1$.
+becomes $f(1-p)/(1-fp)$ for $g\gt0$ and $fp\lt1$.
 
 For a background control, remove the ancient component.
 

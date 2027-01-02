@@ -58,12 +58,12 @@ The search removes one base at a time from an XOR fingerprint and verifies hits 
 For each variable site $j$, the [21-base window](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/oriented.hpp#L11-L47) starts at
 
 $$
-s=\min\{\max(0,j-10),L-21\}.
+s=\min\lbrace\max(0,j-10),L-21\rbrace.
 $$
 
 Use the smaller of the word and its reverse complement in two-bit order. Let $W(w)$ contain the distinct lengths of [repeated bins containing that word anywhere](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/oriented.hpp#L343-L357), even outside this component. Storing three lengths suffices because the first test excludes at most one.
 
-1. [Across lengths](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/oriented.hpp#L244-L279), any bin supports its base if $|W(w)\setminus\{L\}|\ge2$. Split at sites with at least two supported bases.
+1. [Across lengths](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/oriented.hpp#L244-L279), any bin supports its base if $|W(w)\setminus\lbrace L\rbrace|\ge2$. Split at sites with at least two supported bases.
 2. [Within each resulting group](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/oriented.hpp#L283-L318), only repeated bins can support a base. Now $|W(w)|\ge2$ suffices, including the current length. Again split where at least two bases qualify.
 
 Each split groups all members by their bases at every qualifying site and protects the original component from singleton rescue. The [representative](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/oriented.hpp#L319-L338) has the most exact copies, then the smallest bin ID. Distances refer directly to that bin.
@@ -114,7 +114,7 @@ fqdup derep -i merged.sorted.fq.gz -o checked.fq.gz --damage off \
   --family-model guarded --mate1 R1.sorted.fq.gz --mate2 R2.sorted.fq.gz
 ```
 
-Either source selects `guarded` by default. The [raw join](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/mate_guard.hpp#L202-L220) needs a pair for each retained insert. Extra pairs are fine. For an ungapped insert of length $L<L_1+L_2$, [compare](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/mate_evidence.hpp#L56-L73) base $j$ with R1 at $j$ and the complement of R2 at $L-1-j$ wherever covered. A merged A, C, G or T absent from both mates fails this join. Saved evidence can assign zero support to a consensus call.
+Either source selects `guarded` by default. The [raw join](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/mate_guard.hpp#L202-L220) needs a pair for each retained insert. Extra pairs are fine. For an ungapped insert of length $L\lt L_1+L_2$, [compare](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/mate_evidence.hpp#L56-L73) base $j$ with R1 at $j$ and the complement of R2 at $L-1-j$ wherever covered. A merged A, C, G or T absent from both mates fails this join. Saved evidence can assign zero support to a consensus call.
 
 ### Where both mates cover the base
 
@@ -135,7 +135,7 @@ Disagreement or either error reaching 0.75 gives zero paired bits. At each site,
 Let $N$ be the proposed family's total copy count before any vetoes. A single differing site [blocks the link](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/mate_guard.hpp#L245-L278) when
 
 $$
-2^b>3LN.
+2^b\gt3LN.
 $$
 
 The code accepts $b\ge64$ directly to avoid a 64-bit shift. For example, $L=60$ and $N=10$ give 1,800 trials. Eleven bits suffice.
@@ -153,7 +153,7 @@ $$
 One copy with one difference always stays joined. Otherwise the [cost in bits](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/mate_guard.hpp#L56-L71) corresponds to weights $1/[m(m+1)]$ for each size $m=k,d$, uniform subsets of copies and positions, and three alternatives per site. The link fails when
 
 $$
-S>\log_2\left[k(k+1)d(d+1)3^d\binom{N}{k}\binom{L}{d}\right].
+S\gt\log_2\left[k(k+1)d(d+1)3^d\binom{N}{k}\binom{L}{d}\right].
 $$
 
 For example, at $N=10,L=60$, two child copies and one difference cost 16.57 bits. Two Q40 calls contribute $14+14=28$ bits.
@@ -170,7 +170,7 @@ $$
 
 Try all four bases at the disputed offset of the 21-base window. [Search both strands](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/mate_guard.hpp#L136-L169) of eligible fragments for each word. Keep the strongest paired score at that offset, [breaking ties](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/mate_guard.hpp#L76-L84) by smaller left then right distance in the matched orientation.
 
-Any competing base above $K$ preserves the current representative. Otherwise switch to the child if $M>0$, or if its best witness exceeds $K-M$ and differs in length **and** both end distances. The family still has two copies.
+Any competing base above $K$ preserves the current representative. Otherwise switch to the child if $M\gt0$, or if its best witness exceeds $K-M$ and differs in length **and** both end distances. The family still has two copies.
 
 ## Comparing a singleton with a founder
 
@@ -199,15 +199,15 @@ Use the larger mean over single sites or distinct pairs.
 
 $$
 V=\max\left(\frac{\sum_j a_j}{L},
-\frac{2\sum_{i<j}a_i a_j}{L(L-1)}\right).
+\frac{2\sum_{i\lt j}a_i a_j}{L(L-1)}\right).
 $$
 
 The code multiplies each new term by the previous sum to accumulate pairs. A single-site sum reaching $L$ rules out attachment. The [quality prefilter](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/quality_families.hpp#L51-L63) skips reads whose lowest quality already gives a mismatch term at least $L$.
 
-Exactly one placement must pass [composition](#why-composition-matters), contain no transitions and have $V<1$. The [ranking](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/quality_families.hpp#L242-L285) includes even failed placements. The qualifying placement must rank first and satisfy
+Exactly one placement must pass [composition](#why-composition-matters), contain no transitions and have $V\lt1$. The [ranking](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/quality_families.hpp#L242-L285) includes even failed placements. The qualifying placement must rank first and satisfy
 
 $$
-R_{\rm best}(1-V)>R_{\rm second}.
+R_{\rm best}(1-V)\gt R_{\rm second}.
 $$
 
 An absent runner-up scores zero. Ties fail. At $V=0.8$ the lead must exceed fivefold. A G↔T or C↔A link also needs [another surviving child](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/quality_families.hpp#L383-L402) of that founder with neither change type and no shared mismatch position.
@@ -276,7 +276,7 @@ The reported pair weights generations equally. The inherited-error model average
 
 $$
 V_{ab}=\frac1{16}\sum_{g=1}^{16}A_{abg},\qquad
-B=\frac16\sum_{a<b}\sum_{g=1}^{16}\frac{2^{g-1}}{2^{16}-1}A_{abg}.
+B=\frac16\sum_{a\lt b}\sum_{g=1}^{16}\frac{2^{g-1}}{2^{16}-1}A_{abg}.
 $$
 
 With [fixed rate](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/capture_evidence.hpp#L9-L12) $\phi=5.3\times10^{-7}$ per base per doubling, the [inherited-error comparison](https://github.com/genomewalker/fqdup/blob/41d0f7899c8eca39d11ca1d3059a0b7240ae6b9b/src/derep_detail/capture_evidence.hpp#L177-L193) uses
